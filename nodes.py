@@ -375,6 +375,14 @@ class MAGI2W4A8Sampler:
                 "ref_latents": ("MAGI2_REF_LATENTS", {
                     "tooltip": "Optional encoded R2V references from MAGI-2 W4A8 · Encode References (R2V).",
                 }),
+                "save_resume_checkpoint": ("BOOLEAN", {
+                    "default": False,
+                    "tooltip": "Atomically save latents after every denoising step (~3-6 MB) and auto-resume matching runs after a crash or cancel. Deleted automatically on completion.",
+                }),
+                "preview_step": ("INT", {
+                    "default": 0, "min": 0, "max": 64,
+                    "tooltip": "Render a live ComfyUI preview starting at this step (e.g. 5 or 6) and every 2 steps after, so bad seeds can be cancelled early. 0 disables.",
+                }),
             },
         }
 
@@ -406,6 +414,8 @@ class MAGI2W4A8Sampler:
         sigmas=None,
         ref_latents=None,
         attention_backend="Default",
+        save_resume_checkpoint: bool = False,
+        preview_step: int = 0,
     ):
         from .backend.pipeline import sample_latents
 
@@ -417,9 +427,12 @@ class MAGI2W4A8Sampler:
         except ImportError:
             pass
 
-        def _on_progress(cur: int, total: int) -> None:
+        def _on_progress(cur: int, total: int, preview=None) -> None:
             if pbar is not None:
-                pbar.update_absolute(cur, total)
+                if preview is not None:
+                    pbar.update_absolute(cur, total, preview=preview)
+                else:
+                    pbar.update_absolute(cur, total)
 
         return (
             sample_latents(
@@ -430,6 +443,8 @@ class MAGI2W4A8Sampler:
                 video_shift=float(video_shift), audio_shift=float(audio_shift),
                 sampler=sampler, sigmas=sigmas, ref_latents=ref_latents,
                 attention_backend=attention_backend,
+                save_resume_checkpoint=bool(save_resume_checkpoint),
+                preview_step=int(preview_step),
             ),
         )
 

@@ -181,33 +181,54 @@ if triton is not None:
         tl.store(out_base + byte_idx * 4 + 3, v3.to(tl.bfloat16), mask=mask)
 
     @triton.jit
-    def _unpack_quip_e8p_rotated_kernel(
-        Idx_ptr, Sign_ptr, SR_ptr, SC_ptr, CB_ptr, Out_ptr,
-        N: tl.constexpr, K_OCT: tl.constexpr, N_GROUPS: tl.constexpr,
-        GROUP_OCT: tl.constexpr, BLOCK_O: tl.constexpr,
+    def _unpack_qtip_rotated_kernel(
+        PK_ptr,
+        SR_ptr,
+        SC_ptr,
+        LUT_ptr,
+        OUT_ptr,
+        N_TOTAL,
+        K: tl.constexpr,
+        GROUP_SIZE: tl.constexpr,
+        BLOCK_BYTES: tl.constexpr,
     ):
-        """Unpack QuIP# E8P 8D lattice 2-bit codes (2 bytes / 8 weights = 2.00 bpw) directly to BF16 rotated."""
-        pid_e = tl.program_id(0)
-        pid_row = tl.program_id(1)
-        pid_blk = tl.program_id(2)
+        """Unpack QTIP bitshift trellis TCQ 2-bit codes (L=10, S=64, V=2, R=2) directly to BF16 rotated."""
+        row = tl.program_id(0)
+        b_blk = tl.program_id(1)
+        nb = K // 4
+        if row >= N_TOTAL:
+            return
+        j = b_blk * BLOCK_BYTES + tl.arange(0, BLOCK_BYTES)
+        mask = j < nb
+        row_pk = PK_ptr + row.to(tl.int64) * nb
 
-        row_idx = (pid_e.to(tl.int64) * N) + pid_row
-        sc = tl.load(SC_ptr + row_idx).to(tl.float32)
+        cur_b = tl.load(row_pk + j, mask=mask, other=0).to(tl.int32)
+        prev_b = tl.load(row_pk + j - 1, mask=mask & (j >= 1), other=0).to(tl.int32)
 
-        oct_idx = pid_blk * BLOCK_O + tl.arange(0, BLOCK_O)
-        mask = oct_idx < K_OCT
-        idx = tl.load(Idx_ptr + row_idx * K_OCT + oct_idx, mask=mask, other=0).to(tl.int32)
-        sgn = tl.load(Sign_ptr + row_idx * K_OCT + oct_idx, mask=mask, other=0).to(tl.int32)
+        b_even = cur_b & 0xF
+        b_odd = (cur_b >> 4) & 0xF
+        prev_even = prev_b & 0xF
+        prev_odd = (prev_b >> 4) & 0xF
 
-        g_idx = oct_idx // GROUP_OCT
-        scale = tl.load(SR_ptr + row_idx * N_GROUPS + g_idx, mask=mask, other=0.0).to(tl.float32) * sc
+        e_even = ((prev_even & 0x3) << 8) | (prev_odd << 4) | b_even
+        e_odd = ((prev_odd & 0x3) << 8) | (b_even << 4) | b_odd
 
-        out_base = Out_ptr + row_idx * (K_OCT * 8)
-        for lane in tl.static_range(8):
-            cv = tl.load(CB_ptr + idx * 8 + lane, mask=mask, other=0.0).to(tl.float32)
-            neg = ((sgn >> lane) & 1) != 0
-            val = tl.where(neg, -cv, cv) * scale
-            tl.store(out_base + oct_idx * 8 + lane, val.to(tl.bfloat16), mask=mask)
+        v0 = tl.load(LUT_ptr + e_even * 2, mask=mask, other=0.0)
+        v1 = tl.load(LUT_ptr + e_even * 2 + 1, mask=mask, other=0.0)
+        v2 = tl.load(LUT_ptr + e_odd * 2, mask=mask, other=0.0)
+        v3 = tl.load(LUT_ptr + e_odd * 2 + 1, mask=mask, other=0.0)
+
+        ng = K // GROUP_SIZE
+        gid = (j * 4) // GROUP_SIZE
+        sr = tl.load(SR_ptr + row.to(tl.int64) * ng + gid, mask=mask, other=0.0).to(tl.float32)
+        sc = tl.load(SC_ptr + row.to(tl.int64)).to(tl.float32)
+        scale = sr * sc
+
+        out_base = OUT_ptr + row.to(tl.int64) * K + j * 4
+        tl.store(out_base + 0, (v0 * scale).to(tl.bfloat16), mask=mask)
+        tl.store(out_base + 1, (v1 * scale).to(tl.bfloat16), mask=mask)
+        tl.store(out_base + 2, (v2 * scale).to(tl.bfloat16), mask=mask)
+        tl.store(out_base + 3, (v3 * scale).to(tl.bfloat16), mask=mask)
 
     @triton.jit
     def _unpack_prog_w24_full_kernel(
@@ -247,33 +268,54 @@ if triton is not None:
         tl.store(out_base + byte_idx * 4 + 3, v3.to(tl.bfloat16), mask=mask)
 
     @triton.jit
-    def _unpack_quip_e8p_rotated_kernel(
-        Idx_ptr, Sign_ptr, SR_ptr, SC_ptr, CB_ptr, Out_ptr,
-        N: tl.constexpr, K_OCT: tl.constexpr, N_GROUPS: tl.constexpr,
-        GROUP_OCT: tl.constexpr, BLOCK_O: tl.constexpr,
+    def _unpack_qtip_rotated_kernel(
+        PK_ptr,
+        SR_ptr,
+        SC_ptr,
+        LUT_ptr,
+        OUT_ptr,
+        N_TOTAL,
+        K: tl.constexpr,
+        GROUP_SIZE: tl.constexpr,
+        BLOCK_BYTES: tl.constexpr,
     ):
-        """Unpack QuIP# E8P 8D lattice 2-bit codes (2 bytes / 8 weights = 2.00 bpw) directly to BF16 rotated."""
-        pid_e = tl.program_id(0)
-        pid_row = tl.program_id(1)
-        pid_blk = tl.program_id(2)
+        """Unpack QTIP bitshift trellis TCQ 2-bit codes (L=10, S=64, V=2, R=2) directly to BF16 rotated."""
+        row = tl.program_id(0)
+        b_blk = tl.program_id(1)
+        nb = K // 4
+        if row >= N_TOTAL:
+            return
+        j = b_blk * BLOCK_BYTES + tl.arange(0, BLOCK_BYTES)
+        mask = j < nb
+        row_pk = PK_ptr + row.to(tl.int64) * nb
 
-        row_idx = (pid_e.to(tl.int64) * N) + pid_row
-        sc = tl.load(SC_ptr + row_idx).to(tl.float32)
+        cur_b = tl.load(row_pk + j, mask=mask, other=0).to(tl.int32)
+        prev_b = tl.load(row_pk + j - 1, mask=mask & (j >= 1), other=0).to(tl.int32)
 
-        oct_idx = pid_blk * BLOCK_O + tl.arange(0, BLOCK_O)
-        mask = oct_idx < K_OCT
-        idx = tl.load(Idx_ptr + row_idx * K_OCT + oct_idx, mask=mask, other=0).to(tl.int32)
-        sgn = tl.load(Sign_ptr + row_idx * K_OCT + oct_idx, mask=mask, other=0).to(tl.int32)
+        b_even = cur_b & 0xF
+        b_odd = (cur_b >> 4) & 0xF
+        prev_even = prev_b & 0xF
+        prev_odd = (prev_b >> 4) & 0xF
 
-        g_idx = oct_idx // GROUP_OCT
-        scale = tl.load(SR_ptr + row_idx * N_GROUPS + g_idx, mask=mask, other=0.0).to(tl.float32) * sc
+        e_even = ((prev_even & 0x3) << 8) | (prev_odd << 4) | b_even
+        e_odd = ((prev_odd & 0x3) << 8) | (b_even << 4) | b_odd
 
-        out_base = Out_ptr + row_idx * (K_OCT * 8)
-        for lane in tl.static_range(8):
-            cv = tl.load(CB_ptr + idx * 8 + lane, mask=mask, other=0.0).to(tl.float32)
-            neg = ((sgn >> lane) & 1) != 0
-            val = tl.where(neg, -cv, cv) * scale
-            tl.store(out_base + oct_idx * 8 + lane, val.to(tl.bfloat16), mask=mask)
+        v0 = tl.load(LUT_ptr + e_even * 2, mask=mask, other=0.0)
+        v1 = tl.load(LUT_ptr + e_even * 2 + 1, mask=mask, other=0.0)
+        v2 = tl.load(LUT_ptr + e_odd * 2, mask=mask, other=0.0)
+        v3 = tl.load(LUT_ptr + e_odd * 2 + 1, mask=mask, other=0.0)
+
+        ng = K // GROUP_SIZE
+        gid = (j * 4) // GROUP_SIZE
+        sr = tl.load(SR_ptr + row.to(tl.int64) * ng + gid, mask=mask, other=0.0).to(tl.float32)
+        sc = tl.load(SC_ptr + row.to(tl.int64)).to(tl.float32)
+        scale = sr * sc
+
+        out_base = OUT_ptr + row.to(tl.int64) * K + j * 4
+        tl.store(out_base + 0, (v0 * scale).to(tl.bfloat16), mask=mask)
+        tl.store(out_base + 1, (v1 * scale).to(tl.bfloat16), mask=mask)
+        tl.store(out_base + 2, (v2 * scale).to(tl.bfloat16), mask=mask)
+        tl.store(out_base + 3, (v3 * scale).to(tl.bfloat16), mask=mask)
 
     @triton.jit
     def _grouped_gemm_kernel(
@@ -436,6 +478,54 @@ def _unpack_quip_e8p_rotated_triton(
         idx.view(torch.uint8).contiguous(), signs.view(torch.uint8).contiguous(),
         sr.contiguous(), sc.contiguous(), cb_e8p.contiguous(), out,
         N=n_dim, K_OCT=k_oct, N_GROUPS=n_groups, GROUP_OCT=group_oct, BLOCK_O=block_o,
+        num_warps=4,
+    )
+    return out
+
+
+def _decode_qtip_pytorch(
+    packed: Tensor, sr: Tensor, sc: Tensor, lut: Tensor, group_size: int = 64
+) -> Tensor:
+    """Pure-PyTorch stateless decoder for QTIP L=10 S=64 V=2 R=2 packed bytes (CPU/fallback)."""
+    orig_prefix = packed.shape[:-1]
+    nb = packed.shape[-1]
+    pk = packed.reshape(-1, nb).to(torch.int32)
+    b = torch.empty(pk.shape[0], nb * 2, dtype=torch.int32, device=packed.device)
+    b[:, 0::2] = pk & 0xF
+    b[:, 1::2] = (pk >> 4) & 0xF
+    b_m1 = torch.nn.functional.pad(b[:, :-1], (1, 0), value=0)
+    b_m2 = torch.nn.functional.pad(b[:, :-2], (2, 0), value=0)
+    edges = ((b_m2 & 0x3) << 8) | (b_m1 << 4) | b
+    vals = lut.float()[edges.long()].reshape(pk.shape[0], nb * 4)
+    sr_f = sr.reshape(pk.shape[0], (nb * 4) // group_size).float().repeat_interleave(group_size, dim=-1)
+    sc_f = sc.reshape(pk.shape[0], 1).float()
+    return (vals * (sr_f * sc_f)).reshape(*orig_prefix, nb * 4).to(torch.bfloat16)
+
+
+def _unpack_qtip_rotated_triton(
+    packed: Tensor, sr: Tensor, sc: Tensor, lut: Tensor, group_size: int = 64, out: Tensor | None = None
+) -> Tensor:
+    """Unpack QTIP TCQ 2-bit bytes ``[B, N, K//4]`` uint8 into ``[B, N, K]`` bf16 rotated."""
+    if triton is None or not packed.is_cuda or str(packed.device) in _TRITON_FAILED_DEVICES:
+        return _decode_qtip_pytorch(packed, sr, sc, lut, group_size=group_size)
+    nb = packed.shape[-1]
+    k_dim = nb * 4
+    n_total = packed.numel() // nb
+    out_shape = (*packed.shape[:-1], k_dim)
+    if out is None or out.shape != out_shape:
+        out = torch.empty(out_shape, dtype=torch.bfloat16, device=packed.device)
+    block_bytes = 64
+    grid = (n_total, triton.cdiv(nb, block_bytes))
+    _unpack_qtip_rotated_kernel[grid](
+        packed.view(torch.uint8).contiguous(),
+        sr.contiguous(),
+        sc.contiguous(),
+        lut.contiguous(),
+        out,
+        n_total,
+        K=k_dim,
+        GROUP_SIZE=group_size,
+        BLOCK_BYTES=block_bytes,
         num_warps=4,
     )
     return out
@@ -760,7 +850,15 @@ _CACHE_PRESETS: dict[str, tuple[int, int, int, float]] = {
 class StreamingMagi2Wrapper:
     """Streams MAGI-2 W4A8 layers using Triton grouped GEMM + activation-side Hadamard (with ck CUDA fallback)."""
 
-    _BITS_BY_FORMAT = {"quip_e8p_2bit": 2, "w3a8_int8": 3, "asym_w4a8_int8": 4, "prog_w24_int8": 4, "w5a8_int8": 5, "w6a8_int8": 6}
+    _BITS_BY_FORMAT = {
+        "quip_e8p_2bit": 2,
+        "qtip_tcq_2bit": 2,
+        "w3a8_int8": 3,
+        "asym_w4a8_int8": 4,
+        "prog_w24_int8": 4,
+        "w5a8_int8": 5,
+        "w6a8_int8": 6,
+    }
 
     def __init__(
         self,
@@ -952,7 +1050,9 @@ class StreamingMagi2Wrapper:
     def _want_prog_full(self) -> bool:
         return self._step_idx >= max(0, self.total_steps - self.prog_full_tail_steps)
 
-    def _read_moe_pack(self, gu_prefix: str, dn_prefix: str, is_prog: bool = False, is_e8p: bool = False) -> dict[str, Tensor | None]:
+    def _read_moe_pack(
+        self, gu_prefix: str, dn_prefix: str, is_prog: bool = False, is_e8p: bool = False, is_qtip: bool = False
+    ) -> dict[str, Tensor | None]:
         read_big = self.reader.read_tensor_direct if self.reader.has_direct_io else (lambda n: self.reader.read_tensor(n, "cpu"))
         if is_e8p:
             return {
@@ -966,6 +1066,17 @@ class StreamingMagi2Wrapper:
                 "dn_sr": read_big(f"{dn_prefix}.weight_s_rel"),
                 "dn_sc": self.reader.read_tensor(f"{dn_prefix}.weight_s_channel", "cpu"),
                 "dn_cb": self.reader.read_tensor(f"{dn_prefix}.weight_codebook_e8p", "cpu"),
+            }
+        if is_qtip:
+            return {
+                "gu_q": read_big(f"{gu_prefix}.weight"),
+                "gu_sr": read_big(f"{gu_prefix}.weight_s_rel"),
+                "gu_sc": self.reader.read_tensor(f"{gu_prefix}.weight_s_channel", "cpu"),
+                "gu_cb": self.reader.read_tensor(f"{gu_prefix}.weight_codebook_qtip", "cpu"),
+                "dn_q": read_big(f"{dn_prefix}.weight"),
+                "dn_sr": read_big(f"{dn_prefix}.weight_s_rel"),
+                "dn_sc": self.reader.read_tensor(f"{dn_prefix}.weight_s_channel", "cpu"),
+                "dn_cb": self.reader.read_tensor(f"{dn_prefix}.weight_codebook_qtip", "cpu"),
             }
         if is_prog:
             return {
@@ -1091,8 +1202,9 @@ class StreamingMagi2Wrapper:
 
         # Check if layer fits in VRAM cache or RAM cache; otherwise stream per-head directly from disk!
         is_e8p = f"{gu_prefix}.weight_idx" in self.reader and f"{dn_prefix}.weight_idx" in self.reader
-        is_prog = (not is_e8p) and f"{gu_prefix}.weight_b2" in self.reader and f"{dn_prefix}.weight_b2" in self.reader
-        cb_sfx = "weight_codebook_e8p" if is_e8p else ("weight_codebook_b2" if is_prog else "weight_codebook")
+        is_qtip = (not is_e8p) and f"{gu_prefix}.weight_codebook_qtip" in self.reader and f"{dn_prefix}.weight_codebook_qtip" in self.reader
+        is_prog = (not is_e8p) and (not is_qtip) and f"{gu_prefix}.weight_b2" in self.reader and f"{dn_prefix}.weight_b2" in self.reader
+        cb_sfx = "weight_codebook_e8p" if is_e8p else ("weight_codebook_qtip" if is_qtip else ("weight_codebook_b2" if is_prog else "weight_codebook"))
         gu_cb_cpu = self.reader.read_tensor(f"{gu_prefix}.{cb_sfx}", "cpu") if f"{gu_prefix}.{cb_sfx}" in self.reader else None
         dn_cb_cpu = self.reader.read_tensor(f"{dn_prefix}.{cb_sfx}", "cpu") if f"{dn_prefix}.{cb_sfx}" in self.reader else None
         gu_cb = gu_cb_cpu.to(self.device, dtype=torch.float32) if gu_cb_cpu is not None else None
@@ -1107,7 +1219,7 @@ class StreamingMagi2Wrapper:
         est_bytes = 0
         w_sfxs = ("weight_idx", "weight_signs") if is_e8p else (("weight_b2",) if is_prog else ("weight",))
         for pfx in (gu_prefix, dn_prefix):
-            for sfx in (*w_sfxs, "weight_s_rel", "weight_s_channel", "weight_codebook", "weight_codebook_b2", "weight_codebook_e8p"):
+            for sfx in (*w_sfxs, "weight_s_rel", "weight_s_channel", "weight_codebook", "weight_codebook_b2", "weight_codebook_e8p", "weight_codebook_qtip"):
                 k = f"{pfx}.{sfx}"
                 if k in self.reader:
                     b0, b1 = self.reader.tensor_info(k)["data_offsets"]
@@ -1118,7 +1230,7 @@ class StreamingMagi2Wrapper:
         if not can_vram and not can_ram:
             return None, gu_cb, dn_cb
 
-        pack = self._read_moe_pack(gu_prefix, dn_prefix, is_prog=is_prog, is_e8p=is_e8p)
+        pack = self._read_moe_pack(gu_prefix, dn_prefix, is_prog=is_prog, is_e8p=is_e8p, is_qtip=is_qtip)
         item_bytes = sum(_tensor_bytes(v) for v in pack.values())
         if can_vram and self._layer_moe_vram_bytes + item_bytes <= self.vram_cache_bytes:
             gpu_pack = {
@@ -1196,9 +1308,12 @@ class StreamingMagi2Wrapper:
         active_indices: list[int] | None,
         cb16: Tensor | None,
         sgn: Tensor | None = None,
+        is_qtip: bool = False,
     ) -> Tensor:
         if sgn is not None:
             return _unpack_quip_e8p_rotated_triton(q, sgn, sr, sc, cb, group_size=gs)
+        if is_qtip:
+            return _unpack_qtip_rotated_triton(q, sr, sc, cb, group_size=gs)
         if not is_prog:
             return _unpack_w4a8_rotated_triton(q, sr, sc, cb, group_size=gs)
         if self._want_prog_full() and cb16 is not None:
@@ -1221,7 +1336,7 @@ class StreamingMagi2Wrapper:
                 for sfx in (
                     "weight", "weight_b2", "weight_r2", "weight_idx", "weight_signs",
                     "weight_s_rel", "weight_s_channel", "weight_codebook",
-                    "weight_codebook_b2", "weight_codebook_e8p", "comfy_quant",
+                    "weight_codebook_b2", "weight_codebook_e8p", "weight_codebook_qtip", "comfy_quant",
                 ):
                     skip.add(f"{prefix}.{sfx}")
             else:
@@ -1461,6 +1576,7 @@ class StreamingMagi2Wrapper:
             gu_rot = int(gu_marker.get("convrot_groupsize", 256))
             dn_rot = int(dn_marker.get("convrot_groupsize", 256))
             is_prog = gu_marker.get("format") == "prog_w24_int8" and dn_marker.get("format") == "prog_w24_int8"
+            is_qtip = gu_marker.get("format") == "qtip_tcq_2bit" and dn_marker.get("format") == "qtip_tcq_2bit"
             pack, gu_cb, dn_cb = self._get_layer_moe_source(layer_idx, gu_prefix, dn_prefix)
             gu_cb16 = (
                 pack["gu_cb16"] if (is_prog and pack is not None and "gu_cb16" in pack and pack["gu_cb16"] is not None)
@@ -1478,6 +1594,7 @@ class StreamingMagi2Wrapper:
             use_4bit_cuda = use_cuda_w4a8 and (
                 (gu_bits == 4 and dn_bits == 4)
                 or (gu_marker.get("format") == "quip_e8p_2bit" and dn_marker.get("format") == "quip_e8p_2bit")
+                or is_qtip
             )
             want_triton = self.fast_grouped_mm and use_4bit_cuda and gu_cb is not None and dn_cb is not None and _can_use_triton(dev)
 
@@ -1638,8 +1755,8 @@ class StreamingMagi2Wrapper:
                                     dsn = dn_sgn.index_select(0, idx_t) if dn_sgn is not None else None
                                     act_rel = active_local
 
-                                w_gu_rot = self._unpack_moe_slice(gq, gsr, gsc, gu_cb, gu_gs, is_prog, gu_prefix, e0 + lo, e0 + hi, act_rel, gu_cb16, sgn=gsn)
-                                w_dn_rot = self._unpack_moe_slice(dq, dsr, dsc, dn_cb, dn_gs, is_prog, dn_prefix, e0 + lo, e0 + hi, act_rel, dn_cb16, sgn=dsn)
+                                w_gu_rot = self._unpack_moe_slice(gq, gsr, gsc, gu_cb, gu_gs, is_prog, gu_prefix, e0 + lo, e0 + hi, act_rel, gu_cb16, sgn=gsn, is_qtip=is_qtip)
+                                w_dn_rot = self._unpack_moe_slice(dq, dsr, dsc, dn_cb, dn_gs, is_prog, dn_prefix, e0 + lo, e0 + hi, act_rel, dn_cb16, sgn=dsn, is_qtip=is_qtip)
 
                                 # Bound FP32/BF16 SwiGLU intermediates when a hot expert attracts many tokens
                                 for s_off in range(0, n_tok, hot_limit):
@@ -2022,6 +2139,7 @@ class StreamingMagi2Wrapper:
         gu_rot = int(gu_marker.get("convrot_groupsize", 256))
         dn_rot = int(dn_marker.get("convrot_groupsize", 256))
         is_prog = gu_marker.get("format") == "prog_w24_int8" and dn_marker.get("format") == "prog_w24_int8"
+        is_qtip = gu_marker.get("format") == "qtip_tcq_2bit" and dn_marker.get("format") == "qtip_tcq_2bit"
         pack, gu_cb, dn_cb = self._get_layer_moe_source(layer_idx, gu_prefix, dn_prefix)
         gu_cb16 = (
             pack["gu_cb16"] if (is_prog and pack is not None and "gu_cb16" in pack and pack["gu_cb16"] is not None)
@@ -2039,6 +2157,7 @@ class StreamingMagi2Wrapper:
         use_4bit_cuda = use_cuda_w4a8 and (
             (gu_bits == 4 and dn_bits == 4)
             or (gu_marker.get("format") == "quip_e8p_2bit" and dn_marker.get("format") == "quip_e8p_2bit")
+            or is_qtip
         )
         want_triton = self.fast_grouped_mm and use_4bit_cuda and gu_cb is not None and dn_cb is not None and _can_use_triton(dev)
         use_triton_now = want_triton and _can_use_triton(dev) and dtype == torch.bfloat16
@@ -2176,8 +2295,8 @@ class StreamingMagi2Wrapper:
                             act_rel = union_active
 
                         # Unpack ONCE and reuse across all B clips!
-                        w_gu_rot = self._unpack_moe_slice(gq, gsr, gsc, gu_cb, gu_gs, is_prog, gu_prefix, e0 + lo, e0 + hi, act_rel, gu_cb16, sgn=gsn)
-                        w_dn_rot = self._unpack_moe_slice(dq, dsr, dsc, dn_cb, dn_gs, is_prog, dn_prefix, e0 + lo, e0 + hi, act_rel, dn_cb16, sgn=dsn)
+                        w_gu_rot = self._unpack_moe_slice(gq, gsr, gsc, gu_cb, gu_gs, is_prog, gu_prefix, e0 + lo, e0 + hi, act_rel, gu_cb16, sgn=gsn, is_qtip=is_qtip)
+                        w_dn_rot = self._unpack_moe_slice(dq, dsr, dsc, dn_cb, dn_gs, is_prog, dn_prefix, e0 + lo, e0 + hi, act_rel, dn_cb16, sgn=dsn, is_qtip=is_qtip)
                         union_pos = {a: p for p, a in enumerate(union_active)}
 
                         for b in range(B):

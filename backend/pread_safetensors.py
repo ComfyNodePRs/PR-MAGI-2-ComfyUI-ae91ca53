@@ -35,9 +35,15 @@ _WIN_FILE_SHARE_WRITE = 0x00000002
 _WIN_OPEN_EXISTING = 3
 _WIN_FILE_FLAG_NO_BUFFERING = 0x20000000
 _WIN_FILE_FLAG_RANDOM_ACCESS = 0x10000000
+_WIN_MEM_COMMIT = 0x1000
+_WIN_MEM_RESERVE = 0x2000
+_WIN_MEM_RELEASE = 0x8000
+_WIN_PAGE_READWRITE = 0x04
 _WIN_INVALID_HANDLE = ctypes.c_void_p(-1).value
 _WIN_K32 = None
 _WIN_K32_LOCK = threading.Lock()
+_WIN_PIN_LIBS: tuple | None | bool = None
+_WIN_PIN_LOCK = threading.Lock()
 
 
 def _load_win_kernel32():
@@ -68,10 +74,63 @@ def _load_win_kernel32():
             k32.ReadFile.restype = ctypes.c_int
             k32.CloseHandle.argtypes = [ctypes.c_void_p]
             k32.CloseHandle.restype = ctypes.c_int
+            k32.VirtualAlloc.argtypes = [
+                ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_uint32,
+            ]
+            k32.VirtualAlloc.restype = ctypes.c_void_p
+            k32.VirtualFree.argtypes = [
+                ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32,
+            ]
+            k32.VirtualFree.restype = ctypes.c_int
             _WIN_K32 = k32
         except Exception:
             _WIN_K32 = None
         return _WIN_K32
+
+
+def _load_win_pin_libs():
+    """Lazily resolve (kernel32, cudart) on Windows for exact-size VirtualAlloc + cudaHostRegister."""
+    global _WIN_PIN_LIBS
+    if _WIN_PIN_LIBS is not None:
+        return None if _WIN_PIN_LIBS is False else _WIN_PIN_LIBS
+    if os.name != "nt":
+        _WIN_PIN_LIBS = False
+        return None
+    with _WIN_PIN_LOCK:
+        if _WIN_PIN_LIBS is not None:
+            return None if _WIN_PIN_LIBS is False else _WIN_PIN_LIBS
+        try:
+            k32 = _load_win_kernel32()
+            if k32 is None:
+                _WIN_PIN_LIBS = False
+                return None
+            cudart = None
+            candidates: list = []
+            torch_root = Path(torch.__file__).resolve().parent
+            for dll_dir in (torch_root / "lib", torch_root.parent / "nvidia" / "cuda_runtime" / "bin"):
+                if dll_dir.is_dir():
+                    candidates.extend(sorted(dll_dir.glob("cudart64_*.dll")))
+            candidates.extend(["cudart64_13", "cudart64_12"])
+            for cand in candidates:
+                try:
+                    lib = ctypes.WinDLL(str(cand))
+                    if hasattr(lib, "cudaHostRegister") and hasattr(lib, "cudaHostUnregister"):
+                        lib.cudaHostRegister.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint]
+                        lib.cudaHostRegister.restype = ctypes.c_int
+                        lib.cudaHostUnregister.argtypes = [ctypes.c_void_p]
+                        lib.cudaHostUnregister.restype = ctypes.c_int
+                        cudart = lib
+                        break
+                except OSError:
+                    continue
+            if cudart is None:
+                _WIN_PIN_LIBS = False
+                return None
+            _WIN_PIN_LIBS = (k32, cudart)
+            return _WIN_PIN_LIBS
+        except Exception:
+            _WIN_PIN_LIBS = False
+            return None
 
 _DTYPE_MAP: dict[str, tuple[torch.dtype, int]] = {
     "F32": (torch.float32, 4),
@@ -180,42 +239,96 @@ class _MmapPinnedOwner:
         )
 
 
+def _release_exact_win_alloc(k32, cudart, ptr: int, registered: bool) -> None:
+    if registered:
+        try:
+            cudart.cudaHostUnregister(ctypes.c_void_p(ptr))
+        except Exception:
+            pass
+    try:
+        k32.VirtualFree(ctypes.c_void_p(ptr), ctypes.c_size_t(0), _WIN_MEM_RELEASE)
+    except Exception:
+        pass
+
+
+class _WinPinnedOwner:
+    """Slice-safe owner for an exact-size VirtualAlloc + cudaHostRegister region on Windows."""
+
+    def __init__(self, k32, cudart, ptr: int, alloc_bytes: int, registered: bool) -> None:
+        self.__array_interface__ = {
+            "version": 3,
+            "shape": (alloc_bytes,),
+            "typestr": "|u1",
+            "data": (ptr, False),
+        }
+        self._finalizer = weakref.finalize(
+            self, _release_exact_win_alloc, k32, cudart, ptr, registered
+        )
+
+
 def _alloc_exact_pinned_u8(nbytes: int, pin_memory: bool = True) -> torch.Tensor:
     """Allocate exact-size page-aligned pinned uint8 buffer without PyTorch 2.x power-of-2 bloat."""
     global _EXACT_PIN_WARNED
     need = int(nbytes)
-    if pin_memory and need >= _EXACT_PIN_MIN_BYTES and sys.platform == "linux" and torch.cuda.is_available():
-        libs = _load_linux_pin_libs()
-        if libs is not None:
-            libc, cudart = libs
-            alloc_bytes = (need + _ALIGN - 1) & ~(_ALIGN - 1)
-            ptr = libc.mmap(
-                None,
-                ctypes.c_size_t(alloc_bytes),
-                _MMAP_PROT_READ | _MMAP_PROT_WRITE,
-                _MMAP_MAP_PRIVATE | _MMAP_MAP_ANONYMOUS,
-                -1,
-                0,
-            )
-            if ptr and ptr != _MMAP_MAP_FAILED:
-                ptr_int = int(ptr)
-                try:
-                    libc.madvise(ctypes.c_void_p(ptr_int), ctypes.c_size_t(alloc_bytes), _MMAP_MADV_HUGEPAGE)
-                except Exception:
-                    pass
-                torch.cuda.current_device()
-                err = int(cudart.cudaHostRegister(ctypes.c_void_p(ptr_int), ctypes.c_size_t(alloc_bytes), 0))
-                if err == 0:
-                    owner = _MmapPinnedOwner(libc, cudart, ptr_int, alloc_bytes, registered=True)
-                    arr = np.asarray(owner)
-                    return torch.from_numpy(arr)[:need]
-                libc.munmap(ctypes.c_void_p(ptr_int), ctypes.c_size_t(alloc_bytes))
-                if not _EXACT_PIN_WARNED:
-                    _EXACT_PIN_WARNED = True
-                    warnings.warn(
-                        f"cudaHostRegister failed (err={err}) for {alloc_bytes} bytes; falling back to torch pin_memory.",
-                        RuntimeWarning,
-                    )
+    if pin_memory and need >= _EXACT_PIN_MIN_BYTES and torch.cuda.is_available():
+        if sys.platform == "linux":
+            libs = _load_linux_pin_libs()
+            if libs is not None:
+                libc, cudart = libs
+                alloc_bytes = (need + _ALIGN - 1) & ~(_ALIGN - 1)
+                ptr = libc.mmap(
+                    None,
+                    ctypes.c_size_t(alloc_bytes),
+                    _MMAP_PROT_READ | _MMAP_PROT_WRITE,
+                    _MMAP_MAP_PRIVATE | _MMAP_MAP_ANONYMOUS,
+                    -1,
+                    0,
+                )
+                if ptr and ptr != _MMAP_MAP_FAILED:
+                    ptr_int = int(ptr)
+                    try:
+                        libc.madvise(ctypes.c_void_p(ptr_int), ctypes.c_size_t(alloc_bytes), _MMAP_MADV_HUGEPAGE)
+                    except Exception:
+                        pass
+                    torch.cuda.current_device()
+                    err = int(cudart.cudaHostRegister(ctypes.c_void_p(ptr_int), ctypes.c_size_t(alloc_bytes), 0))
+                    if err == 0:
+                        owner = _MmapPinnedOwner(libc, cudart, ptr_int, alloc_bytes, registered=True)
+                        arr = np.asarray(owner)
+                        return torch.from_numpy(arr)[:need]
+                    libc.munmap(ctypes.c_void_p(ptr_int), ctypes.c_size_t(alloc_bytes))
+                    if not _EXACT_PIN_WARNED:
+                        _EXACT_PIN_WARNED = True
+                        warnings.warn(
+                            f"cudaHostRegister failed (err={err}) for {alloc_bytes} bytes; falling back to torch pin_memory.",
+                            RuntimeWarning,
+                        )
+        elif os.name == "nt":
+            libs = _load_win_pin_libs()
+            if libs is not None:
+                k32, cudart = libs
+                alloc_bytes = (need + _ALIGN - 1) & ~(_ALIGN - 1)
+                ptr = k32.VirtualAlloc(
+                    None,
+                    ctypes.c_size_t(alloc_bytes),
+                    _WIN_MEM_COMMIT | _WIN_MEM_RESERVE,
+                    _WIN_PAGE_READWRITE,
+                )
+                if ptr:
+                    ptr_int = int(ptr)
+                    torch.cuda.current_device()
+                    err = int(cudart.cudaHostRegister(ctypes.c_void_p(ptr_int), ctypes.c_size_t(alloc_bytes), 0))
+                    if err == 0:
+                        owner = _WinPinnedOwner(k32, cudart, ptr_int, alloc_bytes, registered=True)
+                        arr = np.asarray(owner)
+                        return torch.from_numpy(arr)[:need]
+                    k32.VirtualFree(ctypes.c_void_p(ptr_int), ctypes.c_size_t(0), _WIN_MEM_RELEASE)
+                    if not _EXACT_PIN_WARNED:
+                        _EXACT_PIN_WARNED = True
+                        warnings.warn(
+                            f"Windows cudaHostRegister failed (err={err}) for {alloc_bytes} bytes; falling back to torch pin_memory.",
+                            RuntimeWarning,
+                        )
     return torch.empty(need, dtype=torch.uint8, device="cpu", pin_memory=pin_memory)
 
 
@@ -225,7 +338,12 @@ def alloc_exact_pinned(shape, dtype: torch.dtype, pin_memory: bool = True) -> to
     if numel <= 0:
         return torch.empty(shape, dtype=dtype, device="cpu", pin_memory=False)
     nbytes = numel * torch.empty((), dtype=dtype).element_size()
-    if pin_memory and nbytes >= _EXACT_PIN_MIN_BYTES and sys.platform == "linux" and torch.cuda.is_available():
+    if (
+        pin_memory
+        and nbytes >= _EXACT_PIN_MIN_BYTES
+        and (sys.platform == "linux" or os.name == "nt")
+        and torch.cuda.is_available()
+    ):
         u8 = _alloc_exact_pinned_u8(nbytes, pin_memory=True)
         return u8.view(dtype).reshape(shape)
     return torch.empty(shape, dtype=dtype, device="cpu", pin_memory=pin_memory)
@@ -258,7 +376,7 @@ class AlignedPinnedBuffer:
         need = (int(nbytes) + _ALIGN - 1) & ~(_ALIGN - 1)
         if self.aligned is not None and self.capacity >= need:
             return self.aligned
-        if self._pin and sys.platform == "linux" and need >= _EXACT_PIN_MIN_BYTES:
+        if self._pin and (sys.platform == "linux" or os.name == "nt") and need >= _EXACT_PIN_MIN_BYTES:
             raw = _alloc_exact_pinned_u8(need, pin_memory=True)
             if raw.data_ptr() % _ALIGN == 0:
                 self._raw = raw
