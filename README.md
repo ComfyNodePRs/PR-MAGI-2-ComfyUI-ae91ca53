@@ -44,6 +44,14 @@ Clean, low-VRAM ComfyUI custom nodes for running **Sand AI's 482B [MAGI-2](https
 
 ## Sample Showcase
 
+### Reference-to-video with one and two portraits
+
+[![Reference portraits alongside the two generated scenes](assets/samples/r2v_comparison.jpg)](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/r2v/r2v_comparison.mp4)
+
+[Watch both scenes with their reference images](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/r2v/r2v_comparison.mp4) · [ComfyUI workflow](https://github.com/alisson-anjos/MAGI-2-ComfyUI/blob/main/examples/r2v_low_vram.json)
+
+[Download the original clips and portraits, and see the prompts](SAMPLES.md)
+
 ### 12-Second Multi-Shot Crossover — Goku Kamehameha vs Will Smith (`13.4 min`, `W4A16` audio protection)
 
 Single-pass `12.24s` (`153 frames`, `35,368` tokens, `44.1 kHz` stereo) anime + photorealistic live-action generation (`Turbo 1.9x`, `3` audio-guarded cache hits in `4.7–4.8s`, `76.38 GiB` VRAM, `-23.8 dB` mean / `-6.1 dB` peak).
