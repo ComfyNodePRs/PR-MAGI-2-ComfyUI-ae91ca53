@@ -1566,7 +1566,7 @@ class StreamingMagi2Wrapper:
 
             is_full_head = (local_e0 == 0 and local_e1 == E)
             if not is_full_head and h not in head_accums:
-                head_accums[h] = [torch.zeros(S, d, dtype=torch.float32, device="cpu") for _ in range(B)]
+                head_accums[h] = [torch.zeros(clip_heads[b].shape[1], d, dtype=torch.float32, device="cpu") for b in range(B)]
 
             # Prepare per-clip routing metadata for this (head, expert range)
             clip_routings: list[tuple[Tensor, Tensor, list[int], int] | None] = []
@@ -1584,7 +1584,7 @@ class StreamingMagi2Wrapper:
                 sub_wts = clip_probs[b][h].to(dev).flatten()[order][tok_off : tok_off + sub_n]
                 clip_routings.append((sub_toks, sub_wts, sub_counts, sub_n))
 
-            head_outs_gpu = [torch.zeros(S, d, dtype=torch.float32, device=dev) for _ in range(B)] if is_full_head else None
+            head_outs_gpu = [torch.zeros(clip_heads[b].shape[1], d, dtype=torch.float32, device=dev) for b in range(B)] if is_full_head else None
             # Process expert chunks (`epb` experts): unpack ONCE on GPU, then run all B clips!
             n_exp = local_e1 - local_e0
             for lo in range(0, n_exp, epb):
@@ -1762,15 +1762,16 @@ class StreamingMagi2Wrapper:
         return out
 
     @torch.inference_mode()
-    def run_batched_step(self, hiddens_cpu: list[Tensor], rope: Tensor, ctx) -> list[Tensor]:
-        """Run all B clips through layers 0..39 loading each layer/head from SSD ONCE per step (~0 extra VRAM)."""
+    def run_batched_step(self, hiddens_cpu: list[Tensor], rope, ctx) -> list[Tensor]:
+        """Run all B clips (shared or per-clip variable-length rope/ctx) loading each layer/head ONCE per step (~0 extra VRAM)."""
         from inference.model.magi2 import HyperConnection  # type: ignore
 
         B = len(hiddens_cpu)
+        ropes = rope if isinstance(rope, list) else [rope] * B
+        ctxs = ctx if isinstance(ctx, list) else [ctx] * B
         total_layers = len(self.model.block.layers)
         cache_on = self.cache_mode in _CACHE_PRESETS and self._moe_first is not None and self._moe_last is not None
         dev = self.device
-        sizes = list(ctx.sizes)
         if not self._first_step_done:
             self._first_step_t0 = time.time()
 
@@ -1812,14 +1813,17 @@ class StreamingMagi2Wrapper:
                     clip_ids: list[Tensor] = []
                     # Pass 1: attention + pre-MLP + router (1 clip on GPU at a time, pinned async D2H/H2D -> 30x faster!)
                     for b in range(B):
+                        ctx_b = ctxs[b]
+                        rope_b = ropes[b]
+                        sizes_b = list(ctx_b.sizes)
                         h_gpu = hiddens_cpu[b].to(dev, non_blocking=pin_ok)
                         S = h_gpu.shape[0]
                         s = h_gpu.view(S, layer.n, -1)
-                        h_post_a, h_res_a, inp_a = layer.mhc_attn.pre(s, ctx)
-                        s = HyperConnection.post(s, layer.attention(inp_a, rope, ctx), h_post_a, h_res_a)
+                        h_post_a, h_res_a, inp_a = layer.mhc_attn.pre(s, ctx_b)
+                        s = HyperConnection.post(s, layer.attention(inp_a, rope_b, ctx_b), h_post_a, h_res_a)
                         hiddens_cpu[b].copy_(s.reshape(S, -1), non_blocking=pin_ok)
-                        _, _, inp_m = layer.mhc_mlp.pre(s, ctx)
-                        x_norm = layer.mlp.pre_norm(inp_m, sizes)
+                        _, _, inp_m = layer.mhc_mlp.pre(s, ctx_b)
+                        x_norm = layer.mlp.pre_norm(inp_m, sizes_b)
                         heads = layer.mlp.split_linear(x_norm).view(S, moe.num_heads, moe.d_head)
                         probs, ids = moe._route(heads)
                         # Store contiguous head-major [H, S, d] in reusable pinned CPU buffer
@@ -1844,15 +1848,17 @@ class StreamingMagi2Wrapper:
 
                     # Pass 3: merge + shared/modality FFN + mhc_mlp.post (1 clip on GPU at a time, pinned async!)
                     for b in range(B):
+                        ctx_b = ctxs[b]
+                        sizes_b = list(ctx_b.sizes)
                         h_gpu = hiddens_cpu[b].to(dev, non_blocking=pin_ok)
                         S = h_gpu.shape[0]
                         s = h_gpu.view(S, layer.n, -1)
-                        h_post_m, h_res_m, inp_m = layer.mhc_mlp.pre(s, ctx)
-                        x_norm = layer.mlp.pre_norm(inp_m, sizes)
+                        h_post_m, h_res_m, inp_m = layer.mhc_mlp.pre(s, ctx_b)
+                        x_norm = layer.mlp.pre_norm(inp_m, sizes_b)
                         moe_hsd = clip_heads[b].to(dev, non_blocking=pin_ok)
                         moe_flat = moe_hsd.permute(1, 0, 2).contiguous().reshape(S, -1)
                         del moe_hsd
-                        routed = self._run_chunked_moe_mlp_tail(layer.mlp, x_norm, moe_flat, sizes)
+                        routed = self._run_chunked_moe_mlp_tail(layer.mlp, x_norm, moe_flat, sizes_b)
                         s = HyperConnection.post(s, routed, h_post_m, h_res_m)
                         hiddens_cpu[b].copy_(s.reshape(S, -1), non_blocking=pin_ok)
                         del h_gpu, s, h_post_m, h_res_m, inp_m, x_norm, moe_flat, routed
@@ -1863,7 +1869,7 @@ class StreamingMagi2Wrapper:
                     # Dense layer (0, 1, 38, 39): run all B clips while weights are loaded!
                     for b in range(B):
                         h_gpu = hiddens_cpu[b].to(dev, non_blocking=pin_ok)
-                        out_gpu = orig_fwd(h_gpu, rope, ctx)
+                        out_gpu = orig_fwd(h_gpu, ropes[b], ctxs[b])
                         hiddens_cpu[b].copy_(out_gpu, non_blocking=pin_ok)
                         del h_gpu, out_gpu
                     if pin_ok:

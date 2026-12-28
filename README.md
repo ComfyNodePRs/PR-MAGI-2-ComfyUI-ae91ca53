@@ -30,16 +30,19 @@ Clean, low-VRAM ComfyUI custom nodes for running **Sand AI's 482B [MAGI-2](https
 | **`MAGI-2 W4A8 · Memory & Swap`** | `MAGI-2/loading` | GPU preset (`Auto (Detect GPU)`, `8-12 GB`, `16 GB`, `24 GB`, `32 GB`, `Manual`), expert batching, token chunk, prefetch, `O_DIRECT` toggle, RAM/VRAM cache |
 | **`MAGI-2 W4A8 · Load Model`** | `MAGI-2/loading` | Auto-discovers single `.safetensors` or `w4a8_sharded/` under `models/magi2` or `models/diffusion_models` (optional external NVMe override) |
 | **`MAGI-2 W4A8 · Text Encode`** | `MAGI-2` | Prompt encoding via built-in W4A8 `Qwen3.5-27B` (`0.90 GiB` VRAM) OR optional native ComfyUI **`Load CLIP`** wire (`clip`); cached by ComfyUI across seed changes |
+| **`MAGI-2 W4A8 · Prompt Batch`** | `MAGI-2` | Stack **1..16 distinct prompts** (split by `---`, blank line, or newline) into one `MAGI2_COND` (supports chaining via `cond_append` and optional native `CLIP`) — generates all prompts in **1 SSD pass!** |
 | **`MAGI-2 W4A8 · Encode First Frame`** | `MAGI-2` | Image-to-Video opening frame encoder using `Wan2.2_VAE.pth` |
-| **`MAGI-2 W4A8 · Sampler`** | `MAGI-2` | Joint video + stereo audio sampling with Triton grouped MoE, `batch_size` (1..16), `cache_mode` (`Off` / `Fast` / `Turbo`), 17 samplers / 9 schedulers + optional native **`SAMPLER`** & **`SIGMAS`** wires |
+| **`MAGI-2 W4A8 · Sampler`** | `MAGI-2` | Joint video + stereo audio sampling with Triton grouped MoE, multi-prompt & `batch_size` (1..16 total clips), `cache_mode` (`Off` / `Fast` / `Turbo`), 17 samplers / 9 schedulers + optional native **`SAMPLER`** & **`SIGMAS`** wires |
 | **`MAGI-2 W4A8 · Decode Video & Audio`** | `MAGI-2` | Tiled OOM-safe `TurboVAED` + `EAR_VAE` (`clip_index` for batches) outputting `(IMAGE, AUDIO, FLOAT fps)` straight into `CreateVideo` → `SaveVideo` |
+| **`MAGI-2 W4A8 · Decode Batch (All Clips)`** | `MAGI-2` | Decodes **every clip** from a multi-prompt or `batch_size > 1` run (loads `TurboVAED` & `EAR_VAE` once) and outputs ComfyUI lists straight into ONE `CreateVideo` → `SaveVideo` |
 
 ---
 
 ## Workflows (`examples/`)
 
-Drag and drop either UI workflow directly onto ComfyUI:
+Drag and drop any UI workflow directly onto ComfyUI:
 - **Text-to-Video (Low VRAM):** [`examples/t2v_low_vram.json`](examples/t2v_low_vram.json) · [API](examples/t2v_low_vram_api.json)
+- **Multi-Prompt Batch (Multiple Prompts in 1 SSD Pass):** [`examples/t2v_multi_prompt_batch.json`](examples/t2v_multi_prompt_batch.json) · [API](examples/t2v_multi_prompt_batch_api.json)
 - **Image-to-Video (Low VRAM):** [`examples/i2v_low_vram.json`](examples/i2v_low_vram.json) · [API](examples/i2v_low_vram_api.json)
 
 ---
@@ -147,7 +150,7 @@ hf download Wan-AI/Wan2.2-TI2V-5B Wan2.2_VAE.pth --local-dir ComfyUI/models/magi
 ```text
 MAGI-2-ComfyUI/
 ├── __init__.py
-├── nodes.py                    # 6 focused ComfyUI nodes (lazy imports, tooltips, VALIDATE_INPUTS)
+├── nodes.py                    # 8 focused ComfyUI nodes (lazy imports, tooltips, VALIDATE_INPUTS)
 ├── cli_test.py                 # Standalone runner sharing backend/pipeline.py
 ├── download_models.py          # One-command HF downloader (sharded/single + aux codecs)
 ├── pyproject.toml              # ComfyUI Registry package metadata
@@ -160,9 +163,11 @@ MAGI-2-ComfyUI/
 │   ├── samplers.py             # 17 native ComfyUI samplers, 9 schedulers, SAMPLER/SIGMAS bridge
 │   └── w4a8_ops.py             # Triton grouped MoE (18.72x) + ck fallback + pinned prefetch + cgroup cap
 └── examples/
-    ├── t2v_low_vram.json       # Drag-and-drop ComfyUI UI workflow
+    ├── t2v_low_vram.json             # Drag-and-drop ComfyUI UI workflow
     ├── t2v_low_vram_api.json
-    ├── i2v_low_vram.json       # Drag-and-drop ComfyUI UI workflow
+    ├── t2v_multi_prompt_batch.json   # Multi-prompt stacked batch (1 SSD pass -> all MP4s)
+    ├── t2v_multi_prompt_batch_api.json
+    ├── i2v_low_vram.json             # Drag-and-drop ComfyUI UI workflow
     └── i2v_low_vram_api.json
 ```
 

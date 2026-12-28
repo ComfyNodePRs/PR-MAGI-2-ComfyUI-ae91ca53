@@ -463,13 +463,137 @@ class MAGI2W4A8Decode:
         return decode_samples(samples, vid_path, aud_path, tile_size=int(tile_size), audio_stats_override=audio_stats_override, clip_index=int(clip_index))
 
 
+_DEFAULT_BATCH_PROMPTS = """A red fox walks across fresh snow beside a quiet pine forest at sunrise. Soft wind and gentle crunching footsteps. No music or speech.
+---
+A cyberpunk street vendor flips steaming noodles under glowing neon signs in steady evening rain. Sizzling wok and distant traffic hum. No music.
+---
+An armored knight walks slowly through a misty ancient courtyard as wind whistles through stone arches and crows call overhead. No music."""
+
+
+class MAGI2W4A8PromptBatch:
+    CATEGORY = "MAGI-2"
+    RETURN_TYPES = ("MAGI2_COND",)
+    RETURN_NAMES = ("cond",)
+    FUNCTION = "encode_batch"
+    DESCRIPTION = "Stack 1..16 distinct prompts into one MAGI2_COND so Sampler reads the 256 GiB model from SSD ONCE per step for all prompts together."
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "text_encoder": (choices_for("text_encoder"), {
+                    "tooltip": "auto prefers qwen3.5_27b_w4a8_int.safetensors (0.90 GiB VRAM). Ignored when a native CLIP wire is connected.",
+                }),
+                "prompts": ("STRING", {
+                    "multiline": True,
+                    "default": _DEFAULT_BATCH_PROMPTS,
+                    "tooltip": "Enter up to 16 prompts separated by the chosen separator (default: a line containing '---').",
+                }),
+                "separator": (["---", "blank_line", "newline"], {
+                    "default": "---",
+                    "tooltip": "How to split prompts: '---' (line with three dashes), 'blank_line' (empty line), or 'newline' (one prompt per line).",
+                }),
+            },
+            "optional": {
+                "clip": ("CLIP", {
+                    "tooltip": "Optional native ComfyUI Load CLIP wire (qwen3.5_27b_w4a8_int.safetensors). Leave unconnected for built-in 0.90 GiB streaming loader.",
+                }),
+                "cond_append": ("MAGI2_COND", {
+                    "tooltip": "Optional previous MAGI2_COND to append these prompts to (up to 16 total clips).",
+                }),
+                "tokenizer_dir": ("STRING", {
+                    "default": "",
+                    "tooltip": "Optional path to Qwen3.5-27B config/tokenizer JSON folder. Leave empty to auto-detect.",
+                }),
+                "magi2_code_dir": ("STRING", {
+                    "default": "",
+                    "tooltip": "Optional path to SandAI-org/MAGI-2 repo. Leave empty to auto-detect.",
+                }),
+            },
+        }
+
+    def encode_batch(
+        self,
+        text_encoder: str,
+        prompts: str,
+        separator: str = "---",
+        clip=None,
+        cond_append=None,
+        tokenizer_dir: str = "",
+        magi2_code_dir: str = "",
+    ):
+        from .backend.pipeline import encode_text_batch, merge_conds, parse_prompt_batch
+
+        prompt_list = parse_prompt_batch(prompts, separator=separator)
+        if clip is not None:
+            res = encode_text_batch(None, prompt_list, None, clip=clip)
+        else:
+            te_path = resolve_asset("text_encoder", text_encoder)
+            code_dir = find_magi2_code_dir(magi2_code_dir)
+            res = encode_text_batch(te_path, prompt_list, code_dir, tokenizer_override=tokenizer_dir)
+        if cond_append is not None:
+            res = merge_conds(cond_append, res)
+        return (res,)
+
+
+class MAGI2W4A8DecodeBatch:
+    CATEGORY = "MAGI-2"
+    RETURN_TYPES = ("IMAGE", "AUDIO", "FLOAT")
+    RETURN_NAMES = ("images", "audio", "fps")
+    OUTPUT_IS_LIST = (True, True, False)
+    FUNCTION = "decode_all"
+    DESCRIPTION = "Decode ALL clips from a multi-prompt or batch_size > 1 run in one pass (loads TurboVAED & EAR_VAE once). Connect directly to CreateVideo -> SaveVideo."
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "samples": ("MAGI2_SAMPLES",),
+                "video_decoder": (choices_for("video_decoder"), {
+                    "tooltip": "turbo_vae folder inside models/magi2/ or models/vae/.",
+                }),
+                "audio_decoder": (choices_for("audio_decoder"), {
+                    "tooltip": "ear_vae folder or ear_vae_44k.pyt inside models/magi2/ or models/vae/.",
+                }),
+                "tile_size": ("INT", {
+                    "default": -1, "min": -1, "max": 2048, "step": 128,
+                    "tooltip": "-1 uses GPU preset default, 0 decodes full frame, 256/512 enables smooth feathered tiling (auto-halves on OOM).",
+                }),
+            },
+            "optional": {
+                "audio_stats_override": ("STRING", {
+                    "default": "",
+                    "tooltip": "Optional path to audio_latent_stats.safetensors. Leave empty to auto-detect.",
+                }),
+            },
+        }
+
+    def decode_all(
+        self,
+        samples: dict,
+        video_decoder: str,
+        audio_decoder: str,
+        tile_size: int = -1,
+        audio_stats_override: str = "",
+    ):
+        from .backend.pipeline import decode_samples_batch
+
+        vid_path = resolve_asset("video_decoder", video_decoder)
+        aud_path = resolve_asset("audio_decoder", audio_decoder)
+        return decode_samples_batch(
+            samples, vid_path, aud_path, tile_size=int(tile_size), audio_stats_override=audio_stats_override
+        )
+
+
 _REGISTRY = [
     (MAGI2W4A8BlockSwap, "MAGI-2 W4A8 · Memory & Swap"),
     (MAGI2W4A8ModelLoader, "MAGI-2 W4A8 · Load Model"),
     (MAGI2W4A8TextEncode, "MAGI-2 W4A8 · Text Encode"),
+    (MAGI2W4A8PromptBatch, "MAGI-2 W4A8 · Prompt Batch"),
     (MAGI2W4A8EncodeFrame, "MAGI-2 W4A8 · Encode First Frame"),
     (MAGI2W4A8Sampler, "MAGI-2 W4A8 · Sampler"),
     (MAGI2W4A8Decode, "MAGI-2 W4A8 · Decode Video & Audio"),
+    (MAGI2W4A8DecodeBatch, "MAGI-2 W4A8 · Decode Batch (All Clips)"),
 ]
 
 NODE_CLASS_MAPPINGS = {cls.__name__: cls for cls, _ in _REGISTRY}
