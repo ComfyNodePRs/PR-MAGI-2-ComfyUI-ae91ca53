@@ -565,6 +565,7 @@ class StreamingMagi2Wrapper:
         cache_alpha: float = 0.0,
         cache_threshold: float | None = None,
         batch_size: int = 1,
+        loras: list[dict] | None = None,
     ) -> None:
         self.model = model
         self.direct_io = bool(direct_io)
@@ -587,6 +588,11 @@ class StreamingMagi2Wrapper:
         self._capture_moe_this_step = False
         self._moe_out_cache: dict[int, Tensor] = {}
         self._moe_out_cache_batch: dict[int, list[Tensor]] = {}
+        self._lora_map: dict[str, list[tuple[Tensor, Tensor, float]]] = {}
+        if loras:
+            from .lora import load_lora_entries
+
+            self._lora_map = load_lora_entries(loras)
         self.cache_alpha = float(cache_alpha)
         self.cache_threshold_override = cache_threshold
         self.batch_size = max(1, int(batch_size))
@@ -719,6 +725,7 @@ class StreamingMagi2Wrapper:
         self._batch_prev2_r_cpu = None
         self._moe_out_cache.clear()
         self._moe_out_cache_batch.clear()
+        self._lora_map.clear()
         if hasattr(self, "_batch_head_bufs"):
             self._batch_head_bufs.clear()
         self.reader.close()
@@ -1086,6 +1093,25 @@ class StreamingMagi2Wrapper:
                 w = dequant_w4a8(q, sr, sc, cb, group_size=gs, convrot_groupsize=rot, bits=bits, out_dtype=torch.bfloat16)
                 _set_module_param(layer, f"{local_prefix}.weight", w)
                 del q, sr, sc, cb
+
+            if self._lora_map and prefix in self._lora_map:
+                from .lora import apply_lora_delta
+
+                mod = layer.get_submodule(local_prefix)
+                key_fwd = (layer_idx, local_prefix)
+                if key_fwd not in self._orig_linear_forwards:
+                    self._orig_linear_forwards[key_fwd] = mod.forward
+                base_fn = mod.forward
+                adapters_dev = [(a.to(dev), b.to(dev), sc_l) for a, b, sc_l in self._lora_map[prefix]]
+
+                def _make_lora_linear(m, fn, adps):
+                    def _lora_fwd(x: Tensor, sizes: list[int] | None = None) -> Tensor:
+                        base_out = fn(x, sizes) if m.num_modality > 1 else fn(x)
+                        return apply_lora_delta(base_out, x, sizes, m.num_modality, adps)
+
+                    return _lora_fwd
+
+                mod.forward = _make_lora_linear(mod, base_fn, adapters_dev)
 
         for key in self._layer_keys.get(layer_idx, ()):
             if key in consumed:

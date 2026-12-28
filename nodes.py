@@ -821,9 +821,42 @@ class MAGI2W4A8PromptFormat:
         )
 
 
+class MAGI2W4A8LoadLoRA:
+    CATEGORY = "MAGI-2/loading"
+    RETURN_TYPES = ("MAGI2_MODEL",)
+    RETURN_NAMES = ("model",)
+    FUNCTION = "load_lora"
+    DESCRIPTION = "Attach a MAGI-2 LoRA (e.g. 6-step Reflow distillation LoRA) in activation space. Chain multiple nodes to stack LoRAs."
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "model": ("MAGI2_MODEL",),
+                "lora": (choices_for("lora"), {
+                    "tooltip": "LoRA .safetensors under ComfyUI/models/loras/ or ComfyUI/models/magi2/loras/.",
+                }),
+                "strength": ("FLOAT", {"default": 1.0, "min": -2.0, "max": 2.0, "step": 0.05}),
+            },
+            "optional": {
+                "lora_path_override": ("STRING", {
+                    "default": "",
+                    "tooltip": "Optional direct path to a LoRA .safetensors file outside ComfyUI's models/loras folder.",
+                }),
+            },
+        }
+
+    def load_lora(self, model: dict, lora: str, strength: float = 1.0, lora_path_override: str = ""):
+        lora_path = resolve_asset("lora", lora, lora_path_override)
+        out = dict(model)
+        out["loras"] = [*model.get("loras", []), {"path": lora_path, "strength": float(strength)}]
+        return (out,)
+
+
 _REGISTRY = [
     (MAGI2W4A8BlockSwap, "MAGI-2 W4A8 · Memory & Swap"),
     (MAGI2W4A8ModelLoader, "MAGI-2 W4A8 · Load Model"),
+    (MAGI2W4A8LoadLoRA, "MAGI-2 W4A8 · Load LoRA"),
     (MAGI2W4A8TextEncode, "MAGI-2 W4A8 · Text Encode"),
     (MAGI2W4A8PromptFormat, "MAGI-2 W4A8 · Prompt Formatter"),
     (MAGI2W4A8PromptBatch, "MAGI-2 W4A8 · Prompt Batch"),

@@ -854,6 +854,7 @@ def sample_latents(
         cache_mode=cache_mode,
         total_steps=eff_steps,
         batch_size=batch_n,
+        loras=model_bundle.get("loras"),
     )
 
     step_counter = [0]

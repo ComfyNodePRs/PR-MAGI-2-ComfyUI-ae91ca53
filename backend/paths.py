@@ -11,6 +11,7 @@ DEFAULTS = {
     "video_decoder": "turbo_vae",
     "audio_decoder": "ear_vae",
     "vae": "Wan2.2_VAE.pth",
+    "lora": "magi2_reflow_6step.safetensors",
 }
 
 
@@ -61,6 +62,9 @@ def discover_models(kind: str) -> dict[str, Path]:
         roots = _folder_roots(("text_encoders", "clip", "magi2"))
     elif kind in ("video_decoder", "audio_decoder", "vae"):
         roots = _folder_roots(("vae", "magi2"))
+    elif kind == "lora":
+        roots = _folder_roots(("loras", "magi2"))
+        roots.extend([r / "loras" for r in _folder_roots(("magi2",))])
     else:
         raise KeyError(f"Unknown MAGI-2 asset kind: {kind}")
 
@@ -91,6 +95,8 @@ def discover_models(kind: str) -> dict[str, Path]:
                 )
             elif kind == "vae":
                 ok = child.is_file() and child.suffix.lower() == ".pth"
+            elif kind == "lora":
+                ok = child.is_file() and child.suffix.lower() == ".safetensors"
             if ok:
                 result.setdefault(child.name, child)
     return result
