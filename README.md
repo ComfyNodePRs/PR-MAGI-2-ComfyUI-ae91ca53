@@ -68,7 +68,7 @@ Drag and drop any UI workflow directly onto ComfyUI:
 - **Image-to-Video (Low VRAM):** [`examples/i2v_low_vram.json`](examples/i2v_low_vram.json) · [API](examples/i2v_low_vram_api.json)
 - **Reference-to-Video / R2V (Image, Video & Audio Refs):** [`examples/r2v_low_vram.json`](examples/r2v_low_vram.json) · [API](examples/r2v_low_vram_api.json)
 
-> **R2V prompt syntax:** chain one or more **`MAGI-2 W4A8 · Reference Media (R2V)`** nodes via `prev_refs`, connect the output to **both** `Text Encode` (`references`) and `Encode References` (`references`), and refer to each slot in order as `ref_1`, `ref_2`, ... (or modality labels `figure_1`, `video_1`, `audio_1`). R2V uses the built-in W4A8 `Qwen3.5-27B` vision tower (leave the native `CLIP` wire unconnected).
+> **R2V prompt syntax:** **`MAGI-2 W4A8 · Reference Media (R2V)`** accepts **1–4 `LoadImage` wires** (`image`..`image_4`), native **`LoadVideo` (`VIDEO`)**, and **`LoadAudio` (`AUDIO`)** (or file paths), and chains via `prev_refs` up to MAGI-2's official limits (**50 images, 10 videos, 10 standalone audios**). Connect the output to **both** `Text Encode` (`references`) and `Encode References` (`references`), and refer to each slot in order as `ref_1`, `ref_2`, ... (or modality labels `figure_1`, `video_1`, `audio_1`). R2V uses the built-in W4A8 `Qwen3.5-27B` vision tower (leave the native `CLIP` wire unconnected).
 
 ---
 

@@ -604,7 +604,7 @@ class MAGI2W4A8ReferenceMedia:
     RETURN_TYPES = ("MAGI2_REF_SPEC",)
     RETURN_NAMES = ("references",)
     FUNCTION = "build"
-    DESCRIPTION = "Add reference image, video (optionally with its own audio track), or standalone audio for R2V. Chain multiple nodes in slot order: ref_1, ref_2, ... (or figure_1, video_1, audio_1)."
+    DESCRIPTION = "Add up to 4 reference images, a video (native Load Video or path, optionally with its audio), or standalone audio (native Load Audio or path). Chain nodes via prev_refs (official max: 50 images, 10 videos, 10 audios) in order: ref_1, ref_2, ... (or figure_1, video_1, audio_1)."
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -612,29 +612,41 @@ class MAGI2W4A8ReferenceMedia:
             "required": {},
             "optional": {
                 "prev_refs": ("MAGI2_REF_SPEC", {
-                    "tooltip": "Optional previous Reference Media node to chain additional slots (ref_2, ref_3, ...).",
+                    "tooltip": "Optional previous Reference Media node to chain additional slots (up to MAGI-2's official 50 images, 10 videos, 10 audios).",
                 }),
                 "image": ("IMAGE", {
-                    "tooltip": "Optional reference image tensor (takes precedence over image_path).",
+                    "tooltip": "Optional reference image #1 tensor (takes precedence over image_path).",
+                }),
+                "image_2": ("IMAGE", {
+                    "tooltip": "Optional reference image #2 tensor.",
+                }),
+                "image_3": ("IMAGE", {
+                    "tooltip": "Optional reference image #3 tensor.",
+                }),
+                "image_4": ("IMAGE", {
+                    "tooltip": "Optional reference image #4 tensor.",
+                }),
+                "video": ("VIDEO", {
+                    "tooltip": "Optional native ComfyUI Load Video wire (2-30 s; takes precedence over video_path).",
                 }),
                 "audio": ("AUDIO", {
-                    "tooltip": "Optional reference audio dict (takes precedence over audio_path). Paired with video_path when both are set, otherwise standalone.",
+                    "tooltip": "Optional native ComfyUI Load Audio wire (takes precedence over audio_path). Paired with video when both are set, otherwise standalone.",
                 }),
                 "image_path": ("STRING", {
                     "default": "",
-                    "tooltip": "Optional file path to a reference image.",
+                    "tooltip": "Optional file path to a reference image (used when image socket is unconnected).",
                 }),
                 "video_path": ("STRING", {
                     "default": "",
-                    "tooltip": "Optional file path to a reference video (2-30 s).",
+                    "tooltip": "Optional file path to a reference video (2-30 s; used when video socket is unconnected).",
                 }),
                 "audio_path": ("STRING", {
                     "default": "",
-                    "tooltip": "Optional file path to a reference audio file (2-30 s).",
+                    "tooltip": "Optional file path to a reference audio file (2-30 s; used when audio socket is unconnected).",
                 }),
                 "include_video_audio": ("BOOLEAN", {
                     "default": True,
-                    "tooltip": "When video_path is provided without a separate audio input/path, also pass the video's own audio track (auto-skipped if silent).",
+                    "tooltip": "When video / video_path is provided without a separate audio input/path, also pass the video's own audio track (auto-skipped if silent).",
                 }),
             },
         }
@@ -643,6 +655,10 @@ class MAGI2W4A8ReferenceMedia:
         self,
         prev_refs=None,
         image=None,
+        image_2=None,
+        image_3=None,
+        image_4=None,
+        video=None,
         audio=None,
         image_path: str = "",
         video_path: str = "",
@@ -655,6 +671,10 @@ class MAGI2W4A8ReferenceMedia:
             build_reference_spec(
                 prev_refs=prev_refs,
                 image=image,
+                image_2=image_2,
+                image_3=image_3,
+                image_4=image_4,
+                video=video,
                 audio=audio,
                 image_path=image_path,
                 video_path=video_path,

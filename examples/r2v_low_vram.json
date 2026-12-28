@@ -67,6 +67,10 @@
       "inputs": [
         { "name": "prev_refs", "type": "MAGI2_REF_SPEC", "link": null, "shape": 7 },
         { "name": "image", "type": "IMAGE", "link": 9, "shape": 7 },
+        { "name": "image_2", "type": "IMAGE", "link": null, "shape": 7 },
+        { "name": "image_3", "type": "IMAGE", "link": null, "shape": 7 },
+        { "name": "image_4", "type": "IMAGE", "link": null, "shape": 7 },
+        { "name": "video", "type": "VIDEO", "link": null, "shape": 7 },
         { "name": "audio", "type": "AUDIO", "link": null, "shape": 7 }
       ],
       "outputs": [

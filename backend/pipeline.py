@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 import types
+import uuid
 import wave
 from dataclasses import dataclass
 from pathlib import Path
@@ -437,26 +438,59 @@ def _save_ref_audio_dict(audio: dict) -> str:
     return str(out.resolve())
 
 
+def _save_ref_video_input(video) -> str:
+    if isinstance(video, (str, Path)):
+        p = Path(video).expanduser()
+        if not p.is_file():
+            raise FileNotFoundError(f"Reference video not found: {p}")
+        return str(p.resolve())
+    if hasattr(video, "get_stream_source"):
+        trim = (0, 0)
+        if hasattr(video, "get_active_trim_window"):
+            try:
+                trim = tuple(video.get_active_trim_window())
+            except Exception:
+                trim = (0, 0)
+        src = video.get_stream_source()
+        if isinstance(src, (str, Path)) and Path(src).is_file() and tuple(trim) == (0, 0):
+            return str(Path(src).resolve())
+    if hasattr(video, "save_to"):
+        out = _ref_temp_dir() / f"vid_{uuid.uuid4().hex[:16]}.mp4"
+        video.save_to(str(out))
+        return str(out.resolve())
+    raise TypeError(
+        f"Unsupported VIDEO reference input of type {type(video).__name__}; connect ComfyUI Load Video or use video_path."
+    )
+
+
 def build_reference_spec(
     prev_refs: dict | None = None,
     image: torch.Tensor | None = None,
+    image_2: torch.Tensor | None = None,
+    image_3: torch.Tensor | None = None,
+    image_4: torch.Tensor | None = None,
+    video=None,
     audio: dict | None = None,
     image_path: str = "",
     video_path: str = "",
     audio_path: str = "",
     include_video_audio: bool = True,
 ) -> dict:
-    """Append one or more reference slots (image, video[+audio], standalone audio) in official MAGI-2 slot order."""
+    """Append reference slots (up to 4 images, video[+audio], standalone audio) in official MAGI-2 slot order."""
     groups: list[dict] = list(prev_refs["groups"]) if prev_refs is not None else []
 
     if image is not None:
-        img_p = _save_ref_image_tensor(image)
+        groups.append({"image_path": _save_ref_image_tensor(image)})
     else:
         img_p = image_path.strip()
-        if img_p and not Path(img_p).expanduser().is_file():
-            raise FileNotFoundError(f"Reference image not found: {img_p}")
         if img_p:
-            img_p = str(Path(img_p).expanduser().resolve())
+            if not Path(img_p).expanduser().is_file():
+                raise FileNotFoundError(f"Reference image not found: {img_p}")
+            groups.append({"image_path": str(Path(img_p).expanduser().resolve())})
+
+    for extra_img in (image_2, image_3, image_4):
+        if extra_img is not None:
+            groups.append({"image_path": _save_ref_image_tensor(extra_img)})
 
     if audio is not None:
         aud_p = _save_ref_audio_dict(audio)
@@ -467,14 +501,15 @@ def build_reference_spec(
         if aud_p:
             aud_p = str(Path(aud_p).expanduser().resolve())
 
-    vid_p = video_path.strip()
-    if vid_p:
-        if not Path(vid_p).expanduser().is_file():
-            raise FileNotFoundError(f"Reference video not found: {vid_p}")
-        vid_p = str(Path(vid_p).expanduser().resolve())
+    if video is not None:
+        vid_p = _save_ref_video_input(video)
+    else:
+        vid_p = video_path.strip()
+        if vid_p:
+            if not Path(vid_p).expanduser().is_file():
+                raise FileNotFoundError(f"Reference video not found: {vid_p}")
+            vid_p = str(Path(vid_p).expanduser().resolve())
 
-    if img_p:
-        groups.append({"image_path": img_p})
     if vid_p:
         g: dict[str, str] = {"video_path": vid_p}
         if aud_p:
@@ -487,6 +522,16 @@ def build_reference_spec(
 
     if not groups:
         raise ValueError("Provide at least one reference image, video, or audio.")
+
+    n_img = sum(1 for g in groups if "image_path" in g)
+    n_vid = sum(1 for g in groups if "video_path" in g)
+    n_aud = sum(1 for g in groups if "audio_path" in g and "video_path" not in g)
+    if n_img > 50:
+        raise ValueError(f"MAGI-2 supports at most 50 reference images (got {n_img}).")
+    if n_vid > 10:
+        raise ValueError(f"MAGI-2 supports at most 10 reference videos (got {n_vid}).")
+    if n_aud > 10:
+        raise ValueError(f"MAGI-2 supports at most 10 standalone reference audios (got {n_aud}).")
     return {"groups": groups}
 
 
