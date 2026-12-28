@@ -194,6 +194,7 @@ class MAGI2W4A8TextEncode:
                 "prompt": ("STRING", {
                     "multiline": True,
                     "default": "A red fox walks across fresh snow beside a quiet pine forest at sunrise. Soft wind moves through the pines with gentle crunching footsteps. No music or speech.",
+                    "tooltip": "Natural prose, 3-part prompt, or official MAGI-2 enhancer JSON (auto-rendered to Markdown). When references is connected, @ImageN/@FigureN -> figure_N, @VideoN -> video_N, @AudioN -> audio_N, @RefN -> ref_N automatically.",
                 }),
             },
             "optional": {
@@ -201,7 +202,7 @@ class MAGI2W4A8TextEncode:
                     "tooltip": "Optional native ComfyUI Load CLIP wire (load qwen3.5_27b_w4a8_int.safetensors from models/text_encoders/). Applies MAGI-2's chat template, layer -3, and prompt slicing automatically. Leave unconnected to use the built-in 0.90 GiB VRAM streaming loader.",
                 }),
                 "references": ("MAGI2_REF_SPEC", {
-                    "tooltip": "Optional R2V reference media chain from MAGI-2 W4A8 · Reference Media (R2V). Requires the built-in W4A8 Qwen3.5-27B encoder (leave clip unconnected).",
+                    "tooltip": "Optional R2V reference media chain from MAGI-2 W4A8 · Reference Media (R2V). Automatically converts @ImageN/@FigureN/@VideoN/@AudioN/@RefN tags to MAGI-2 slot labels. Requires the built-in W4A8 Qwen3.5-27B encoder (leave clip unconnected).",
                 }),
                 "tokenizer_dir": ("STRING", {
                     "default": "",
@@ -739,10 +740,85 @@ class MAGI2W4A8EncodeReferences:
         )
 
 
+class MAGI2W4A8PromptFormat:
+    CATEGORY = "MAGI-2"
+    RETURN_TYPES = ("STRING",)
+    RETURN_NAMES = ("prompt",)
+    FUNCTION = "format"
+    DESCRIPTION = "Convert MAGI-2 Prompt Guide @tags (@ImageN/@VideoN/@AudioN -> figure_N/video_N/audio_N), render official enhancer JSON to Markdown, or assemble structured 3-part prompts."
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "prompt": ("STRING", {
+                    "multiline": True,
+                    "default": "",
+                    "tooltip": "Paste a Prompt Guide prompt (with @Image1/@Video1/@Audio1 tags) or an official MAGI-2 enhancer JSON caption.",
+                }),
+                "convert_at_tags": ("BOOLEAN", {
+                    "default": True,
+                    "tooltip": "Convert @ImageN/@FigureN -> figure_N, @VideoN -> video_N, @AudioN -> audio_N, @RefN -> ref_N (email-safe).",
+                }),
+                "render_json_to_markdown": ("BOOLEAN", {
+                    "default": True,
+                    "tooltip": "Detect official MAGI-2 enhancer JSON (global_layer/dynamic_layer or global_caption/shot_timeline) and render it to exact MAGI-2 Markdown.",
+                }),
+            },
+            "optional": {
+                "visual_and_subject": ("STRING", {
+                    "multiline": True,
+                    "default": "",
+                    "tooltip": "Style, setting, lighting, and subject description (or R2V identity anchors).",
+                }),
+                "action_and_camera": ("STRING", {
+                    "multiline": True,
+                    "default": "",
+                    "tooltip": "Chronological motion beats and camera movement matching the target clip duration.",
+                }),
+                "audio_and_dialogue": ("STRING", {
+                    "multiline": True,
+                    "default": "",
+                    "tooltip": "Spoken dialogue in quotes, SFX, ambience, or 'No music or speech.'",
+                }),
+                "constraints": ("STRING", {
+                    "multiline": True,
+                    "default": "",
+                    "tooltip": "Optional continuity or negative/style constraints.",
+                }),
+            },
+        }
+
+    def format(
+        self,
+        prompt: str = "",
+        convert_at_tags: bool = True,
+        render_json_to_markdown: bool = True,
+        visual_and_subject: str = "",
+        action_and_camera: str = "",
+        audio_and_dialogue: str = "",
+        constraints: str = "",
+    ):
+        from .backend.prompt_format import format_magi2_prompt
+
+        return (
+            format_magi2_prompt(
+                prompt=prompt,
+                visual_and_subject=visual_and_subject,
+                action_and_camera=action_and_camera,
+                audio_and_dialogue=audio_and_dialogue,
+                constraints=constraints,
+                convert_at_tags=bool(convert_at_tags),
+                render_json_to_markdown=bool(render_json_to_markdown),
+            ),
+        )
+
+
 _REGISTRY = [
     (MAGI2W4A8BlockSwap, "MAGI-2 W4A8 · Memory & Swap"),
     (MAGI2W4A8ModelLoader, "MAGI-2 W4A8 · Load Model"),
     (MAGI2W4A8TextEncode, "MAGI-2 W4A8 · Text Encode"),
+    (MAGI2W4A8PromptFormat, "MAGI-2 W4A8 · Prompt Formatter"),
     (MAGI2W4A8PromptBatch, "MAGI-2 W4A8 · Prompt Batch"),
     (MAGI2W4A8ReferenceMedia, "MAGI-2 W4A8 · Reference Media (R2V)"),
     (MAGI2W4A8EncodeReferences, "MAGI-2 W4A8 · Encode References (R2V)"),

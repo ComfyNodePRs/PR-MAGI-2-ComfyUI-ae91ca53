@@ -26,8 +26,11 @@ import torch
 from PIL import Image
 
 from .paths import find_audio_stats, find_tokenizer_dir
+from .prompt_format import maybe_render_enhancer_json, normalize_r2v_tags
 from .qwen_w4a8 import W4A8JointTextEncoder
 from .w4a8_ops import StreamingMagi2Wrapper, attention_with_sinks_sdpa, chunked_hyper_post, chunked_hyper_pre
+
+normalize_r2v_prompt = normalize_r2v_tags
 
 VRAM_PRESETS = [
     "Auto (Detect GPU)",
@@ -272,6 +275,10 @@ def encode_text_native_clip(clip, prompt: str, unload_after: bool = True) -> dic
         torch.cuda.reset_peak_memory_stats(device)
     t0 = time.time()
 
+    prompt, was_json = maybe_render_enhancer_json(prompt)
+    if was_json:
+        print("[MAGI2-W4A8] Rendered MAGI-2 enhancer JSON to official Markdown.", flush=True)
+
     prefix = f"<|im_start|>user\n{_MAGI2_RULES}{_MAGI2_USER_PROMPT_LABEL}"
     key_name, prefix_toks = _flatten_clip_tokens(clip.tokenize(prefix, skip_template=True))
     _, delim_toks = _flatten_clip_tokens(clip.tokenize("\n", skip_template=True))
@@ -324,6 +331,14 @@ def encode_text_batch(
         raise ValueError("Prompt Batch requires at least 1 prompt.")
     if len(prompts) > 16:
         raise ValueError(f"Prompt Batch supports at most 16 prompts per run (got {len(prompts)}).")
+
+    prompts_norm: list[str] = []
+    for p in prompts:
+        p_norm, was_json = maybe_render_enhancer_json(p)
+        if was_json:
+            print("[MAGI2-W4A8] Rendered MAGI-2 enhancer JSON to official Markdown.", flush=True)
+        prompts_norm.append(p_norm)
+    prompts = prompts_norm
 
     device = get_device()
     if clip is not None:
@@ -619,21 +634,6 @@ def encode_references(
     }
 
 
-_R2V_TAG_RE = (
-    (re.compile(r"(?<![\w.@])@image(\d+)\b", re.IGNORECASE), r"figure_\1"),
-    (re.compile(r"(?<![\w.@])@video(\d+)\b", re.IGNORECASE), r"video_\1"),
-    (re.compile(r"(?<![\w.@])@audio(\d+)\b", re.IGNORECASE), r"audio_\1"),
-)
-
-
-def normalize_r2v_prompt(prompt: str) -> str:
-    """Normalize Sand AI Prompt Guide tags (@ImageN/@VideoN/@AudioN) to MAGI-2 slot labels (figure_N/video_N/audio_N)."""
-    out = prompt
-    for pattern, repl in _R2V_TAG_RE:
-        out = pattern.sub(repl, out)
-    return out
-
-
 def encode_text(
     text_encoder_path: Path,
     prompt: str,
@@ -645,14 +645,18 @@ def encode_text(
     ensure_magi2_imports(code_dir)
     from inference.model.text_encoder import JointTextEncoder  # type: ignore
 
+    prompt, was_json = maybe_render_enhancer_json(prompt)
+    if was_json:
+        print("[MAGI2-W4A8] Rendered MAGI-2 enhancer JSON to official Markdown.", flush=True)
+
     groups: list[dict] = []
     if reference_groups:
         from inference.pipeline.references import parse_groups  # type: ignore
 
         groups = parse_groups(reference_groups)
-        norm_prompt = normalize_r2v_prompt(prompt)
+        norm_prompt = normalize_r2v_tags(prompt)
         if norm_prompt != prompt:
-            print("[MAGI2-W4A8] Normalized R2V prompt tags (@Image/@Video/@Audio -> figure_/video_/audio_).", flush=True)
+            print("[MAGI2-W4A8] Normalized R2V prompt tags (@Image/@Video/@Audio/@Figure/@Ref -> figure_/video_/audio_/ref_).", flush=True)
             prompt = norm_prompt
 
     device = get_device()

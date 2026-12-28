@@ -32,7 +32,8 @@ Clean, low-VRAM ComfyUI custom nodes for running **Sand AI's 482B [MAGI-2](https
 | --- | --- | --- |
 | **`MAGI-2 W4A8 · Memory & Swap`** | `MAGI-2/loading` | GPU preset (`Auto (Detect GPU)`, `8-12 GB`, `16 GB`, `24 GB`, `32 GB`, `Manual`), expert batching, token chunk, prefetch, `O_DIRECT` toggle, RAM/VRAM cache |
 | **`MAGI-2 W4A8 · Load Model`** | `MAGI-2/loading` | Auto-discovers single `.safetensors` or `w4a8_sharded/` under `models/diffusion_models` (or legacy `models/magi2`, plus optional external NVMe override) |
-| **`MAGI-2 W4A8 · Text Encode`** | `MAGI-2` | Prompt encoding via built-in W4A8 `Qwen3.5-27B` (`0.90 GiB` VRAM, also supports R2V `references`) OR optional native ComfyUI **`Load CLIP`** wire (`clip`); cached by ComfyUI across seed changes |
+| **`MAGI-2 W4A8 · Text Encode`** | `MAGI-2` | Prompt encoding via built-in W4A8 `Qwen3.5-27B` (`0.90 GiB` VRAM, also supports R2V `references`) OR optional native ComfyUI **`Load CLIP`** wire (`clip`); auto-converts `@ImageN/@VideoN/@AudioN` tags (when `references` is connected) and official Enhancer JSON → Markdown |
+| **`MAGI-2 W4A8 · Prompt Formatter`** | `MAGI-2` | Optional helper node (pure Python, zero VRAM): converts Prompt Guide `@tags` to MAGI-2 slot labels, renders official Enhancer JSON captions to exact MAGI-2 Markdown, or combines 3-part prose blocks into a `STRING` |
 | **`MAGI-2 W4A8 · Prompt Batch`** | `MAGI-2` | Stack **1..16 distinct prompts** (split by `---`, blank line, or newline) into one `MAGI2_COND` (supports chaining via `cond_append` and optional native `CLIP`) — generates all prompts in **1 SSD pass!** |
 | **`MAGI-2 W4A8 · Reference Media (R2V)`** | `MAGI-2` | Add reference image, video (optionally with its own audio track), or standalone audio in chain order (`ref_1`, `ref_2`, ... / `figure_1`, `video_1`, `audio_1`) |
 | **`MAGI-2 W4A8 · Encode References (R2V)`** | `MAGI-2` | Encode chained R2V references via `Wan2.2_VAE.pth` (images/videos) and `EAR_VAE` (audio, 44.1 kHz) for `Sampler` |
@@ -89,7 +90,43 @@ Drag and drop any UI workflow directly onto ComfyUI:
 - **Image-to-Video (Low VRAM):** [`examples/i2v_low_vram.json`](examples/i2v_low_vram.json) · [API](examples/i2v_low_vram_api.json)
 - **Reference-to-Video / R2V (Image, Video & Audio Refs):** [`examples/r2v_low_vram.json`](examples/r2v_low_vram.json) · [API](examples/r2v_low_vram_api.json)
 
-> **R2V prompt syntax ([Official Prompt Guide](https://sand.ai/resource/magi-2-prompt-guide/)):** **`MAGI-2 W4A8 · Reference Media (R2V)`** accepts **1–4 `LoadImage` wires** (`image`..`image_4`), native **`LoadVideo` (`VIDEO`)**, and **`LoadAudio` (`AUDIO`)** (or file paths), and chains via `prev_refs` up to MAGI-2's official limits (**50 images, 10 videos, 10 standalone audios**). Connect the output to **both** `Text Encode` (`references`) and `Encode References` (`references`), and refer to each slot in order as `ref_1`, `ref_2`, ... or modality labels `figure_1`, `video_1`, `audio_1` — official Prompt Guide tags **`@ImageN` / `@VideoN` / `@AudioN`** are **auto-normalized** to `figure_N` / `video_N` / `audio_N` inside `Text Encode`. R2V uses the built-in W4A8 `Qwen3.5-27B` vision tower (leave the native `CLIP` wire unconnected).
+> **R2V prompt syntax ([Official Prompt Guide](https://sand.ai/resource/magi-2-prompt-guide/)):** **`MAGI-2 W4A8 · Reference Media (R2V)`** accepts **1–4 `LoadImage` wires** (`image`..`image_4`), native **`LoadVideo` (`VIDEO`)**, and **`LoadAudio` (`AUDIO`)** (or file paths), and chains via `prev_refs` up to MAGI-2's official limits (**50 images, 10 videos, 10 standalone audios**). Connect the output to **both** `Text Encode` (`references`) and `Encode References` (`references`). See the Prompting Guide section below for exact tag mapping and auto-conversion.
+
+---
+
+## Prompting Guide & Auto-Converter
+
+- **Official Prompt Guide:** **[sand.ai/resource/magi-2-prompt-guide](https://sand.ai/resource/magi-2-prompt-guide/)**
+- **Official Enhancer Specs (structured JSON schema):** [`t2v.md`](https://github.com/SandAI-org/MAGI-2/blob/main/inference/prompt_enhancement/prompts/t2v.md) · [`i2v.md`](https://github.com/SandAI-org/MAGI-2/blob/main/inference/prompt_enhancement/prompts/i2v.md)
+
+### What Format MAGI-2 Actually Reads
+1. **Natural / 3-part prose (recommended for quick T2V, I2V & R2V):**
+   - **Visual & Subject:** aesthetic/style, environment, lighting, lens/framing, and identity anchors.
+   - **Chronological Action & Camera:** time-ordered beats that match your `seconds` value (avoid packing 15s of story into a 5s clip).
+   - **Synchronized Audio:** spoken dialogue in quotes (`says "..."`), foley/SFX, ambience, or `"No music or speech."` for clean ambience.
+2. **Official Enhancer JSON → Exact Markdown (auto-converted):** paste a JSON object matching the official T2V (`global_layer` + `dynamic_layer`) or I2V (`global_caption` + `shot_timeline`) schema directly into **`Text Encode`**, **`Prompt Batch`**, or **`Prompt Formatter`** — it is automatically rendered to MAGI-2's exact Markdown (`pe_markdown.py` parity).
+3. **R2V Slot Labels (`@tags` auto-converted):** inside `Qwen3.5-27B`, MAGI-2 registers each reference as `ref_N / figure_N`, `ref_N / video_N`, or `ref_N / audio_N`. When `references` is connected to **`MAGI-2 W4A8 · Text Encode`**, Prompt Guide tags are **automatically converted** (email-safe — e.g. `test@Image1.com` is untouched):
+
+| Prompt Guide Tag | Converted Inside `Text Encode` (R2V) | Meaning |
+| --- | --- | --- |
+| `@Image1`, `@Image2`, ... *(or `@FigureN`)* | `figure_1`, `figure_2`, ... | N-th reference image |
+| `@Video1`, `@Video2`, ... | `video_1`, `video_2`, ... | N-th reference video |
+| `@Audio1`, `@Audio2`, ... | `audio_1`, `audio_2`, ... | N-th reference audio |
+| `@Ref1`, `@Ref2`, ... | `ref_1`, `ref_2`, ... | Global reference slot across all modalities |
+
+Want to preview or build the converted string before encoding? Drop in **`MAGI-2 W4A8 · Prompt Formatter`** (zero VRAM, pure Python) and wire its `prompt` `STRING` output into `Text Encode` or `Prompt Batch`.
+
+### Quick Examples
+
+**T2V (3-part prose, 5s):**
+```text
+Handheld 35mm documentary shot at blue hour on a rain-soaked neon alley, shallow depth of field, warm tungsten reflections on wet asphalt. A courier pushes a bicycle past a steaming ramen stall, slows down, and glances toward the camera as the wind shakes the plastic curtain. Steady rain pattering on metal awnings, distant traffic hum, soft bicycle freewheel clicking, and the sizzling sound of the ramen grill. No music or speech.
+```
+
+**R2V (copy-pasteable with `@ImageN` tags — auto-converted to `figure_N`):**
+```text
+Cinematic live-action medium shot inside a glowing retro spaceship cockpit. @Image1 sits in the captain's chair beside @Image2 wearing a tiny headset. Over the first few seconds, @Image1 points cautiously at the flashing console while @Image2 calmly slams a big red button; colorful sparks and confetti burst from the control panel. Hum of ship engines, warning beeps, a crisp plastic click, and @Image1 laughs saying "Well, that wasn't the coffee button!"
+```
 
 ---
 
@@ -203,7 +240,7 @@ hf download Wan-AI/Wan2.2-TI2V-5B Wan2.2_VAE.pth --local-dir ComfyUI/models/vae
 ```text
 MAGI-2-ComfyUI/
 ├── __init__.py
-├── nodes.py                    # 10 focused ComfyUI nodes (lazy imports, tooltips, VALIDATE_INPUTS)
+├── nodes.py                    # 11 focused ComfyUI nodes (lazy imports, tooltips, VALIDATE_INPUTS)
 ├── SAMPLES.md                  # 10-video batch showcase + exact prompt & verified metrics
 ├── cli_test.py                 # Standalone runner sharing backend/pipeline.py
 ├── download_models.py          # One-command HF downloader (sharded/single + aux codecs)
@@ -212,6 +249,7 @@ MAGI-2-ComfyUI/
 ├── backend/
 │   ├── paths.py                # Auto-discovery across models/magi2, diffusion_models, text_encoders, vae
 │   ├── pipeline.py             # SwapConfig, native CLIP wire, auto VRAM preset, batching, tiled decode
+│   ├── prompt_format.py        # Pure-Python @tag normalizer + official enhancer JSON->Markdown renderer
 │   ├── pread_safetensors.py    # Single-file & sharded reader + 12-thread batch O_DIRECT (Linux & Windows)
 │   ├── qwen_w4a8.py            # 0.90 GiB VRAM streaming W4A8 Qwen3.5-27B text encoder
 │   ├── samplers.py             # 17 native ComfyUI samplers, 9 schedulers, SAMPLER/SIGMAS bridge
