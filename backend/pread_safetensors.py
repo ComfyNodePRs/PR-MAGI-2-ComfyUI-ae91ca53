@@ -37,7 +37,7 @@ _DTYPE_MAP: dict[str, tuple[torch.dtype, int]] = {
 class _SingleSafetensors:
     def __init__(self, path: Path) -> None:
         self.path = path
-        self._fd = os.open(str(self.path), os.O_RDONLY)
+        self._fd = os.open(str(self.path), os.O_RDONLY | getattr(os, "O_BINARY", 0))
         self._io_lock = threading.Lock()
         self._mm: mmap.mmap | None = None
         try:
@@ -48,7 +48,10 @@ class _SingleSafetensors:
             header_bytes = self._pread_bytes(8, header_len)
             raw_header = json.loads(header_bytes)
             try:
-                self._mm = mmap.mmap(self._fd, 0, flags=mmap.MAP_PRIVATE, prot=mmap.PROT_READ)
+                if hasattr(mmap, "MAP_PRIVATE") and hasattr(mmap, "PROT_READ"):
+                    self._mm = mmap.mmap(self._fd, 0, flags=mmap.MAP_PRIVATE, prot=mmap.PROT_READ)
+                else:
+                    self._mm = mmap.mmap(self._fd, 0, access=mmap.ACCESS_READ)
             except OSError:
                 self._mm = None
         except Exception:

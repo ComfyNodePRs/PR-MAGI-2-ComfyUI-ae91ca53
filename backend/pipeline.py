@@ -5,7 +5,10 @@ from __future__ import annotations
 import gc
 import importlib.machinery
 import os
-import resource
+try:
+    import resource
+except ImportError:
+    resource = None  # Windows
 import sys
 import time
 import types
@@ -134,8 +137,13 @@ def mem_str(device: torch.device) -> str:
                     rss_gib = int(line.split()[1]) / (1024**2)
                     break
     except OSError:
-        pass
-    peak_ram_gib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1024**2)
+        try:
+            import psutil  # type: ignore
+
+            rss_gib = psutil.Process().memory_info().rss / (1024**3)
+        except Exception:
+            pass
+    peak_ram_gib = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1024**2)) if resource is not None else rss_gib
     if device.type == "cuda":
         cur_vram = torch.cuda.memory_allocated(device) / (1024**3)
         peak_vram = torch.cuda.max_memory_allocated(device) / (1024**3)
