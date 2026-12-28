@@ -42,12 +42,23 @@ Clean, low-VRAM ComfyUI custom nodes for running **Sand AI's 482B [MAGI-2](https
 
 ---
 
-## Sample Showcase (10-Video Batch @ 32 GB VRAM)
+## Sample Showcase
+
+### 12-Second Multi-Shot Crossover — Goku Kamehameha vs Will Smith (`13.4 min`, `W4A16` audio protection)
+
+Single-pass `12.24s` (`153 frames`, `35,368` tokens, `44.1 kHz` stereo) anime + photorealistic live-action generation (`Turbo 1.9x`, `3` audio-guarded cache hits in `4.7–4.8s`, `76.38 GiB` VRAM, `-23.8 dB` mean / `-6.1 dB` peak).
+
+<p align="center">
+  <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/goku_willsmith_12s.mp4"><img src="assets/samples/goku_willsmith_12s.jpg" width="85%" alt="Goku Kamehameha vs Will Smith 12s Storyboard" /></a><br />
+  <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/goku_willsmith_12s.mp4"><strong>Play MP4 with Audio (HF)</strong></a> · <a href="https://github.com/alisson-anjos/MAGI-2-ComfyUI/releases/download/samples-batch10/magi2_goku_willsmith.mp4"><strong>Download (GitHub Release)</strong></a> · <a href="SAMPLES.md"><strong>Full Prompt &amp; Metrics</strong></a>
+</p>
+
+### 10-Video Batch @ 32 GB VRAM (`48.5 min` / `4.8 min/video`)
 
 Ten distinct `640×352 @ 12.5 fps` (`5.0s`, `44.1 kHz` stereo + spoken English voice) clips generated in **one single layer-shared batch pass (`batch_size=10`, seeds `100..109`)** in **`48.5 min` (`4.8 min/video`)** at **`27.65 GiB` peak VRAM** (`cache_mode="Turbo (1.9x)"`, `vram_cache=21G`, `ram_cache=70G`).
 
-- **Watch all 10 videos inline with stereo audio (Hugging Face):** [`Alissonerdx/MAGI-2-ComfyUI/blob/main/SAMPLES.md`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/blob/main/SAMPLES.md)
-- **All 10 thumbnails, exact prompt & full metrics:** [`SAMPLES.md`](SAMPLES.md)
+- **Watch all videos inline with stereo audio (Hugging Face):** [`Alissonerdx/MAGI-2-ComfyUI/blob/main/SAMPLES.md`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/blob/main/SAMPLES.md)
+- **All thumbnails, exact prompts & full metrics:** [`SAMPLES.md`](SAMPLES.md)
 - **Direct MP4 downloads (GitHub Releases):** [`samples-batch10`](https://github.com/alisson-anjos/MAGI-2-ComfyUI/releases/tag/samples-batch10)
 
 <table>

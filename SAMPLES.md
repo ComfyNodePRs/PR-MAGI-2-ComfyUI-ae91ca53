@@ -1,9 +1,65 @@
-# MAGI-2 W4A8 — 10-Video Batch Showcase (32 GB VRAM)
+# MAGI-2 W4A8 — Video Showcase & Verified Metrics
+
+- **Watch all videos inline with stereo audio on Hugging Face:** [`Alissonerdx/MAGI-2-ComfyUI/blob/main/SAMPLES.md`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/blob/main/SAMPLES.md)
+- **Download all MP4s from GitHub Releases:** [`samples-batch10`](https://github.com/alisson-anjos/MAGI-2-ComfyUI/releases/tag/samples-batch10)
+
+---
+
+## 1. 12-Second Multi-Shot Crossover — Goku Kamehameha vs Will Smith
+
+Single-pass `12.24s` (`153 frames`, `35,368` tokens) anime + photorealistic live-action sequence generated with **`W4A16` audio/text outlier protection** and **modality-aware First-Block Cache (`Turbo 1.9x`)**.
+
+<p align="center">
+  <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/goku_willsmith_12s.mp4"><img src="assets/samples/goku_willsmith_12s.jpg" width="85%" alt="Goku Kamehameha vs Will Smith 12s Storyboard" /></a><br />
+  <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/goku_willsmith_12s.mp4"><strong>Play MP4 (HF)</strong></a> · <a href="https://github.com/alisson-anjos/MAGI-2-ComfyUI/releases/download/samples-batch10/magi2_goku_willsmith.mp4"><strong>Download (GitHub Release)</strong></a>
+</p>
+
+| Metric | Value |
+| --- | --- |
+| **Resolution / Duration** | `640×352 @ 12.5 fps`, `12.24s` (`153 frames`, `39` vid / `528` aud latents, `35,368` tokens, `44.1 kHz` stereo) |
+| **Sampling** | `16 steps`, `euler` + `magi2_shifted` (`v_shift=7`, `a_shift=3`), `top_k=8`, `seed=42`, `cache_mode="Turbo (1.9x)"` |
+| **Preset / Cache** | `vram_cache=62 GiB`, `ram_cache=90 GiB` (`9` MoE layers in VRAM + `12` in RAM), `W4A16` audio/text protection |
+| **Total End-to-End Time** | **`13.4 min` (`803.1s`)** (Denoising: `13.2 min`) |
+| **Text Encode (`Qwen3.5-27B W4A8`)** | `4.8s` · Peak VRAM `0.43 GiB` |
+| **Cache Hits** | 3 skipped steps (`6, 8, 10`) in **`4.7–4.8s`** (`v_delta=0.0505–0.0580`, `a_delta=0.0796–0.0884`) |
+| **Peak VRAM / RAM** | `76.38 GiB` VRAM · `93.72 / 107.94 GiB` RAM |
+| **Decode (`TurboVAED` + `EAR_VAE`)** | `3.61 GiB` peak VRAM |
+| **Audio Health** | `-23.8 dB` mean / `-6.1 dB` peak |
+
+<details>
+<summary><strong>Full multi-shot prompt</strong></summary>
+
+```text
+A cinematic, absurdly over-the-top anime crossover sequence with photorealistic live-action elements.
+
+[0:00–0:04] EXT. SKY ABOVE A SUBURBAN NEIGHBORHOOD — DAY
+
+Goku hovers high above the clouds, looking down with an intensely focused expression. His orange gi flutters violently in the wind as an enormous golden-blue energy aura erupts around him. He pulls both hands back to his side, gathering energy between his palms. The familiar blue-white Kamehameha energy sphere rapidly intensifies, illuminating the surrounding clouds. Goku shouts "KAMEHAMEHAAAA!" and unleashes a colossal beam of blue energy, directing it straight down toward Will Smith's house. The beam tears through the atmosphere with blinding light and tremendous force.
+
+[0:04–0:07] HARD CUT — INT. WILL SMITH'S HOUSE — DINING ROOM
+
+A sudden shift to an ordinary, photorealistic live-action setting. Will Smith sits comfortably at his dining table, casually enjoying a large plate of spaghetti. He twirls his fork around the pasta, completely oblivious to the impending catastrophe. The atmosphere is peaceful. Natural daylight streams through the windows. He looks genuinely satisfied with his meal.
+
+[0:07–0:10] THE FINAL SCOOP
+
+Close-up of Will Smith preparing to eat the very last scoop of spaghetti. He carefully winds the remaining pasta around his fork, raises it toward his mouth and smiles with satisfaction. Just as the fork is about to reach his mouth, an intense blue light floods the dining room.
+
+A split-second later, an enormous Kamehameha blast obliterates the exterior of the house. A deafening explosion of energy, wind and debris violently erupts through the room. Will Smith is instantly blasted backwards out of his chair and out of frame by the shockwave, his spaghetti and fork flying dramatically through the air.
+
+[0:10–0:12] FINAL SHOT
+
+The dining room is engulfed in dust and blue energy. The dining chair lies overturned. The untouched final scoop of spaghetti lands on the table. A beat of complete silence.
+
+Cinematic camera movement, spectacular anime energy effects seamlessly composited into photorealistic live action, exaggerated comedic timing, realistic physics, dramatic lighting, crisp details, high production value. Maintain visual continuity between shots. The contrast between Goku's apocalyptic attack and Will Smith's completely ordinary dinner is the central comedic element.
+```
+
+</details>
+
+---
+
+## 2. 10-Video Batch Showcase (32 GB VRAM)
 
 Ten synchronized audio-video clips (**seeds `100..109`**) generated in **one single layer-shared batch pass (`batch_size=10`)** using **MAGI-2 W4A8 ConvRot (`482B` MoE)** on a **32 GB VRAM** preset — reading the `256 GiB` checkpoint from SSD only **once per non-skipped step** (`0.00 GiB` extra VRAM per clip).
-
-- **Watch all 10 videos inline with stereo audio on Hugging Face:** [`Alissonerdx/MAGI-2-ComfyUI/blob/main/SAMPLES.md`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/blob/main/SAMPLES.md)
-- **Download all 10 MP4s from GitHub Releases:** [`samples-batch10`](https://github.com/alisson-anjos/MAGI-2-ComfyUI/releases/tag/samples-batch10)
 
 ## Prompt (Exact)
 
