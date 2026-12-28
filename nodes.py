@@ -127,7 +127,7 @@ class MAGI2W4A8ModelLoader:
         return {
             "required": {
                 "model": (choices_for("model"), {
-                    "tooltip": "Select magi2_w4a8_int.safetensors or w4a8_sharded/ inside models/magi2/ or models/diffusion_models/.",
+                    "tooltip": "Select magi2_w4a8_int.safetensors or w4a8_sharded/ inside models/diffusion_models/ (models/magi2/ also supported).",
                 }),
             },
             "optional": {
@@ -240,7 +240,7 @@ class MAGI2W4A8EncodeFrame:
         return {
             "required": {
                 "vae": (choices_for("vae"), {
-                    "tooltip": "Wan2.2_VAE.pth inside models/magi2/ or models/vae/.",
+                    "tooltip": "Wan2.2_VAE.pth inside models/vae/ (models/magi2/ also supported).",
                 }),
                 "image": ("IMAGE",),
                 **_dimension_inputs(),
@@ -425,10 +425,10 @@ class MAGI2W4A8Decode:
             "required": {
                 "samples": ("MAGI2_SAMPLES",),
                 "video_decoder": (choices_for("video_decoder"), {
-                    "tooltip": "turbo_vae folder inside models/magi2/ or models/vae/.",
+                    "tooltip": "turbo_vae folder inside models/vae/ (models/magi2/ also supported).",
                 }),
                 "audio_decoder": (choices_for("audio_decoder"), {
-                    "tooltip": "ear_vae folder or ear_vae_44k.pyt inside models/magi2/ or models/vae/.",
+                    "tooltip": "ear_vae folder or ear_vae_44k.pyt inside models/vae/ (models/magi2/ also supported).",
                 }),
                 "tile_size": ("INT", {
                     "default": -1, "min": -1, "max": 2048, "step": 128,
@@ -550,10 +550,10 @@ class MAGI2W4A8DecodeBatch:
             "required": {
                 "samples": ("MAGI2_SAMPLES",),
                 "video_decoder": (choices_for("video_decoder"), {
-                    "tooltip": "turbo_vae folder inside models/magi2/ or models/vae/.",
+                    "tooltip": "turbo_vae folder inside models/vae/ (models/magi2/ also supported).",
                 }),
                 "audio_decoder": (choices_for("audio_decoder"), {
-                    "tooltip": "ear_vae folder or ear_vae_44k.pyt inside models/magi2/ or models/vae/.",
+                    "tooltip": "ear_vae folder or ear_vae_44k.pyt inside models/vae/ (models/magi2/ also supported).",
                 }),
                 "tile_size": ("INT", {
                     "default": -1, "min": -1, "max": 2048, "step": 128,

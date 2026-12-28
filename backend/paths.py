@@ -56,11 +56,11 @@ def discover_models(kind: str) -> dict[str, Path]:
     """Scan configured ComfyUI model folders for MAGI-2 assets without opening weights."""
     result: dict[str, Path] = {}
     if kind == "model":
-        roots = _folder_roots(("magi2", "diffusion_models"))
+        roots = _folder_roots(("diffusion_models", "magi2"))
     elif kind == "text_encoder":
-        roots = _folder_roots(("magi2", "text_encoders", "clip"))
+        roots = _folder_roots(("text_encoders", "clip", "magi2"))
     elif kind in ("video_decoder", "audio_decoder", "vae"):
-        roots = _folder_roots(("magi2", "vae"))
+        roots = _folder_roots(("vae", "magi2"))
     else:
         raise KeyError(f"Unknown MAGI-2 asset kind: {kind}")
 
@@ -122,7 +122,7 @@ def resolve_asset(kind: str, name: str, override: str = "") -> Path:
         if options:
             return next(iter(options.values()))
         raise FileNotFoundError(
-            "No Qwen3.5-27B text encoder found in models/magi2 or models/text_encoders."
+            "No Qwen3.5-27B text encoder found in models/text_encoders (or models/magi2)."
         )
 
     if name in options:
@@ -134,7 +134,7 @@ def resolve_asset(kind: str, name: str, override: str = "") -> Path:
         return direct.resolve()
 
     raise FileNotFoundError(
-        f"MAGI-2 {kind} {name!r} was not found under {', '.join(str(r) for r in _folder_roots(('magi2', 'diffusion_models', 'text_encoders', 'vae')))}."
+        f"MAGI-2 {kind} {name!r} was not found under {', '.join(str(r) for r in _folder_roots(('diffusion_models', 'text_encoders', 'vae', 'magi2')))}."
     )
 
 
@@ -173,9 +173,9 @@ def find_tokenizer_dir(text_encoder_path: Path, code_dir: Path, override: str = 
         candidates.append(text_encoder_path.parent)
         candidates.append(text_encoder_path.parent / "text_encoder")
     candidates.append(code_dir / "ckpt" / "text_encoder")
-    for root in _folder_roots(("magi2", "text_encoders", "clip")):
-        candidates.append(root / "text_encoder")
+    for root in _folder_roots(("text_encoders", "clip", "magi2")):
         candidates.append(root / "Qwen3.5-27B")
+        candidates.append(root / "text_encoder")
     for cand in candidates:
         if cand.is_dir() and (cand / "config.json").is_file() and (
             (cand / "tokenizer.json").is_file() or (cand / "tokenizer_config.json").is_file()
@@ -183,7 +183,7 @@ def find_tokenizer_dir(text_encoder_path: Path, code_dir: Path, override: str = 
             return cand.resolve()
     raise FileNotFoundError(
         "Could not locate Qwen3.5-27B tokenizer/config JSON files. "
-        "Place config.json + tokenizer files in models/magi2/text_encoder or pass tokenizer_dir."
+        "Place config.json + tokenizer files in models/text_encoders/Qwen3.5-27B (or models/magi2/text_encoder) or pass tokenizer_dir."
     )
 
 
@@ -198,7 +198,7 @@ def find_audio_stats(model_path: Path, code_dir: Path, override: str = "") -> Pa
     else:
         candidates.append(model_path.parent / "audio_latent_stats.safetensors")
         candidates.append(model_path.parent.parent / "audio_latent_stats.safetensors")
-    for root in _folder_roots(("magi2", "vae", "diffusion_models")):
+    for root in _folder_roots(("diffusion_models", "vae", "magi2")):
         candidates.append(root / "audio_latent_stats.safetensors")
     candidates.append(code_dir / "ckpt" / "base" / "audio_latent_stats.safetensors")
     for cand in candidates:
@@ -206,7 +206,7 @@ def find_audio_stats(model_path: Path, code_dir: Path, override: str = "") -> Pa
             return cand.resolve()
     raise FileNotFoundError(
         "Could not locate audio_latent_stats.safetensors. "
-        "Download it next to your MAGI-2 checkpoint or pass audio_stats_override."
+        "Download it to models/diffusion_models/ (or next to your checkpoint) or pass audio_stats_override."
     )
 
 

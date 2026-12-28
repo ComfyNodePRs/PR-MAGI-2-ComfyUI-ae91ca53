@@ -6,6 +6,8 @@ Clean, low-VRAM ComfyUI custom nodes for running **Sand AI's 482B [MAGI-2](https
 - **Quantization Engine:** **[LatentFlow](https://github.com/alisson-anjos/LatentFlow)**
 - **Upstream Code & Models:** [`SandAI-org/MAGI-2`](https://github.com/SandAI-org/MAGI-2) · [`sand-ai/MAGI-2`](https://huggingface.co/sand-ai/MAGI-2)
 
+> **Active Optimization in Progress:** Run `git pull` inside `ComfyUI/custom_nodes/MAGI-2-ComfyUI` regularly (and restart ComfyUI) to pick up the latest speedups, nodes, and workflows.
+
 ---
 
 ## Highlights
@@ -19,7 +21,7 @@ Clean, low-VRAM ComfyUI custom nodes for running **Sand AI's 482B [MAGI-2](https
 - **Zero-copy 12-thread `O_DIRECT` pinned streaming (`2.2×–2.6×` faster):** bypasses Linux OS page-cache thrashing using a single unified barrier per MoE head (`5.10 GiB/s` real streaming, `torch.equal=True`), CUDA Event ping-pong synchronization, dense-layer RAM caching, and cross-layer head-0 lookahead prefetch — with automatic fallback on Windows/tmpfs.
 - **Triton grouped MoE (`18.72×` faster):** bit-exact W4A8 unpack (`max_diff = 0.000000`), pre-routed activation-side Hadamard rotation (`top_k=8×` less work), tile-mapped grouped matmul, fused `swiglu7`, and automatic `comfy_kitchen` CUDA fallback when Triton is unavailable.
 - **Dual single-file + sharded reader:** streams either `magi2_w4a8_int.safetensors` (`256.09 GiB`, bypassing Linux `safe_open()` `ENOMEM`) or `w4a8_sharded/` on Linux & Windows (verified without `resource`, `O_DIRECT`, or `preadv`).
-- **Native ComfyUI integration:** `folder_paths` (`models/magi2`), `unload_all_models()` / `soft_empty_cache()` between stages, `ProgressBar` per layer (`steps × 40`), instant Cancel button, tiled `TurboVAED` with OOM auto-retry (`512 → 256 → 128`), and frame-accurate stereo audio trimming for `CreateVideo` + `SaveVideo`.
+- **Native ComfyUI integration:** standard ComfyUI folders (`models/diffusion_models`, `models/text_encoders`, `models/vae`, with `models/magi2` still supported as fallback), `unload_all_models()` / `soft_empty_cache()` between stages, `ProgressBar` per layer (`steps × 40`), instant Cancel button, tiled `TurboVAED` with OOM auto-retry (`512 → 256 → 128`), and frame-accurate stereo audio trimming for `CreateVideo` + `SaveVideo`.
 
 ---
 
@@ -28,7 +30,7 @@ Clean, low-VRAM ComfyUI custom nodes for running **Sand AI's 482B [MAGI-2](https
 | Node | Category | Purpose |
 | --- | --- | --- |
 | **`MAGI-2 W4A8 · Memory & Swap`** | `MAGI-2/loading` | GPU preset (`Auto (Detect GPU)`, `8-12 GB`, `16 GB`, `24 GB`, `32 GB`, `Manual`), expert batching, token chunk, prefetch, `O_DIRECT` toggle, RAM/VRAM cache |
-| **`MAGI-2 W4A8 · Load Model`** | `MAGI-2/loading` | Auto-discovers single `.safetensors` or `w4a8_sharded/` under `models/magi2` or `models/diffusion_models` (optional external NVMe override) |
+| **`MAGI-2 W4A8 · Load Model`** | `MAGI-2/loading` | Auto-discovers single `.safetensors` or `w4a8_sharded/` under `models/diffusion_models` (or legacy `models/magi2`, plus optional external NVMe override) |
 | **`MAGI-2 W4A8 · Text Encode`** | `MAGI-2` | Prompt encoding via built-in W4A8 `Qwen3.5-27B` (`0.90 GiB` VRAM) OR optional native ComfyUI **`Load CLIP`** wire (`clip`); cached by ComfyUI across seed changes |
 | **`MAGI-2 W4A8 · Prompt Batch`** | `MAGI-2` | Stack **1..16 distinct prompts** (split by `---`, blank line, or newline) into one `MAGI2_COND` (supports chaining via `cond_append` and optional native `CLIP`) — generates all prompts in **1 SSD pass!** |
 | **`MAGI-2 W4A8 · Encode First Frame`** | `MAGI-2` | Image-to-Video opening frame encoder using `Wan2.2_VAE.pth` |
@@ -66,17 +68,20 @@ git clone https://github.com/alisson-anjos/MAGI-2-ComfyUI.git
 pip install -r MAGI-2-ComfyUI/requirements.txt
 ```
 
-Recommended folder layout (also supports `models/diffusion_models`, `models/text_encoders`, `models/vae`, or custom NVMe overrides):
+Standard ComfyUI folder layout (`ComfyUI/models/magi2/` also remains auto-detected as a backwards-compatible fallback, and external NVMe paths work via `model_path_override`):
 
 ```text
-ComfyUI/models/magi2/
-├── magi2_w4a8_int.safetensors        # or w4a8_sharded/
-├── qwen3.5_27b_w4a8_int.safetensors
-├── audio_latent_stats.safetensors
-├── text_encoder/                     # Qwen3.5-27B config.json + tokenizer files (no BF16 shards needed)
-├── turbo_vae/                        # sand-ai/MAGI-2-TurboVAED
-├── ear_vae/                          # earlab/EAR_VAE
-└── Wan2.2_VAE.pth                    # Wan-AI/Wan2.2-TI2V-5B (for I2V)
+ComfyUI/models/
+├── diffusion_models/
+│   ├── magi2_w4a8_int.safetensors        # or w4a8_sharded/
+│   └── audio_latent_stats.safetensors
+├── text_encoders/
+│   ├── qwen3.5_27b_w4a8_int.safetensors
+│   └── Qwen3.5-27B/                      # config.json + tokenizer JSONs only (not needed with native Load CLIP)
+└── vae/
+    ├── turbo_vae/                        # sand-ai/MAGI-2-TurboVAED
+    ├── ear_vae/                          # earlab/EAR_VAE
+    └── Wan2.2_VAE.pth                    # Wan-AI/Wan2.2-TI2V-5B (for I2V)
 ```
 
 Clone [`SandAI-org/MAGI-2`](https://github.com/SandAI-org/MAGI-2) next to `ComfyUI/` (or pass `magi2_code_dir` / set `MAGI2_CODE_DIR`).
@@ -94,7 +99,7 @@ python ComfyUI/custom_nodes/MAGI-2-ComfyUI/download_models.py --format sharded
 # Single file (256.09 GiB):
 python ComfyUI/custom_nodes/MAGI-2-ComfyUI/download_models.py --format single
 
-# Custom external NVMe folder (skip aux codecs if you already have them):
+# Custom external NVMe folder (flat layout; skip aux codecs if you already have them):
 python ComfyUI/custom_nodes/MAGI-2-ComfyUI/download_models.py --format sharded --dir /mnt/nvme/magi2 --skip-aux
 ```
 
@@ -103,45 +108,49 @@ Add `--dry-run` to preview every file and destination folder before downloading.
 ### Option 2 — Manual `hf download` CLI
 
 ```bash
-# 1. Main W4A8 model (pick sharded OR single), audio stats, and Qwen3.5-27B W4A8 text encoder
+# 1. Main W4A8 model (pick sharded OR single) + audio stats -> models/diffusion_models/
 hf download Alissonerdx/MAGI-2-ComfyUI \
-  --include "w4a8_sharded/**" "audio_latent_stats.safetensors" "qwen3.5_27b_w4a8_int.safetensors" \
-  --local-dir ComfyUI/models/magi2
+  --include "w4a8_sharded/**" "audio_latent_stats.safetensors" \
+  --local-dir ComfyUI/models/diffusion_models
 
-# 2. Qwen3.5-27B tokenizer/config JSONs only (skip if using ComfyUI's native Load CLIP wire)
+# 2. Qwen3.5-27B W4A8 text encoder -> models/text_encoders/
+hf download Alissonerdx/MAGI-2-ComfyUI qwen3.5_27b_w4a8_int.safetensors \
+  --local-dir ComfyUI/models/text_encoders
+
+# 3. Qwen3.5-27B tokenizer/config JSONs only (skip if using ComfyUI's native Load CLIP wire)
 hf download Qwen/Qwen3.5-27B \
   --include "*.json" "*.txt" "tokenizer.model" \
   --exclude "*.safetensors" "*.safetensors.index.json" "*.bin" \
-  --local-dir ComfyUI/models/magi2/text_encoder
+  --local-dir ComfyUI/models/text_encoders/Qwen3.5-27B
 
-# 3. Video decoder (TurboVAED)
-hf download sand-ai/MAGI-2-TurboVAED --local-dir ComfyUI/models/magi2/turbo_vae
+# 4. Video decoder (TurboVAED) -> models/vae/turbo_vae/
+hf download sand-ai/MAGI-2-TurboVAED --local-dir ComfyUI/models/vae/turbo_vae
 
-# 4. Audio decoder (EAR_VAE 44.1 kHz stereo)
+# 5. Audio decoder (EAR_VAE 44.1 kHz stereo) -> models/vae/ear_vae/
 hf download earlab/EAR_VAE \
   --include "pretrained_weight/ear_vae_44k.pyt" "*.json" "config/**" \
-  --local-dir ComfyUI/models/magi2/ear_vae
+  --local-dir ComfyUI/models/vae/ear_vae
 
-# 5. Image-to-Video first-frame VAE (only needed for I2V)
-hf download Wan-AI/Wan2.2-TI2V-5B Wan2.2_VAE.pth --local-dir ComfyUI/models/magi2
+# 6. Image-to-Video first-frame VAE (only needed for I2V) -> models/vae/
+hf download Wan-AI/Wan2.2-TI2V-5B Wan2.2_VAE.pth --local-dir ComfyUI/models/vae
 ```
 
 ### Where Every File Goes (Exact Folder Table)
 
-| File / Folder | Source Repo | Recommended Path (`models/magi2/`) | Alt. Native ComfyUI Folder | Size | Required For |
+| File / Folder | Source Repo | Standard ComfyUI Path | Legacy Fallback | Size | Required For |
 | --- | --- | --- | --- | ---: | --- |
-| `w4a8_sharded/` *(or `magi2_w4a8_int.safetensors`)* | `Alissonerdx/MAGI-2-ComfyUI` | `ComfyUI/models/magi2/w4a8_sharded/` | `models/diffusion_models/` | `~256 GiB` | T2V & I2V |
-| `qwen3.5_27b_w4a8_int.safetensors` | `Alissonerdx/MAGI-2-ComfyUI` | `ComfyUI/models/magi2/` | `models/text_encoders/` *(for native `Load CLIP`)* | `17.00 GiB` | T2V & I2V |
-| `audio_latent_stats.safetensors` | `Alissonerdx/MAGI-2-ComfyUI` | `ComfyUI/models/magi2/` | Same folder as checkpoint (or parent) | `672 B` | T2V & I2V |
-| `text_encoder/` *(JSONs only, no BF16 shards)* | `Qwen/Qwen3.5-27B` | `ComfyUI/models/magi2/text_encoder/` | `models/text_encoders/text_encoder/` | `~12 MB` | Built-in TE *(not needed with native `Load CLIP`)* |
-| `turbo_vae/` | `sand-ai/MAGI-2-TurboVAED` | `ComfyUI/models/magi2/turbo_vae/` | `models/vae/turbo_vae/` | `~1.5 GB` | T2V & I2V |
-| `ear_vae/` *(contains `pretrained_weight/ear_vae_44k.pyt`)* | `earlab/EAR_VAE` | `ComfyUI/models/magi2/ear_vae/` | `models/vae/ear_vae/` | `~0.5 GB` | T2V & I2V |
-| `Wan2.2_VAE.pth` | `Wan-AI/Wan2.2-TI2V-5B` | `ComfyUI/models/magi2/Wan2.2_VAE.pth` | `models/vae/Wan2.2_VAE.pth` | `~1.4 GB` | I2V only |
+| `w4a8_sharded/` *(or `magi2_w4a8_int.safetensors`)* | `Alissonerdx/MAGI-2-ComfyUI` | `ComfyUI/models/diffusion_models/` | `models/magi2/` | `~256 GiB` | T2V & I2V |
+| `qwen3.5_27b_w4a8_int.safetensors` | `Alissonerdx/MAGI-2-ComfyUI` | `ComfyUI/models/text_encoders/` *(also native `Load CLIP`)* | `models/magi2/` | `17.00 GiB` | T2V & I2V |
+| `audio_latent_stats.safetensors` | `Alissonerdx/MAGI-2-ComfyUI` | `ComfyUI/models/diffusion_models/` | Checkpoint folder or `models/magi2/` | `672 B` | T2V & I2V |
+| `Qwen3.5-27B/` *(JSONs only, no BF16 shards)* | `Qwen/Qwen3.5-27B` | `ComfyUI/models/text_encoders/Qwen3.5-27B/` | `models/magi2/text_encoder/` | `~12 MB` | Built-in TE *(not needed with native `Load CLIP`)* |
+| `turbo_vae/` | `sand-ai/MAGI-2-TurboVAED` | `ComfyUI/models/vae/turbo_vae/` | `models/magi2/` | `~1.5 GB` | T2V & I2V |
+| `ear_vae/` *(contains `pretrained_weight/ear_vae_44k.pyt`)* | `earlab/EAR_VAE` | `ComfyUI/models/vae/ear_vae/` | `models/magi2/` | `~0.5 GB` | T2V & I2V |
+| `Wan2.2_VAE.pth` | `Wan-AI/Wan2.2-TI2V-5B` | `ComfyUI/models/vae/Wan2.2_VAE.pth` | `models/magi2/` | `~1.4 GB` | I2V only |
 
 ### How to Select a Sharded Folder or External NVMe Path
-- **Auto-dropdown:** place `w4a8_sharded/` inside `ComfyUI/models/magi2/` (or `models/diffusion_models/`), restart ComfyUI, and select **`w4a8_sharded`** in `MAGI-2 W4A8 · Load Model`.
+- **Auto-dropdown:** place `w4a8_sharded/` inside `ComfyUI/models/diffusion_models/` (or legacy `models/magi2/`), restart ComfyUI, and select **`w4a8_sharded`** in `MAGI-2 W4A8 · Load Model`.
 - **External NVMe (`model_path_override`):** paste the folder path (e.g. `D:/magi2/w4a8_sharded` or `/mnt/nvme/magi2/w4a8_sharded`), the `model.safetensors.index.json` path, or the single `.safetensors` path. `audio_latent_stats.safetensors` is auto-detected both inside `w4a8_sharded/` and in its parent folder.
-- **Using ComfyUI's native `Load CLIP`:** put `qwen3.5_27b_w4a8_int.safetensors` in `ComfyUI/models/text_encoders/`, load it with native `Load CLIP` (ComfyUI auto-detects `Qwen3.5-27B` and uses its built-in tokenizer), and plug `CLIP` into the optional `clip` input of `MAGI-2 W4A8 · Text Encode`. Leave `clip` unconnected to use the built-in `0.90 GiB` VRAM streaming loader.
+- **Using ComfyUI's native `Load CLIP`:** put `qwen3.5_27b_w4a8_int.safetensors` in `ComfyUI/models/text_encoders/`, load it with native `Load CLIP` (ComfyUI auto-detects `Qwen3.5-27B` and uses its built-in tokenizer), and plug `CLIP` into the optional `clip` input of `MAGI-2 W4A8 · Text Encode` or `MAGI-2 W4A8 · Prompt Batch`. Leave `clip` unconnected to use the built-in `0.90 GiB` VRAM streaming loader.
 
 ---
 
