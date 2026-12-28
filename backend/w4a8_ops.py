@@ -181,6 +181,35 @@ if triton is not None:
         tl.store(out_base + byte_idx * 4 + 3, v3.to(tl.bfloat16), mask=mask)
 
     @triton.jit
+    def _unpack_quip_e8p_rotated_kernel(
+        Idx_ptr, Sign_ptr, SR_ptr, SC_ptr, CB_ptr, Out_ptr,
+        N: tl.constexpr, K_OCT: tl.constexpr, N_GROUPS: tl.constexpr,
+        GROUP_OCT: tl.constexpr, BLOCK_O: tl.constexpr,
+    ):
+        """Unpack QuIP# E8P 8D lattice 2-bit codes (2 bytes / 8 weights = 2.00 bpw) directly to BF16 rotated."""
+        pid_e = tl.program_id(0)
+        pid_row = tl.program_id(1)
+        pid_blk = tl.program_id(2)
+
+        row_idx = (pid_e.to(tl.int64) * N) + pid_row
+        sc = tl.load(SC_ptr + row_idx).to(tl.float32)
+
+        oct_idx = pid_blk * BLOCK_O + tl.arange(0, BLOCK_O)
+        mask = oct_idx < K_OCT
+        idx = tl.load(Idx_ptr + row_idx * K_OCT + oct_idx, mask=mask, other=0).to(tl.int32)
+        sgn = tl.load(Sign_ptr + row_idx * K_OCT + oct_idx, mask=mask, other=0).to(tl.int32)
+
+        g_idx = oct_idx // GROUP_OCT
+        scale = tl.load(SR_ptr + row_idx * N_GROUPS + g_idx, mask=mask, other=0.0).to(tl.float32) * sc
+
+        out_base = Out_ptr + row_idx * (K_OCT * 8)
+        for lane in tl.static_range(8):
+            cv = tl.load(CB_ptr + idx * 8 + lane, mask=mask, other=0.0).to(tl.float32)
+            neg = ((sgn >> lane) & 1) != 0
+            val = tl.where(neg, -cv, cv) * scale
+            tl.store(out_base + oct_idx * 8 + lane, val.to(tl.bfloat16), mask=mask)
+
+    @triton.jit
     def _unpack_prog_w24_full_kernel(
         B2_ptr, R2_ptr, SR_ptr, SC_ptr, CB16_ptr, Out_ptr,
         N: tl.constexpr, K_QUARTER: tl.constexpr, N_GROUPS: tl.constexpr,
@@ -216,6 +245,35 @@ if triton is not None:
         tl.store(out_base + byte_idx * 4 + 1, v1.to(tl.bfloat16), mask=mask)
         tl.store(out_base + byte_idx * 4 + 2, v2.to(tl.bfloat16), mask=mask)
         tl.store(out_base + byte_idx * 4 + 3, v3.to(tl.bfloat16), mask=mask)
+
+    @triton.jit
+    def _unpack_quip_e8p_rotated_kernel(
+        Idx_ptr, Sign_ptr, SR_ptr, SC_ptr, CB_ptr, Out_ptr,
+        N: tl.constexpr, K_OCT: tl.constexpr, N_GROUPS: tl.constexpr,
+        GROUP_OCT: tl.constexpr, BLOCK_O: tl.constexpr,
+    ):
+        """Unpack QuIP# E8P 8D lattice 2-bit codes (2 bytes / 8 weights = 2.00 bpw) directly to BF16 rotated."""
+        pid_e = tl.program_id(0)
+        pid_row = tl.program_id(1)
+        pid_blk = tl.program_id(2)
+
+        row_idx = (pid_e.to(tl.int64) * N) + pid_row
+        sc = tl.load(SC_ptr + row_idx).to(tl.float32)
+
+        oct_idx = pid_blk * BLOCK_O + tl.arange(0, BLOCK_O)
+        mask = oct_idx < K_OCT
+        idx = tl.load(Idx_ptr + row_idx * K_OCT + oct_idx, mask=mask, other=0).to(tl.int32)
+        sgn = tl.load(Sign_ptr + row_idx * K_OCT + oct_idx, mask=mask, other=0).to(tl.int32)
+
+        g_idx = oct_idx // GROUP_OCT
+        scale = tl.load(SR_ptr + row_idx * N_GROUPS + g_idx, mask=mask, other=0.0).to(tl.float32) * sc
+
+        out_base = Out_ptr + row_idx * (K_OCT * 8)
+        for lane in tl.static_range(8):
+            cv = tl.load(CB_ptr + idx * 8 + lane, mask=mask, other=0.0).to(tl.float32)
+            neg = ((sgn >> lane) & 1) != 0
+            val = tl.where(neg, -cv, cv) * scale
+            tl.store(out_base + oct_idx * 8 + lane, val.to(tl.bfloat16), mask=mask)
 
     @triton.jit
     def _grouped_gemm_kernel(
@@ -357,6 +415,27 @@ def _unpack_prog_w24_full_triton(
         b2.view(torch.uint8).contiguous(), r2.view(torch.uint8).contiguous(),
         sr.contiguous(), sc.contiguous(), cb16.contiguous(), out,
         N=n_dim, K_QUARTER=k_q, N_GROUPS=n_groups, GROUP_QUARTER=group_q, BLOCK_B=block_b,
+        num_warps=4,
+    )
+    return out
+
+
+def _unpack_quip_e8p_rotated_triton(
+    idx: Tensor, signs: Tensor, sr: Tensor, sc: Tensor, cb_e8p: Tensor, group_size: int = 64, out: Tensor | None = None
+) -> Tensor:
+    """Unpack QuIP# E8P 2-bit ``(idx, signs)`` ``[B, N, K//8]`` uint8 into ``[B, N, K]`` bf16 rotated."""
+    b_dim, n_dim, k_oct = idx.shape
+    n_groups = sr.shape[-1]
+    k_dim = k_oct * 8
+    if out is None or out.shape != (b_dim, n_dim, k_dim):
+        out = torch.empty(b_dim, n_dim, k_dim, dtype=torch.bfloat16, device=idx.device)
+    group_oct = max(1, group_size // 8)
+    block_o = 64 if k_oct >= 64 else 32
+    grid = (b_dim, n_dim, triton.cdiv(k_oct, block_o))
+    _unpack_quip_e8p_rotated_kernel[grid](
+        idx.view(torch.uint8).contiguous(), signs.view(torch.uint8).contiguous(),
+        sr.contiguous(), sc.contiguous(), cb_e8p.contiguous(), out,
+        N=n_dim, K_OCT=k_oct, N_GROUPS=n_groups, GROUP_OCT=group_oct, BLOCK_O=block_o,
         num_warps=4,
     )
     return out
@@ -681,7 +760,7 @@ _CACHE_PRESETS: dict[str, tuple[int, int, int, float]] = {
 class StreamingMagi2Wrapper:
     """Streams MAGI-2 W4A8 layers using Triton grouped GEMM + activation-side Hadamard (with ck CUDA fallback)."""
 
-    _BITS_BY_FORMAT = {"w3a8_int8": 3, "asym_w4a8_int8": 4, "prog_w24_int8": 4, "w5a8_int8": 5, "w6a8_int8": 6}
+    _BITS_BY_FORMAT = {"quip_e8p_2bit": 2, "w3a8_int8": 3, "asym_w4a8_int8": 4, "prog_w24_int8": 4, "w5a8_int8": 5, "w6a8_int8": 6}
 
     def __init__(
         self,
