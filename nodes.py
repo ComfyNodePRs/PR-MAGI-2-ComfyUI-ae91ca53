@@ -200,6 +200,9 @@ class MAGI2W4A8TextEncode:
                 "clip": ("CLIP", {
                     "tooltip": "Optional native ComfyUI Load CLIP wire (load qwen3.5_27b_w4a8_int.safetensors from models/text_encoders/). Applies MAGI-2's chat template, layer -3, and prompt slicing automatically. Leave unconnected to use the built-in 0.90 GiB VRAM streaming loader.",
                 }),
+                "references": ("MAGI2_REF_SPEC", {
+                    "tooltip": "Optional R2V reference media chain from MAGI-2 W4A8 · Reference Media (R2V). Requires the built-in W4A8 Qwen3.5-27B encoder (leave clip unconnected).",
+                }),
                 "tokenizer_dir": ("STRING", {
                     "default": "",
                     "tooltip": "Optional path to Qwen3.5-27B config/tokenizer JSON folder. Leave empty to auto-detect.",
@@ -216,16 +219,23 @@ class MAGI2W4A8TextEncode:
         text_encoder: str,
         prompt: str,
         clip=None,
+        references=None,
         tokenizer_dir: str = "",
         magi2_code_dir: str = "",
     ):
         from .backend.pipeline import encode_text, encode_text_native_clip
 
         if clip is not None:
+            if references is not None:
+                raise ValueError(
+                    "Reference-to-Video (R2V) requires the built-in W4A8 Qwen3.5-27B text encoder (vision tower). "
+                    "Leave the native CLIP wire unconnected when using R2V references."
+                )
             return (encode_text_native_clip(clip, prompt),)
         te_path = resolve_asset("text_encoder", text_encoder)
         code_dir = find_magi2_code_dir(magi2_code_dir)
-        return (encode_text(te_path, prompt, code_dir, tokenizer_override=tokenizer_dir),)
+        ref_groups = references["groups"] if references is not None else None
+        return (encode_text(te_path, prompt, code_dir, tokenizer_override=tokenizer_dir, reference_groups=ref_groups),)
 
 
 class MAGI2W4A8EncodeFrame:
@@ -318,7 +328,7 @@ class MAGI2W4A8Sampler:
                 "model": ("MAGI2_MODEL",),
                 "cond": ("MAGI2_COND",),
                 **_dimension_inputs(),
-                "seconds": ("FLOAT", {"default": 5.0, "min": 1.0, "max": 10.0, "step": 0.5}),
+                "seconds": ("FLOAT", {"default": 5.0, "min": 1.0, "max": 15.0, "step": 0.5}),
                 "fps": ([12.5, 25.0], {"default": 12.5}),
                 "steps": ("INT", {"default": 16, "min": 1, "max": 32}),
                 "top_k": ("INT", {"default": 8, "min": 1, "max": 8}),
@@ -356,6 +366,9 @@ class MAGI2W4A8Sampler:
                 "sigmas": ("SIGMAS", {
                     "tooltip": "Optional native ComfyUI SIGMAS wire (e.g. BasicScheduler, BetaSamplingScheduler, SplitSigmas). Overrides steps & scheduler.",
                 }),
+                "ref_latents": ("MAGI2_REF_LATENTS", {
+                    "tooltip": "Optional encoded R2V references from MAGI-2 W4A8 · Encode References (R2V).",
+                }),
             },
         }
 
@@ -385,6 +398,7 @@ class MAGI2W4A8Sampler:
         audio_shift: float = 3.0,
         sampler=None,
         sigmas=None,
+        ref_latents=None,
     ):
         from .backend.pipeline import sample_latents
 
@@ -407,7 +421,7 @@ class MAGI2W4A8Sampler:
                 first_frame=first_frame, progress_cb=_on_progress, cache_mode=cache_mode, batch_size=int(batch_size),
                 sampler_name=sampler_name, scheduler=scheduler,
                 video_shift=float(video_shift), audio_shift=float(audio_shift),
-                sampler=sampler, sigmas=sigmas,
+                sampler=sampler, sigmas=sigmas, ref_latents=ref_latents,
             ),
         )
 
@@ -585,11 +599,133 @@ class MAGI2W4A8DecodeBatch:
         )
 
 
+class MAGI2W4A8ReferenceMedia:
+    CATEGORY = "MAGI-2"
+    RETURN_TYPES = ("MAGI2_REF_SPEC",)
+    RETURN_NAMES = ("references",)
+    FUNCTION = "build"
+    DESCRIPTION = "Add reference image, video (optionally with its own audio track), or standalone audio for R2V. Chain multiple nodes in slot order: ref_1, ref_2, ... (or figure_1, video_1, audio_1)."
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {},
+            "optional": {
+                "prev_refs": ("MAGI2_REF_SPEC", {
+                    "tooltip": "Optional previous Reference Media node to chain additional slots (ref_2, ref_3, ...).",
+                }),
+                "image": ("IMAGE", {
+                    "tooltip": "Optional reference image tensor (takes precedence over image_path).",
+                }),
+                "audio": ("AUDIO", {
+                    "tooltip": "Optional reference audio dict (takes precedence over audio_path). Paired with video_path when both are set, otherwise standalone.",
+                }),
+                "image_path": ("STRING", {
+                    "default": "",
+                    "tooltip": "Optional file path to a reference image.",
+                }),
+                "video_path": ("STRING", {
+                    "default": "",
+                    "tooltip": "Optional file path to a reference video (2-30 s).",
+                }),
+                "audio_path": ("STRING", {
+                    "default": "",
+                    "tooltip": "Optional file path to a reference audio file (2-30 s).",
+                }),
+                "include_video_audio": ("BOOLEAN", {
+                    "default": True,
+                    "tooltip": "When video_path is provided without a separate audio input/path, also pass the video's own audio track (auto-skipped if silent).",
+                }),
+            },
+        }
+
+    def build(
+        self,
+        prev_refs=None,
+        image=None,
+        audio=None,
+        image_path: str = "",
+        video_path: str = "",
+        audio_path: str = "",
+        include_video_audio: bool = True,
+    ):
+        from .backend.pipeline import build_reference_spec
+
+        return (
+            build_reference_spec(
+                prev_refs=prev_refs,
+                image=image,
+                audio=audio,
+                image_path=image_path,
+                video_path=video_path,
+                audio_path=audio_path,
+                include_video_audio=bool(include_video_audio),
+            ),
+        )
+
+
+class MAGI2W4A8EncodeReferences:
+    CATEGORY = "MAGI-2"
+    RETURN_TYPES = ("MAGI2_REF_LATENTS",)
+    RETURN_NAMES = ("ref_latents",)
+    FUNCTION = "encode"
+    DESCRIPTION = "Encode chained R2V references (images/videos via Wan2.2 VAE, audio via EAR_VAE 44.1 kHz) for MAGI-2 W4A8 · Sampler."
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "references": ("MAGI2_REF_SPEC",),
+                "vae": (choices_for("vae"), {
+                    "tooltip": "Wan2.2_VAE.pth inside models/vae/ (models/magi2/ also supported) for image/video references.",
+                }),
+                "audio_decoder": (choices_for("audio_decoder"), {
+                    "tooltip": "ear_vae folder or ear_vae_44k.pyt inside models/vae/ (models/magi2/ also supported) for audio references.",
+                }),
+            },
+            "optional": {
+                "audio_stats_override": ("STRING", {
+                    "default": "",
+                    "tooltip": "Optional path to audio_latent_stats.safetensors. Leave empty to auto-detect.",
+                }),
+                "magi2_code_dir": ("STRING", {
+                    "default": "",
+                    "tooltip": "Optional path to SandAI-org/MAGI-2 repo. Leave empty to auto-detect.",
+                }),
+            },
+        }
+
+    def encode(
+        self,
+        references: dict,
+        vae: str,
+        audio_decoder: str,
+        audio_stats_override: str = "",
+        magi2_code_dir: str = "",
+    ):
+        from .backend.pipeline import encode_references
+
+        vae_path = resolve_asset("vae", vae)
+        aud_path = resolve_asset("audio_decoder", audio_decoder)
+        code_dir = find_magi2_code_dir(magi2_code_dir)
+        return (
+            encode_references(
+                references,
+                vae_path=vae_path,
+                audio_decoder_path=aud_path,
+                code_dir=code_dir,
+                audio_stats_override=audio_stats_override,
+            ),
+        )
+
+
 _REGISTRY = [
     (MAGI2W4A8BlockSwap, "MAGI-2 W4A8 · Memory & Swap"),
     (MAGI2W4A8ModelLoader, "MAGI-2 W4A8 · Load Model"),
     (MAGI2W4A8TextEncode, "MAGI-2 W4A8 · Text Encode"),
     (MAGI2W4A8PromptBatch, "MAGI-2 W4A8 · Prompt Batch"),
+    (MAGI2W4A8ReferenceMedia, "MAGI-2 W4A8 · Reference Media (R2V)"),
+    (MAGI2W4A8EncodeReferences, "MAGI-2 W4A8 · Encode References (R2V)"),
     (MAGI2W4A8EncodeFrame, "MAGI-2 W4A8 · Encode First Frame"),
     (MAGI2W4A8Sampler, "MAGI-2 W4A8 · Sampler"),
     (MAGI2W4A8Decode, "MAGI-2 W4A8 · Decode Video & Audio"),

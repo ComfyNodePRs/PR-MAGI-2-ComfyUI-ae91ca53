@@ -31,12 +31,32 @@ Clean, low-VRAM ComfyUI custom nodes for running **Sand AI's 482B [MAGI-2](https
 | --- | --- | --- |
 | **`MAGI-2 W4A8 · Memory & Swap`** | `MAGI-2/loading` | GPU preset (`Auto (Detect GPU)`, `8-12 GB`, `16 GB`, `24 GB`, `32 GB`, `Manual`), expert batching, token chunk, prefetch, `O_DIRECT` toggle, RAM/VRAM cache |
 | **`MAGI-2 W4A8 · Load Model`** | `MAGI-2/loading` | Auto-discovers single `.safetensors` or `w4a8_sharded/` under `models/diffusion_models` (or legacy `models/magi2`, plus optional external NVMe override) |
-| **`MAGI-2 W4A8 · Text Encode`** | `MAGI-2` | Prompt encoding via built-in W4A8 `Qwen3.5-27B` (`0.90 GiB` VRAM) OR optional native ComfyUI **`Load CLIP`** wire (`clip`); cached by ComfyUI across seed changes |
+| **`MAGI-2 W4A8 · Text Encode`** | `MAGI-2` | Prompt encoding via built-in W4A8 `Qwen3.5-27B` (`0.90 GiB` VRAM, also supports R2V `references`) OR optional native ComfyUI **`Load CLIP`** wire (`clip`); cached by ComfyUI across seed changes |
 | **`MAGI-2 W4A8 · Prompt Batch`** | `MAGI-2` | Stack **1..16 distinct prompts** (split by `---`, blank line, or newline) into one `MAGI2_COND` (supports chaining via `cond_append` and optional native `CLIP`) — generates all prompts in **1 SSD pass!** |
+| **`MAGI-2 W4A8 · Reference Media (R2V)`** | `MAGI-2` | Add reference image, video (optionally with its own audio track), or standalone audio in chain order (`ref_1`, `ref_2`, ... / `figure_1`, `video_1`, `audio_1`) |
+| **`MAGI-2 W4A8 · Encode References (R2V)`** | `MAGI-2` | Encode chained R2V references via `Wan2.2_VAE.pth` (images/videos) and `EAR_VAE` (audio, 44.1 kHz) for `Sampler` |
 | **`MAGI-2 W4A8 · Encode First Frame`** | `MAGI-2` | Image-to-Video opening frame encoder using `Wan2.2_VAE.pth` |
 | **`MAGI-2 W4A8 · Sampler`** | `MAGI-2` | Joint video + stereo audio sampling with Triton grouped MoE, multi-prompt & `batch_size` (1..16 total clips), `cache_mode` (`Off` / `Fast` / `Turbo`), 17 samplers / 9 schedulers + optional native **`SAMPLER`** & **`SIGMAS`** wires |
 | **`MAGI-2 W4A8 · Decode Video & Audio`** | `MAGI-2` | Tiled OOM-safe `TurboVAED` + `EAR_VAE` (`clip_index` for batches) outputting `(IMAGE, AUDIO, FLOAT fps)` straight into `CreateVideo` → `SaveVideo` |
 | **`MAGI-2 W4A8 · Decode Batch (All Clips)`** | `MAGI-2` | Decodes **every clip** from a multi-prompt or `batch_size > 1` run (loads `TurboVAED` & `EAR_VAE` once) and outputs ComfyUI lists straight into ONE `CreateVideo` → `SaveVideo` |
+
+---
+
+## Sample Showcase (10-Video Batch @ 32 GB VRAM)
+
+Ten distinct `640×352 @ 12.5 fps` (`5.0s`, `44.1 kHz` stereo + spoken English voice) clips generated in **one single layer-shared batch pass (`batch_size=10`, seeds `100..109`)** in **`48.5 min` (`4.8 min/video`)** at **`27.65 GiB` peak VRAM** (`cache_mode="Turbo (1.9x)"`, `vram_cache=21G`, `ram_cache=70G`).
+
+- **Watch all 10 videos inline with stereo audio (Hugging Face):** [`Alissonerdx/MAGI-2-ComfyUI/blob/main/SAMPLES.md`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/blob/main/SAMPLES.md)
+- **All 10 thumbnails, exact prompt & full metrics:** [`SAMPLES.md`](SAMPLES.md)
+- **Direct MP4 downloads (GitHub Releases):** [`samples-batch10`](https://github.com/alisson-anjos/MAGI-2-ComfyUI/releases/tag/samples-batch10)
+
+<table>
+  <tr>
+    <td align="center" width="33%"><a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_00.mp4"><img src="assets/samples/batch10/t2v_battle10_00.jpg" width="100%" alt="Clip 01 (Seed 100)" /></a><br /><sub><strong>Seed 100</strong> · Play MP4</sub></td>
+    <td align="center" width="33%"><a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_04.mp4"><img src="assets/samples/batch10/t2v_battle10_04.jpg" width="100%" alt="Clip 05 (Seed 104)" /></a><br /><sub><strong>Seed 104</strong> · Play MP4</sub></td>
+    <td align="center" width="33%"><a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_09.mp4"><img src="assets/samples/batch10/t2v_battle10_09.jpg" width="100%" alt="Clip 10 (Seed 109)" /></a><br /><sub><strong>Seed 109</strong> · Play MP4</sub></td>
+  </tr>
+</table>
 
 ---
 
@@ -46,6 +66,9 @@ Drag and drop any UI workflow directly onto ComfyUI:
 - **Text-to-Video (Low VRAM):** [`examples/t2v_low_vram.json`](examples/t2v_low_vram.json) · [API](examples/t2v_low_vram_api.json)
 - **Multi-Prompt Batch (Multiple Prompts in 1 SSD Pass):** [`examples/t2v_multi_prompt_batch.json`](examples/t2v_multi_prompt_batch.json) · [API](examples/t2v_multi_prompt_batch_api.json)
 - **Image-to-Video (Low VRAM):** [`examples/i2v_low_vram.json`](examples/i2v_low_vram.json) · [API](examples/i2v_low_vram_api.json)
+- **Reference-to-Video / R2V (Image, Video & Audio Refs):** [`examples/r2v_low_vram.json`](examples/r2v_low_vram.json) · [API](examples/r2v_low_vram_api.json)
+
+> **R2V prompt syntax:** chain one or more **`MAGI-2 W4A8 · Reference Media (R2V)`** nodes via `prev_refs`, connect the output to **both** `Text Encode` (`references`) and `Encode References` (`references`), and refer to each slot in order as `ref_1`, `ref_2`, ... (or modality labels `figure_1`, `video_1`, `audio_1`). R2V uses the built-in W4A8 `Qwen3.5-27B` vision tower (leave the native `CLIP` wire unconnected).
 
 ---
 
@@ -117,9 +140,9 @@ hf download Alissonerdx/MAGI-2-ComfyUI \
 hf download Alissonerdx/MAGI-2-ComfyUI qwen3.5_27b_w4a8_int.safetensors \
   --local-dir ComfyUI/models/text_encoders
 
-# 3. Qwen3.5-27B tokenizer/config JSONs only (skip if using ComfyUI's native Load CLIP wire)
+# 3. Qwen3.5-27B tokenizer/config JSONs + chat_template.jinja only (skip if using ComfyUI's native Load CLIP wire)
 hf download Qwen/Qwen3.5-27B \
-  --include "*.json" "*.txt" "tokenizer.model" \
+  --include "*.jinja" "*.json" "*.txt" "tokenizer.model" \
   --exclude "*.safetensors" "*.safetensors.index.json" "*.bin" \
   --local-dir ComfyUI/models/text_encoders/Qwen3.5-27B
 
@@ -159,7 +182,8 @@ hf download Wan-AI/Wan2.2-TI2V-5B Wan2.2_VAE.pth --local-dir ComfyUI/models/vae
 ```text
 MAGI-2-ComfyUI/
 ├── __init__.py
-├── nodes.py                    # 8 focused ComfyUI nodes (lazy imports, tooltips, VALIDATE_INPUTS)
+├── nodes.py                    # 10 focused ComfyUI nodes (lazy imports, tooltips, VALIDATE_INPUTS)
+├── SAMPLES.md                  # 10-video batch showcase + exact prompt & verified metrics
 ├── cli_test.py                 # Standalone runner sharing backend/pipeline.py
 ├── download_models.py          # One-command HF downloader (sharded/single + aux codecs)
 ├── pyproject.toml              # ComfyUI Registry package metadata
@@ -177,7 +201,9 @@ MAGI-2-ComfyUI/
     ├── t2v_multi_prompt_batch.json   # Multi-prompt stacked batch (1 SSD pass -> all MP4s)
     ├── t2v_multi_prompt_batch_api.json
     ├── i2v_low_vram.json             # Drag-and-drop ComfyUI UI workflow
-    └── i2v_low_vram_api.json
+    ├── i2v_low_vram_api.json
+    ├── r2v_low_vram.json             # Reference-to-Video (image/video/audio refs)
+    └── r2v_low_vram_api.json
 ```
 
 ## Verified Benchmarks (`640×352 @ 12.5 fps`, `5.0s` → `65 frames / 5.20s`, `top_k=8`)
@@ -191,6 +217,7 @@ MAGI-2-ComfyUI/
 | **32 GB + 64 GB RAM (`vram=21G, ram=48G`)** | `87.8s` Step 1 · **`68.7s`/step** warm | **`28.33 GiB`** | `50.38 / 50.46 GiB` | `3` MoE layers in VRAM + `6` in RAM |
 | **32 GB Fast (`vram=21G, ram=95G`, Exact)** | `87.8s` Step 1 · **`55.1–56.3s`/step** warm | **`28.33 GiB`** | `101.64 / 102.22 GiB` | `3` MoE layers in VRAM + `13` in RAM; decode `3.48 GiB` |
 | **32 GB Fast — Full 16-Step (`cache_mode="Fast (1.5x)"`)** | **`11.5 min` (`688.7s`)** | **`28.33 GiB`** | `100.43 / 105.96 GiB` | **Denoising `11.1 min`** (`2.5×` faster vs `29.0 min` `mmap`); 5 skipped steps at `2.4–2.5s`, `audio_env_corr=0.9961`, visually sharp |
+| **32 GB Fast — 10-Video Batch (`batch=10`, `Turbo (1.9x)`)** | **`48.5 min` (`4.8 min`/video)** | **`27.65 GiB`** | `88.77 / 106.93 GiB` | `vram=21G, ram=70G`; 5 skipped steps at `19.4–20.2s` (`1.9–2.0s`/clip); spoken English voice + SFX on all 10 clips ([samples](SAMPLES.md)) |
 | **96 GB Cached (`vram=78G, ram=90G`, `Turbo (1.9x)`)** | **`8.1 min`** denoise (`499.6s` total) | `82.89 GiB` | — | **`28.20 dB PSNR`, `0.8729 SSIM`, `0.9838` audio corr** (beats `Euler-10` `25.57 dB` / `0.8192 SSIM` for the same 10 SSD reads!) |
 | **96 GB Cached (`vram=78G, ram=90G`, `Euler-10`)** | **`7.6 min`** denoise (`466.2s` total) | `82.89 GiB` | — | `25.57 dB PSNR`, `0.8192 SSIM`, `0.9907` audio corr |
 | **96 GB Cached (`vram=78G, ram=90G`, Exact 16-Step)** | **`13.1 min`** denoise | `82.89 GiB` | `100.21 / 110.75 GiB` | `11` VRAM / `12` RAM; `92.1s` Step 1 · `44.3–46.2s`/step Steps 2–16 |

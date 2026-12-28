@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gc
+import hashlib
 import importlib.machinery
 import os
 import re
@@ -11,8 +12,10 @@ try:
 except ImportError:
     resource = None  # Windows
 import sys
+import tempfile
 import time
 import types
+import wave
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -379,15 +382,210 @@ def encode_text_batch(
     return {"text": texts[0], "texts": texts, "prompt": prompts[0], "prompts": list(prompts)}
 
 
+def _ref_temp_dir() -> Path:
+    try:
+        import folder_paths  # type: ignore
+
+        d = Path(folder_paths.get_temp_directory()) / "magi2_refs"
+    except Exception:
+        d = Path(tempfile.gettempdir()) / "magi2_refs"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _save_ref_image_tensor(image: torch.Tensor) -> str:
+    arr = (image[0].detach().cpu().clamp(0.0, 1.0).numpy() * 255.0).round().astype(np.uint8)
+    h = hashlib.sha256()
+    h.update(str(arr.shape).encode("utf-8"))
+    h.update(arr.tobytes())
+    out = _ref_temp_dir() / f"img_{h.hexdigest()[:16]}.png"
+    if not out.is_file():
+        Image.fromarray(arr, mode="RGB").save(out)
+    return str(out.resolve())
+
+
+def _save_ref_audio_dict(audio: dict) -> str:
+    wav = audio["waveform"]
+    sr = int(audio["sample_rate"])
+    if isinstance(wav, torch.Tensor):
+        w = wav.detach().cpu().float()
+    else:
+        w = torch.as_tensor(wav, dtype=torch.float32)
+    if w.ndim == 3:
+        w = w[0]
+    if w.ndim == 1:
+        w = w.unsqueeze(0)
+    # [C, S] -> [S, C]
+    w_np = w.transpose(0, 1).contiguous().numpy().astype(np.float32)
+    h = hashlib.sha256()
+    h.update(f"{sr}:{w_np.shape}".encode("utf-8"))
+    h.update(w_np.tobytes())
+    out = _ref_temp_dir() / f"aud_{h.hexdigest()[:16]}.wav"
+    if not out.is_file():
+        try:
+            import soundfile as sf  # type: ignore
+
+            sf.write(str(out), w_np, sr, subtype="FLOAT")
+        except ImportError:
+            pcm = np.clip(w_np, -1.0, 1.0)
+            pcm16 = (pcm * 32767.0).round().astype("<i2")
+            with wave.open(str(out), "wb") as wf:
+                wf.setnchannels(pcm16.shape[1])
+                wf.setsampwidth(2)
+                wf.setframerate(sr)
+                wf.writeframes(pcm16.tobytes())
+    return str(out.resolve())
+
+
+def build_reference_spec(
+    prev_refs: dict | None = None,
+    image: torch.Tensor | None = None,
+    audio: dict | None = None,
+    image_path: str = "",
+    video_path: str = "",
+    audio_path: str = "",
+    include_video_audio: bool = True,
+) -> dict:
+    """Append one or more reference slots (image, video[+audio], standalone audio) in official MAGI-2 slot order."""
+    groups: list[dict] = list(prev_refs["groups"]) if prev_refs is not None else []
+
+    if image is not None:
+        img_p = _save_ref_image_tensor(image)
+    else:
+        img_p = image_path.strip()
+        if img_p and not Path(img_p).expanduser().is_file():
+            raise FileNotFoundError(f"Reference image not found: {img_p}")
+        if img_p:
+            img_p = str(Path(img_p).expanduser().resolve())
+
+    if audio is not None:
+        aud_p = _save_ref_audio_dict(audio)
+    else:
+        aud_p = audio_path.strip()
+        if aud_p and not Path(aud_p).expanduser().is_file():
+            raise FileNotFoundError(f"Reference audio not found: {aud_p}")
+        if aud_p:
+            aud_p = str(Path(aud_p).expanduser().resolve())
+
+    vid_p = video_path.strip()
+    if vid_p:
+        if not Path(vid_p).expanduser().is_file():
+            raise FileNotFoundError(f"Reference video not found: {vid_p}")
+        vid_p = str(Path(vid_p).expanduser().resolve())
+
+    if img_p:
+        groups.append({"image_path": img_p})
+    if vid_p:
+        g: dict[str, str] = {"video_path": vid_p}
+        if aud_p:
+            g["audio_path"] = aud_p
+        elif include_video_audio:
+            g["audio_path"] = vid_p
+        groups.append(g)
+    elif aud_p:
+        groups.append({"audio_path": aud_p})
+
+    if not groups:
+        raise ValueError("Provide at least one reference image, video, or audio.")
+    return {"groups": groups}
+
+
+def encode_references(
+    references: dict,
+    vae_path: Path | None,
+    audio_decoder_path: Path | None,
+    code_dir: Path,
+    audio_stats_override: str = "",
+) -> dict:
+    """Encode R2V image/video references with Wan2.2 VAE and audio references with EAR_VAE."""
+    ensure_magi2_imports(code_dir)
+    from inference.pipeline.pipeline import _vae_input  # type: ignore
+    from inference.pipeline.references import (  # type: ignore
+        load_reference_audio,
+        parse_groups,
+        prepare_reference_image,
+        prepare_reference_video,
+        split_groups,
+    )
+
+    groups = parse_groups(references["groups"])
+    images, videos, audios, parents = split_groups(groups)
+    own_track = [p >= 0 and path == videos[p] for path, p in zip(audios, parents)]
+
+    device = get_device()
+    free_memory(device, unload_models=True)
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
+    check_interrupted()
+    t0 = time.time()
+
+    ref_images: list[torch.Tensor] = []
+    ref_videos: list[torch.Tensor] = []
+    if images or videos:
+        if vae_path is None:
+            raise ValueError("vae_path is required to encode reference images or videos.")
+        from inference.model.vae2_2 import get_vae2_2  # type: ignore
+
+        vae = get_vae2_2(str(vae_path), device, weight_dtype=torch.float32)
+        try:
+            for p in images:
+                check_interrupted()
+                ref_images.append(vae.encode(_vae_input(prepare_reference_image(p), device))[0].detach().cpu())
+            for p in videos:
+                check_interrupted()
+                ref_videos.append(vae.encode(_vae_input(prepare_reference_video(p), device))[0].detach().cpu())
+        finally:
+            del vae
+            free_memory(device, unload_models=False)
+
+    ref_audios: list[torch.Tensor] = []
+    if audios:
+        if audio_decoder_path is None:
+            raise ValueError("audio_decoder_path is required to encode reference audio.")
+        from inference.model.ear_vae import AudioVAE  # type: ignore
+
+        audio_dir = audio_decoder_path.parent.parent if audio_decoder_path.is_file() else audio_decoder_path
+        stats_path = find_audio_stats(audio_dir, code_dir, audio_stats_override)
+        audio_vae = AudioVAE(str(audio_dir), str(stats_path), device=device)
+        try:
+            for path, own in zip(audios, own_track):
+                check_interrupted()
+                wav = torch.from_numpy(load_reference_audio(path, own_track=own))
+                ref_audios.append(audio_vae.encode(wav).detach().cpu())
+        finally:
+            del audio_vae
+            free_memory(device, unload_models=False)
+
+    print(
+        f"[MAGI2-W4A8] Encoded R2V references: images={len(ref_images)}, videos={len(ref_videos)}, "
+        f"audios={len(ref_audios)} in {time.time() - t0:.1f}s | {mem_str(device)}",
+        flush=True,
+    )
+    return {
+        "ref_images": ref_images,
+        "ref_videos": ref_videos,
+        "ref_audios": ref_audios,
+        "audio_parents": list(parents),
+        "groups": groups,
+    }
+
+
 def encode_text(
     text_encoder_path: Path,
     prompt: str,
     code_dir: Path,
     tokenizer_override: str = "",
+    reference_groups: list[dict] | None = None,
 ) -> dict:
-    """Encode prompt with W4A8 Qwen3.5-27B (0.90 GiB VRAM) or BF16 fallback directory."""
+    """Encode prompt (+ optional R2V reference media) with W4A8 Qwen3.5-27B (0.90 GiB VRAM) or BF16 fallback."""
     ensure_magi2_imports(code_dir)
     from inference.model.text_encoder import JointTextEncoder  # type: ignore
+
+    groups: list[dict] = []
+    if reference_groups:
+        from inference.pipeline.references import parse_groups  # type: ignore
+
+        groups = parse_groups(reference_groups)
 
     device = get_device()
     free_memory(device, unload_models=True)
@@ -405,20 +603,21 @@ def encode_text(
             stream_layers=True,
         )
         try:
-            text = encoder.encode(prompt, [])
+            text = encoder.encode(prompt, groups)
             stats = mem_str(device)
         finally:
             encoder.close()
             del encoder
     else:
         encoder = JointTextEncoder(str(text_encoder_path), device=device, offload=True)
-        text = encoder.encode(prompt, [])
+        text = encoder.encode(prompt, groups)
         stats = mem_str(device)
         del encoder
 
     free_memory(device, unload_models=False)
     tag = "W4A8" if is_w4a8 else "BF16"
-    print(f"[MAGI2-W4A8] Text encoded ({tag}): {tuple(text.shape)} in {time.time() - t0:.1f}s | {stats}", flush=True)
+    rtag = f", refs={len(groups)}" if groups else ""
+    print(f"[MAGI2-W4A8] Text encoded ({tag}{rtag}): {tuple(text.shape)} in {time.time() - t0:.1f}s | {stats}", flush=True)
     return {"text": text.detach().cpu(), "prompt": prompt}
 
 
@@ -474,6 +673,7 @@ def sample_latents(
     audio_shift: float = 3.0,
     sampler=None,
     sigmas=None,
+    ref_latents: dict | None = None,
 ) -> dict:
     """Run joint video + stereo audio denoising with layer-streamed W4A8 MAGI-2."""
     code_dir: Path = model_bundle["code_dir"]
@@ -584,6 +784,15 @@ def sample_latents(
     model.forward = _timed_forward
 
     grid = (T, height // ec.vae_stride[1], width // ec.vae_stride[2])
+    if ref_latents is not None:
+        refs_obj = References(
+            audios=[t.to(device) for t in ref_latents.get("ref_audios", [])],
+            images=[t.to(device) for t in ref_latents.get("ref_images", [])],
+            videos=[t.to(device) for t in ref_latents.get("ref_videos", [])],
+            audio_parents=list(ref_latents.get("audio_parents", [])),
+        )
+    else:
+        refs_obj = References(audios=[], images=[], videos=[], audio_parents=[])
     seqs_unique = [
         Sequence(
             ec.data_proxy_config,
@@ -592,7 +801,7 @@ def sample_latents(
             stride=ec.vae_stride[0],
             audio_len=A,
             text=t.to(device),
-            refs=References(audios=[], images=[], videos=[], audio_parents=[]),
+            refs=refs_obj,
             device=device,
         )
         for t in prompt_texts

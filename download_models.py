@@ -75,7 +75,7 @@ def _build_plan(base: Path, standard_layout: bool, fmt: str, skip_te: bool, skip
                 "kind": "snapshot",
                 "label": "Qwen3.5-27B tokenizer/config JSONs only (no BF16 shards)",
                 "repo_id": QWEN_REPO,
-                "allow_patterns": ["*.json", "*.txt", "tokenizer.model"],
+                "allow_patterns": ["*.jinja", "*.json", "*.txt", "tokenizer.model"],
                 "ignore_patterns": ["*.safetensors", "*.safetensors.index.json", "*.bin"],
                 "local_dir": tok_dir,
             },
