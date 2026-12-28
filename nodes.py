@@ -83,7 +83,7 @@ class MAGI2W4A8BlockSwap:
                 }),
                 "direct_io": ("BOOLEAN", {
                     "default": True,
-                    "tooltip": "Linux 12-thread O_DIRECT pinned streaming bypasses OS page-cache thrashing for 2.2x-2.6x faster NVMe reads. Automatically falls back on Windows/tmpfs.",
+                    "tooltip": "12-thread unbuffered pinned NVMe streaming (Linux O_DIRECT / Windows FILE_FLAG_NO_BUFFERING) bypasses OS page-cache thrashing for 2.2x-2.6x faster reads. Automatically falls back if unsupported.",
                 }),
             }
         }

@@ -1,10 +1,11 @@
-"""Zero-copy safetensors reader supporting single-file (> RAM), sharded checkpoints, and 8-thread O_DIRECT.
+"""Zero-copy safetensors reader supporting single-file (> RAM), sharded checkpoints, and 12-thread direct I/O.
 
 Standard safetensors.safe_open() uses a copy-on-write mmap that fails with ENOMEM on Linux when
 a single .safetensors file (e.g. 256 GiB) is larger than RAM + swap. PreadSafetensors opens each
 file with read-only mmap(PROT_READ / ACCESS_READ on Windows) for metadata and small tensors, AND
-uses 8-thread O_DIRECT reading into 4096-byte-aligned pinned PyTorch tensors on Linux for large
-(> 1 MiB) streaming reads — bypassing OS page-cache thrashing and saturating NVMe bandwidth.
+uses 12-thread unbuffered reading into 4096-byte-aligned pinned PyTorch tensors (Linux ``O_DIRECT``
+/ Windows ``FILE_FLAG_NO_BUFFERING`` via per-thread Win32 handles) for large streaming reads —
+bypassing OS page-cache thrashing and saturating NVMe bandwidth.
 
 It also transparently reads sharded directories containing ``model.safetensors.index.json`` (or a
 direct path to ``model.safetensors.index.json``), routing every key to its backing shard.
@@ -12,6 +13,7 @@ direct path to ``model.safetensors.index.json``), routing every key to its backi
 
 from __future__ import annotations
 
+import ctypes
 import json
 import math
 import mmap
@@ -23,6 +25,50 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import torch
+
+_WIN_GENERIC_READ = 0x80000000
+_WIN_FILE_SHARE_READ = 0x00000001
+_WIN_FILE_SHARE_WRITE = 0x00000002
+_WIN_OPEN_EXISTING = 3
+_WIN_FILE_FLAG_NO_BUFFERING = 0x20000000
+_WIN_FILE_FLAG_RANDOM_ACCESS = 0x10000000
+_WIN_INVALID_HANDLE = ctypes.c_void_p(-1).value
+_WIN_K32 = None
+_WIN_K32_LOCK = threading.Lock()
+
+
+def _load_win_kernel32():
+    """Lazily configure Win32 kernel32 bindings with 64-bit safe HANDLE/offset signatures."""
+    global _WIN_K32
+    if _WIN_K32 is not None:
+        return _WIN_K32
+    if os.name != "nt":
+        return None
+    with _WIN_K32_LOCK:
+        if _WIN_K32 is not None:
+            return _WIN_K32
+        try:
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.CreateFileW.argtypes = [
+                ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
+                ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+            ]
+            k32.CreateFileW.restype = ctypes.c_void_p
+            k32.SetFilePointerEx.argtypes = [
+                ctypes.c_void_p, ctypes.c_int64, ctypes.POINTER(ctypes.c_int64), ctypes.c_uint32,
+            ]
+            k32.SetFilePointerEx.restype = ctypes.c_int
+            k32.ReadFile.argtypes = [
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32,
+                ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p,
+            ]
+            k32.ReadFile.restype = ctypes.c_int
+            k32.CloseHandle.argtypes = [ctypes.c_void_p]
+            k32.CloseHandle.restype = ctypes.c_int
+            _WIN_K32 = k32
+        except Exception:
+            _WIN_K32 = None
+        return _WIN_K32
 
 _DTYPE_MAP: dict[str, tuple[torch.dtype, int]] = {
     "F32": (torch.float32, 4),
@@ -87,6 +133,11 @@ class _SingleSafetensors:
         self.path = path
         self._fd = os.open(str(self.path), os.O_RDONLY | getattr(os, "O_BINARY", 0))
         self._direct_fd = -1
+        self._win_direct = False
+        self._win_k32 = None
+        self._win_tls = threading.local()
+        self._win_handles: list[int] = []
+        self._win_lock = threading.Lock()
         self._file_size = os.fstat(self._fd).st_size
         self._io_lock = threading.Lock()
         self._mm: mmap.mmap | None = None
@@ -109,7 +160,18 @@ class _SingleSafetensors:
                     self._direct_fd = os.open(str(self.path), os.O_RDONLY | os.O_DIRECT)
                 except OSError:
                     self._direct_fd = -1
+            elif direct_io and self._file_size > 0:
+                k32 = _load_win_kernel32()
+                if k32 is not None:
+                    h_probe = self._open_win_handle(k32)
+                    if h_probe is not None:
+                        self._win_k32 = k32
+                        self._win_direct = True
+                        self._win_tls.handle = h_probe
+                        with self._win_lock:
+                            self._win_handles.append(h_probe)
         except Exception:
+            self._close_win_handles()
             if self._direct_fd >= 0:
                 os.close(self._direct_fd)
                 self._direct_fd = -1
@@ -122,11 +184,52 @@ class _SingleSafetensors:
         self.metadata: dict[str, str] = raw_header.pop("__metadata__", {}) or {}
         self.header: dict[str, dict] = raw_header
 
+    def _open_win_handle(self, k32) -> int | None:
+        h = k32.CreateFileW(
+            str(self.path),
+            _WIN_GENERIC_READ,
+            _WIN_FILE_SHARE_READ | _WIN_FILE_SHARE_WRITE,
+            None,
+            _WIN_OPEN_EXISTING,
+            _WIN_FILE_FLAG_NO_BUFFERING | _WIN_FILE_FLAG_RANDOM_ACCESS,
+            None,
+        )
+        if not h or h == _WIN_INVALID_HANDLE:
+            return None
+        return int(h)
+
+    def _get_win_direct_handle(self) -> int:
+        h = getattr(self._win_tls, "handle", None)
+        if h is not None:
+            return h
+        h_new = self._open_win_handle(self._win_k32)
+        if h_new is None:
+            raise OSError(f"CreateFileW(FILE_FLAG_NO_BUFFERING) failed for {self.path}")
+        self._win_tls.handle = h_new
+        with self._win_lock:
+            self._win_handles.append(h_new)
+        return h_new
+
+    def _close_win_handles(self) -> None:
+        k32 = self._win_k32
+        with self._win_lock:
+            handles = list(self._win_handles)
+            self._win_handles.clear()
+        if k32 is not None:
+            for h in handles:
+                try:
+                    k32.CloseHandle(ctypes.c_void_p(h))
+                except Exception:
+                    pass
+        self._win_direct = False
+        self._win_tls = threading.local()
+
     @property
     def has_direct_io(self) -> bool:
-        return self._direct_fd >= 0
+        return self._direct_fd >= 0 or self._win_direct
 
     def close(self) -> None:
+        self._close_win_handles()
         if self._direct_fd >= 0:
             os.close(self._direct_fd)
             self._direct_fd = -1
@@ -218,7 +321,10 @@ class _SingleSafetensors:
         aligned_len = (raw_end - aligned_start + _ALIGN - 1) & ~(_ALIGN - 1)
         buf_u8 = aligned_buf.ensure(aligned_len)
         mv = memoryview(buf_u8.numpy())[:aligned_len]
+        buf_ptr = buf_u8.data_ptr()
         dfd = self._direct_fd
+        use_win = self._win_direct
+        k32 = self._win_k32
         fsize = self._file_size
 
         jobs = []
@@ -227,15 +333,39 @@ class _SingleSafetensors:
             end = min(pos + _DIRECT_CHUNK, aligned_len)
             s, e = pos, end
 
-            def _worker(s=s, e=e, aligned_start=aligned_start, dfd=dfd, fsize=fsize, mv=mv) -> None:
-                file_off = aligned_start + s
-                want = e - s
-                if file_off >= fsize:
-                    return
-                max_valid = min(want, fsize - file_off)
-                n = os.preadv(dfd, [mv[s:e]], file_off)
-                if n < max_valid:
-                    raise RuntimeError(f"Short O_DIRECT read in {self.path} at {file_off}: got {n}, expected >= {max_valid}")
+            if use_win:
+                def _worker(s=s, e=e, aligned_start=aligned_start, fsize=fsize, buf_ptr=buf_ptr, k32=k32) -> None:
+                    file_off = aligned_start + s
+                    want = e - s
+                    if file_off >= fsize:
+                        return
+                    max_valid = min(want, fsize - file_off)
+                    h = self._get_win_direct_handle()
+                    if not k32.SetFilePointerEx(ctypes.c_void_p(h), ctypes.c_int64(file_off), None, 0):
+                        raise OSError(f"SetFilePointerEx failed in {self.path} at {file_off}")
+                    nread = ctypes.c_uint32(0)
+                    ok = k32.ReadFile(
+                        ctypes.c_void_p(h),
+                        ctypes.c_void_p(buf_ptr + s),
+                        ctypes.c_uint32(want),
+                        ctypes.byref(nread),
+                        None,
+                    )
+                    if not ok or nread.value < max_valid:
+                        raise RuntimeError(
+                            f"Short FILE_FLAG_NO_BUFFERING read in {self.path} at {file_off}: "
+                            f"ok={ok}, got={nread.value}, expected>={max_valid}"
+                        )
+            else:
+                def _worker(s=s, e=e, aligned_start=aligned_start, dfd=dfd, fsize=fsize, mv=mv) -> None:
+                    file_off = aligned_start + s
+                    want = e - s
+                    if file_off >= fsize:
+                        return
+                    max_valid = min(want, fsize - file_off)
+                    n = os.preadv(dfd, [mv[s:e]], file_off)
+                    if n < max_valid:
+                        raise RuntimeError(f"Short O_DIRECT read in {self.path} at {file_off}: got {n}, expected >= {max_valid}")
 
             jobs.append(_worker)
             pos = end
@@ -302,7 +432,7 @@ class _SingleSafetensors:
         begin, end = info["data_offsets"]
         nbytes = end - begin
         shape = list(info["shape"])
-        if self._direct_fd >= 0 and nbytes >= _DIRECT_MIN_BYTES:
+        if self.has_direct_io and nbytes >= _DIRECT_MIN_BYTES:
             buf = aligned_buf if aligned_buf is not None else AlignedPinnedBuffer(pin_memory=False)
             return self._read_direct_aligned(self.data_start + begin, nbytes, dtype, elem_size, shape, buf)
         return self._read_region(self.data_start + begin, nbytes, dtype, elem_size, shape, "cpu")
@@ -354,7 +484,7 @@ class _SingleSafetensors:
             offset = self.data_start + info["data_offsets"][0] + start * row_bytes
             nbytes = (end - start) * row_bytes
             out_shape = [end - start, *shape[1:]]
-            if self._direct_fd >= 0 and nbytes >= _DIRECT_BATCH_MIN_BYTES:
+            if self.has_direct_io and nbytes >= _DIRECT_BATCH_MIN_BYTES:
                 fin, req_jobs = self._prepare_direct_job(offset, nbytes, dtype, elem_size, out_shape, aligned_buf)
                 finalizers[idx] = fin
                 jobs.extend(req_jobs)
@@ -428,7 +558,9 @@ class PreadSafetensors:
     def has_direct_io(self) -> bool:
         if not self._is_sharded:
             return self._single is not None and self._single.has_direct_io
-        return self.direct_io and hasattr(os, "O_DIRECT") and hasattr(os, "preadv")
+        if not self.direct_io:
+            return False
+        return (hasattr(os, "O_DIRECT") and hasattr(os, "preadv")) or (_load_win_kernel32() is not None)
 
     def _get_shard(self, name: str) -> _SingleSafetensors:
         if not self._is_sharded:
