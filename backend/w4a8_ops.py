@@ -406,6 +406,8 @@ class StreamingMagi2Wrapper:
         token_chunk: int = 1024,
         prefetch: bool = True,
         fast_grouped_mm: bool = True,
+        interrupt_cb: Callable[[], None] | None = None,
+        layer_progress_cb: Callable[[int, int], None] | None = None,
     ) -> None:
         self.model = model
         self.reader = PreadSafetensors(safetensors_path)
@@ -417,6 +419,8 @@ class StreamingMagi2Wrapper:
         self.token_chunk = max(256, int(token_chunk))
         self.prefetch = bool(prefetch) and device.type == "cuda"
         self.fast_grouped_mm = bool(fast_grouped_mm)
+        self.interrupt_cb = interrupt_cb
+        self.layer_progress_cb = layer_progress_cb
 
         # Auto-cap RAM cache so consumer machines always retain >= 8 GiB free RAM
         if self.ram_cache_bytes > 0:
@@ -773,6 +777,8 @@ class StreamingMagi2Wrapper:
                 hot_limit = max(2048, self.token_chunk * 8)
 
                 for t_idx, (h, e0, e1) in enumerate(tasks):
+                    if self.interrupt_cb is not None:
+                        self.interrupt_cb()
                     local_e0 = e0 - h * E
                     local_e1 = e1 - h * E
                     tokens, weights, head_x, head_x_rot, all_counts = head_routing[h]
@@ -1003,6 +1009,8 @@ class StreamingMagi2Wrapper:
 
             def _make_wrapped(idx: int, fn: Callable):
                 def _wrapped(*args, **kwargs):
+                    if self.interrupt_cb is not None:
+                        self.interrupt_cb()
                     if not self._first_step_done and idx == 0:
                         self._first_step_t0 = time.time()
                     self._load_layer(idx)
@@ -1010,6 +1018,8 @@ class StreamingMagi2Wrapper:
                         res = fn(*args, **kwargs)
                     finally:
                         self._unload_layer(idx)
+                    if self.layer_progress_cb is not None:
+                        self.layer_progress_cb(idx + 1, total_layers)
                     if not self._first_step_done and ((idx + 1) % 10 == 0 or idx + 1 == total_layers):
                         elapsed = time.time() - (self._first_step_t0 or time.time())
                         vram_cur = torch.cuda.memory_allocated(self.device) / (1024**3) if self.device.type == "cuda" else 0.0

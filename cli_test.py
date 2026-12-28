@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Standalone runner exercising the exact ComfyUI MAGI2W4A8Loader + MAGI2W4A8Generate nodes."""
+"""Standalone CLI runner exercising the exact MAGI-2-ComfyUI backend pipeline."""
 
 from __future__ import annotations
 
@@ -15,13 +15,11 @@ import numpy as np
 import soundfile as sf
 import torch
 
-# Make parent directory importable as a package so relative imports in nodes.py work
 _HERE = Path(__file__).resolve().parent
 if str(_HERE.parent) not in sys.path:
     sys.path.insert(0, str(_HERE.parent))
 pkg = importlib.import_module(_HERE.name)
-MAGI2W4A8Loader = pkg.NODE_CLASS_MAPPINGS["MAGI2W4A8Loader"]
-MAGI2W4A8Generate = pkg.NODE_CLASS_MAPPINGS["MAGI2W4A8Generate"]
+pipeline = importlib.import_module(f"{_HERE.name}.backend.pipeline")
 
 
 def save_mp4(images: torch.Tensor, audio: dict, fps: float, out_path: Path) -> None:
@@ -33,7 +31,7 @@ def save_mp4(images: torch.Tensor, audio: dict, fps: float, out_path: Path) -> N
         wav_path = wf.name
     try:
         sf.write(wav_path, wav, sr)
-        t, h, w, _ = frames.shape
+        _, h, w, _ = frames.shape
         cmd = [
             "ffmpeg", "-y", "-loglevel", "error",
             "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", f"{fps:g}", "-i", "pipe:0",
@@ -49,70 +47,81 @@ def save_mp4(images: torch.Tensor, audio: dict, fps: float, out_path: Path) -> N
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--unet", required=True)
-    ap.add_argument("--magi2-dir", required=True)
+    ap.add_argument("--unet", required=True, help="Path to magi2_w4a8_int.safetensors or w4a8_sharded/ directory.")
+    ap.add_argument("--magi2-dir", required=True, help="Path to cloned SandAI-org/MAGI-2 repository.")
+    ap.add_argument("--qwen-w4a8", default="", help="Path to qwen3.5_27b_w4a8_int.safetensors (0.90 GiB VRAM).")
     ap.add_argument("--prompt-file", default="")
     ap.add_argument("--prompt", default="")
     ap.add_argument("--image", default="")
-    ap.add_argument("--resolution", default="540p")
+    ap.add_argument("--resolution", default="540p", choices=["352p", "540p", "720p"])
     ap.add_argument("--aspect-ratio", default="16:9")
     ap.add_argument("--width", type=int, default=0)
     ap.add_argument("--height", type=int, default=0)
-    ap.add_argument("--fps", default="12.5")
-    ap.add_argument("--seconds", type=float, default=4.0)
+    ap.add_argument("--fps", type=float, default=12.5)
+    ap.add_argument("--seconds", type=float, default=5.0)
     ap.add_argument("--steps", type=int, default=16)
     ap.add_argument("--top-k", type=int, default=8)
     ap.add_argument("--seed", type=int, default=42)
-    ap.add_argument("--qwen-w4a8", default="")
     ap.add_argument("--ram-cache-gb", type=float, default=0.0)
     ap.add_argument("--vram-cache-gb", type=float, default=0.0)
     ap.add_argument("--experts-per-batch", type=int, default=64)
     ap.add_argument("--token-chunk", type=int, default=1024)
+    ap.add_argument("--tile-size", type=int, default=-1)
     ap.add_argument("--no-prefetch", action="store_true")
     ap.add_argument("--no-triton", action="store_true")
     ap.add_argument("--output", required=True)
     args = ap.parse_args()
 
-    prompt = Path(args.prompt_file).read_text().strip() if args.prompt_file else args.prompt
-    magi2 = Path(args.magi2_dir)
+    _PRESETS = {
+        "352p": {"16:9": (640, 352), "9:16": (352, 640), "4:3": (512, 384), "3:4": (384, 512), "1:1": (448, 448), "21:9": (768, 320)},
+        "540p": {"16:9": (896, 512), "9:16": (512, 896), "4:3": (768, 576), "3:4": (576, 768), "1:1": (672, 672), "21:9": (1024, 432)},
+        "720p": {"16:9": (1280, 720), "9:16": (720, 1280), "4:3": (1104, 832), "3:4": (832, 1104), "1:1": (960, 960), "21:9": (1472, 624)},
+    }
+    if args.width > 0 and args.height > 0:
+        width, height = args.width, args.height
+    else:
+        width, height = _PRESETS[args.resolution][args.aspect_ratio]
 
-    t0 = time.time()
-    (pipe,) = MAGI2W4A8Loader().load(
-        unet_name=args.unet,
-        magi2_code_dir=str(magi2),
-        config_path=str(magi2 / "configs" / "magi2.json"),
-        text_encoder_dir=str(magi2 / "ckpt" / "text_encoder"),
-        turbo_vae_dir=str(magi2 / "ckpt" / "turbo_vae"),
-        video_vae_path=str(magi2 / "ckpt" / "vae" / "Wan2.2_VAE.pth"),
-        audio_vae_dir=str(magi2 / "ckpt" / "ear_vae"),
-        audio_stats_path=str(magi2 / "ckpt" / "base" / "audio_latent_stats.safetensors"),
-        ram_cache_gb=args.ram_cache_gb,
-        vram_cache_gb=args.vram_cache_gb,
-        offload_text_encoder=True,
-        unet_path_override=args.unet,
-        qwen_w4a8_path=args.qwen_w4a8,
+    prompt = Path(args.prompt_file).read_text().strip() if args.prompt_file else args.prompt
+    code_dir = Path(args.magi2_dir).expanduser().resolve()
+    unet_path = Path(args.unet).expanduser().resolve()
+    te_path = Path(args.qwen_w4a8).expanduser().resolve() if args.qwen_w4a8 else code_dir / "ckpt" / "text_encoder"
+
+    swap = pipeline.SwapConfig(
+        vram_preset="Manual",
         experts_per_batch=args.experts_per_batch,
         token_chunk=args.token_chunk,
         prefetch=not args.no_prefetch,
         fast_grouped_mm=not args.no_triton,
+        ram_cache_gb=args.ram_cache_gb,
+        vram_cache_gb=args.vram_cache_gb,
     )
-    images, audio = MAGI2W4A8Generate().generate(
-        pipe=pipe,
-        prompt=prompt,
-        resolution=args.resolution,
-        aspect_ratio=args.aspect_ratio,
-        fps=args.fps,
-        seconds=args.seconds,
-        steps=args.steps,
-        top_k=args.top_k,
-        seed=args.seed,
-        first_frame_path=args.image,
-        custom_width=args.width,
-        custom_height=args.height,
+    model_bundle = {"model_path": unet_path, "code_dir": code_dir, "swap": swap}
+
+    t0 = time.time()
+    cond = pipeline.encode_text(te_path, prompt, code_dir)
+    first_frame = None
+    if args.image:
+        from PIL import Image
+
+        first_frame = pipeline.encode_first_frame(
+            code_dir / "ckpt" / "vae" / "Wan2.2_VAE.pth",
+            Image.open(args.image),
+            width, height, code_dir,
+        )
+    samples = pipeline.sample_latents(
+        model_bundle, cond, width, height, args.seconds, args.fps, args.steps, args.top_k, args.seed,
+        first_frame=first_frame,
     )
-    save_mp4(images, audio, float(args.fps), Path(args.output))
+    images, audio, out_fps = pipeline.decode_samples(
+        samples,
+        code_dir / "ckpt" / "turbo_vae",
+        code_dir / "ckpt" / "ear_vae",
+        tile_size=args.tile_size,
+    )
+    save_mp4(images, audio, out_fps, Path(args.output))
     peak = torch.cuda.max_memory_allocated() / (1024**3) if torch.cuda.is_available() else 0.0
-    print(f"[DONE] Saved {args.output} | frames={tuple(images.shape)} | audio={tuple(audio['waveform'].shape)} | total={time.time() - t0:.1f}s | peak_vram={peak:.2f} GiB", flush=True)
+    print(f"[DONE] Saved {args.output} | frames={tuple(images.shape)} | audio={tuple(audio['waveform'].shape)} | total={time.time() - t0:.1f}s | last_stage_peak_vram={peak:.2f} GiB", flush=True)
     return 0
 
 
