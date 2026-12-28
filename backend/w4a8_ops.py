@@ -538,6 +538,10 @@ class StreamingMagi2Wrapper:
         self._batch_prev_h2_cpu: list[Tensor] | None = None
         self._batch_prev_r_cpu: list[Tensor] | None = None
         self._batch_prev2_r_cpu: list[Tensor] | None = None
+        # Active modality slice boundaries for audio/text W4A16 outlier protection (SGLang Day-0 insight)
+        self._cur_v_len: int | None = None
+        self._cur_total_s: int | None = None
+        self._force_w4a16: bool = False
 
         for key in self.reader.keys():
             if key.startswith("block.layers."):
@@ -921,9 +925,26 @@ class StreamingMagi2Wrapper:
                 if key_fwd not in self._orig_linear_forwards:
                     self._orig_linear_forwards[key_fwd] = mod.forward
 
+                def _w4a16_linear(rows: Tensor, q_: Tensor, sr_: Tensor, sc_: Tensor, cb_: Tensor | None, gs_: int, rot_: int) -> Tensor:
+                    w_bf16 = dequant_w4a8(q_, sr_, sc_, cb_, group_size=gs_, convrot_groupsize=rot_, bits=4, out_dtype=torch.bfloat16)
+                    res_w = torch.nn.functional.linear(rows.to(torch.bfloat16), w_bf16).to(rows.dtype)
+                    del w_bf16
+                    return res_w
+
                 def _make_w4a8_linear(m, q_, sr_, sc_, cb_, gs_, rot_):
                     def _fwd(x: Tensor, sizes: list[int] | None = None) -> Tensor:
                         if m.num_modality == 1:
+                            if self._force_w4a16:
+                                return _w4a16_linear(x, q_, sr_, sc_, cb_, gs_, rot_)
+                            v_len = self._cur_v_len
+                            if v_len is not None and self._cur_total_s == x.shape[0] and 0 < v_len < x.shape[0]:
+                                out = x.new_empty(x.shape[0], q_.shape[0])
+                                out[:v_len].copy_(ck.w4a8_int8_linear(
+                                    x[:v_len], q_, sr_, sc_, codebook=cb_,
+                                    group_size=gs_, convrot_groupsize=rot_, out_dtype=x.dtype,
+                                ))
+                                out[v_len:].copy_(_w4a16_linear(x[v_len:], q_, sr_, sc_, cb_, gs_, rot_))
+                                return out
                             return ck.w4a8_int8_linear(
                                 x, q_, sr_, sc_, codebook=cb_,
                                 group_size=gs_, convrot_groupsize=rot_, out_dtype=x.dtype,
@@ -932,10 +953,14 @@ class StreamingMagi2Wrapper:
                         for i, (rows, out_rows) in enumerate(zip(x.split(sizes), out.split(sizes))):
                             if rows.shape[0]:
                                 r0, r1 = i * m.out_features, (i + 1) * m.out_features
-                                out_rows.copy_(ck.w4a8_int8_linear(
-                                    rows, q_[r0:r1], sr_[r0:r1], sc_[r0:r1], codebook=cb_,
-                                    group_size=gs_, convrot_groupsize=rot_, out_dtype=x.dtype,
-                                ))
+                                # Modality 0 = VIDEO (fast W4A8 INT8); modalities > 0 = AUDIO & TEXT (~35x outliers -> exact W4A16/BF16!)
+                                if i == 0 and not self._force_w4a16:
+                                    out_rows.copy_(ck.w4a8_int8_linear(
+                                        rows, q_[r0:r1], sr_[r0:r1], sc_[r0:r1], codebook=cb_,
+                                        group_size=gs_, convrot_groupsize=rot_, out_dtype=x.dtype,
+                                    ))
+                                else:
+                                    out_rows.copy_(_w4a16_linear(rows, q_[r0:r1], sr_[r0:r1], sc_[r0:r1], cb_, gs_, rot_))
                         return out
                     return _fwd
 
@@ -1217,13 +1242,27 @@ class StreamingMagi2Wrapper:
                         routed = m.merge_linear(m.moe_mlp(m.split_linear(x_norm)))
                         # Chunk shared expert FFN across all rows
                         n_all = x_norm.shape[0]
-                        for c0 in range(0, n_all, tchunk):
-                            c1 = min(c0 + tchunk, n_all)
+                        v_split = int(sizes[0]) if sizes and 0 < int(sizes[0]) < n_all else n_all
+                        for c0 in range(0, v_split, tchunk):
+                            c1 = min(c0 + tchunk, v_split)
                             gu = m.shared_gate_up_proj(x_norm[c0:c1])
                             h = _swiglu7_fast(gu).to(x_norm.dtype)
                             del gu
                             routed[c0:c1].add_(m.shared_down_proj(h))
                             del h
+                        if v_split < n_all:
+                            prev_f = self._force_w4a16
+                            self._force_w4a16 = True
+                            try:
+                                for c0 in range(v_split, n_all, tchunk):
+                                    c1 = min(c0 + tchunk, n_all)
+                                    gu = m.shared_gate_up_proj(x_norm[c0:c1])
+                                    h = _swiglu7_fast(gu).to(x_norm.dtype)
+                                    del gu
+                                    routed[c0:c1].add_(m.shared_down_proj(h))
+                                    del h
+                            finally:
+                                self._force_w4a16 = prev_f
                         # Chunk modality-specific expert FFN per modality slice
                         offset = 0
                         for j, sz in enumerate(sizes):
@@ -1307,8 +1346,25 @@ class StreamingMagi2Wrapper:
             self._next_head0_idx = None
             self._next_head0_range = None
 
-    def _maybe_skip_moe(self, x_in: Tensor) -> Tensor | None:
-        """First-Block Residual Cache: after leading dense layers, reuse MoE residual R = h_last - h_first if drift is small."""
+    @staticmethod
+    def _modality_rel_l1(cur: Tensor, prev: Tensor, ctx=None) -> tuple[float, float]:
+        """Compute (video_rel_l1, audio_rel_l1) ignoring text & padding tokens."""
+        sizes = getattr(ctx, "sizes", None) if ctx is not None else None
+        if sizes and len(sizes) >= 1 and 0 < int(sizes[0]) <= cur.shape[0]:
+            v_len = int(sizes[0])
+            cv, pv = cur[:v_len].float(), prev[:v_len].float()
+            v_delta = float((cv - pv).abs().mean() / pv.abs().mean().clamp(min=1e-6))
+            a_delta = 0.0
+            if len(sizes) >= 2 and int(sizes[1]) > 0 and v_len + int(sizes[1]) <= cur.shape[0]:
+                a_len = int(sizes[1])
+                ca, pa = cur[v_len : v_len + a_len].float(), prev[v_len : v_len + a_len].float()
+                a_delta = float((ca - pa).abs().mean() / pa.abs().mean().clamp(min=1e-6))
+            return v_delta, a_delta
+        cf, pf = cur.float(), prev.float()
+        return float((cf - pf).abs().mean() / pf.abs().mean().clamp(min=1e-6)), 0.0
+
+    def _maybe_skip_moe(self, x_in: Tensor, ctx=None) -> Tensor | None:
+        """Modality-aware audio-guarded First-Block Residual Cache: skips MoE only when BOTH video and audio drift are small."""
         if self.cache_mode not in _CACHE_PRESETS or self._moe_first is None or self._moe_last is None:
             return None
         warmup, tail, max_consec, thr_default = _CACHE_PRESETS[self.cache_mode]
@@ -1324,9 +1380,9 @@ class StreamingMagi2Wrapper:
         if not can_check:
             return None
         cur_h2 = x_in.detach().to(device="cpu", dtype=torch.bfloat16)
-        prev_h2 = self._prev_h2_cpu
-        rel_l1 = float((cur_h2.float() - prev_h2.float()).abs().mean() / prev_h2.float().abs().mean().clamp(min=1e-6))
-        if rel_l1 > thr:
+        v_delta, a_delta = self._modality_rel_l1(cur_h2, self._prev_h2_cpu, ctx)
+        a_thr = thr * 1.15
+        if v_delta > thr or a_delta > a_thr:
             return None
         self._drain_prefetches()
         self._skip_moe_this_step = True
@@ -1337,7 +1393,8 @@ class StreamingMagi2Wrapper:
             r_pred = r_pred + self.cache_alpha * (r_pred - self._prev2_r_cpu.float())
         print(
             f"[MAGI2-W4A8]   Step {step + 1:02d}/{self.total_steps:02d}: First-Block Cache HIT "
-            f"(h2_delta={rel_l1:.4f} <= {thr:.3f}, skip {self._moe_first}..{self._moe_last}, skips={self._total_skips})",
+            f"(v_delta={v_delta:.4f} <= {thr:.3f}, a_delta={a_delta:.4f} <= {a_thr:.3f}, "
+            f"skip {self._moe_first}..{self._moe_last}, skips={self._total_skips})",
             flush=True,
         )
         return (x_in.float() + r_pred.to(device=x_in.device, dtype=torch.float32)).to(x_in.dtype)
@@ -1356,11 +1413,12 @@ class StreamingMagi2Wrapper:
                         self.interrupt_cb()
                     if not self._first_step_done and idx == 0:
                         self._first_step_t0 = time.time()
+                    ctx_arg = args[2] if len(args) >= 3 else kwargs.get("ctx")
 
                     # First-Block Residual Cache: decide at first MoE layer whether to skip the MoE stack
                     if cache_on and idx == self._moe_first:
                         self._skip_moe_this_step = False
-                        skipped_out = self._maybe_skip_moe(args[0])
+                        skipped_out = self._maybe_skip_moe(args[0], ctx=ctx_arg)
                         if skipped_out is not None:
                             if self.layer_progress_cb is not None:
                                 self.layer_progress_cb(idx + 1, total_layers)
@@ -1372,11 +1430,16 @@ class StreamingMagi2Wrapper:
                             self.layer_progress_cb(idx + 1, total_layers)
                         return args[0]
 
+                    prev_v, prev_s = self._cur_v_len, self._cur_total_s
+                    if ctx_arg is not None and getattr(ctx_arg, "sizes", None):
+                        self._cur_v_len = int(ctx_arg.sizes[0])
+                        self._cur_total_s = int(args[0].shape[0])
                     self._load_layer(idx)
                     try:
                         res = fn(*args, **kwargs)
                     finally:
                         self._unload_layer(idx)
+                        self._cur_v_len, self._cur_total_s = prev_v, prev_s
 
                     if cache_on and idx == self._moe_last and not self._skip_moe_this_step and self._cur_h2_cpu is not None:
                         r_new = (res.detach().to(device="cpu", dtype=torch.bfloat16).float() - self._cur_h2_cpu.float()).to(torch.bfloat16)
@@ -1413,13 +1476,27 @@ class StreamingMagi2Wrapper:
         num_mod = len(sizes)
         routed = mlp_mod.merge_linear(moe_out_flat)
         n_all = x_norm.shape[0]
-        for c0 in range(0, n_all, tchunk):
-            c1 = min(c0 + tchunk, n_all)
+        v_split = int(sizes[0]) if sizes and 0 < int(sizes[0]) < n_all else n_all
+        for c0 in range(0, v_split, tchunk):
+            c1 = min(c0 + tchunk, v_split)
             gu = mlp_mod.shared_gate_up_proj(x_norm[c0:c1])
             h = _swiglu7_fast(gu).to(x_norm.dtype)
             del gu
             routed[c0:c1].add_(mlp_mod.shared_down_proj(h))
             del h
+        if v_split < n_all:
+            prev_f = self._force_w4a16
+            self._force_w4a16 = True
+            try:
+                for c0 in range(v_split, n_all, tchunk):
+                    c1 = min(c0 + tchunk, n_all)
+                    gu = mlp_mod.shared_gate_up_proj(x_norm[c0:c1])
+                    h = _swiglu7_fast(gu).to(x_norm.dtype)
+                    del gu
+                    routed[c0:c1].add_(mlp_mod.shared_down_proj(h))
+                    del h
+            finally:
+                self._force_w4a16 = prev_f
         offset = 0
         for j, sz in enumerate(sizes):
             if sz <= 0:
@@ -1723,7 +1800,7 @@ class StreamingMagi2Wrapper:
                     clip_heads[b][h].copy_(acc_list[b].to(dtype))
                 del acc_list
 
-    def _maybe_skip_moe_batch(self, hiddens_cpu: list[Tensor]) -> list[Tensor] | None:
+    def _maybe_skip_moe_batch(self, hiddens_cpu: list[Tensor], ctxs: list | None = None) -> list[Tensor] | None:
         if self.cache_mode not in _CACHE_PRESETS or self._moe_first is None or self._moe_last is None:
             return None
         warmup, tail, max_consec, thr_default = _CACHE_PRESETS[self.cache_mode]
@@ -1738,19 +1815,22 @@ class StreamingMagi2Wrapper:
             and len(self._batch_prev_h2_cpu) == len(hiddens_cpu)
         ):
             return None
-        deltas = [
-            float((h.float() - ph.float()).abs().mean() / ph.float().abs().mean().clamp(min=1e-6))
-            for h, ph in zip(hiddens_cpu, self._batch_prev_h2_cpu)
+        pairs = [
+            self._modality_rel_l1(h, ph, ctxs[b] if ctxs is not None and b < len(ctxs) else None)
+            for b, (h, ph) in enumerate(zip(hiddens_cpu, self._batch_prev_h2_cpu))
         ]
-        max_delta = max(deltas)
-        if max_delta > thr:
+        max_v = max(p[0] for p in pairs)
+        max_a = max(p[1] for p in pairs)
+        a_thr = thr * 1.15
+        if max_v > thr or max_a > a_thr:
             return None
         self._drain_prefetches()
         self._consec_skips += 1
         self._total_skips += 1
         print(
             f"[MAGI2-W4A8]   Step {step + 1:02d}/{self.total_steps:02d}: Batch First-Block Cache HIT "
-            f"(max_h2_delta={max_delta:.4f} <= {thr:.3f}, skip {self._moe_first}..{self._moe_last} for {len(hiddens_cpu)} clips, skips={self._total_skips})",
+            f"(max_v={max_v:.4f} <= {thr:.3f}, max_a={max_a:.4f} <= {a_thr:.3f}, "
+            f"skip {self._moe_first}..{self._moe_last} for {len(hiddens_cpu)} clips, skips={self._total_skips})",
             flush=True,
         )
         out: list[Tensor] = []
@@ -1786,7 +1866,7 @@ class StreamingMagi2Wrapper:
             if self.interrupt_cb is not None:
                 self.interrupt_cb()
             if cache_on and idx == self._moe_first:
-                skipped = self._maybe_skip_moe_batch(hiddens_cpu)
+                skipped = self._maybe_skip_moe_batch(hiddens_cpu, ctxs=ctxs)
                 if skipped is not None:
                     for b in range(B):
                         hiddens_cpu[b].copy_(skipped[b])
@@ -1816,8 +1896,10 @@ class StreamingMagi2Wrapper:
                         ctx_b = ctxs[b]
                         rope_b = ropes[b]
                         sizes_b = list(ctx_b.sizes)
+                        self._cur_v_len = int(sizes_b[0]) if sizes_b else None
                         h_gpu = hiddens_cpu[b].to(dev, non_blocking=pin_ok)
                         S = h_gpu.shape[0]
+                        self._cur_total_s = S
                         s = h_gpu.view(S, layer.n, -1)
                         h_post_a, h_res_a, inp_a = layer.mhc_attn.pre(s, ctx_b)
                         s = HyperConnection.post(s, layer.attention(inp_a, rope_b, ctx_b), h_post_a, h_res_a)
@@ -1850,8 +1932,10 @@ class StreamingMagi2Wrapper:
                     for b in range(B):
                         ctx_b = ctxs[b]
                         sizes_b = list(ctx_b.sizes)
+                        self._cur_v_len = int(sizes_b[0]) if sizes_b else None
                         h_gpu = hiddens_cpu[b].to(dev, non_blocking=pin_ok)
                         S = h_gpu.shape[0]
+                        self._cur_total_s = S
                         s = h_gpu.view(S, layer.n, -1)
                         h_post_m, h_res_m, inp_m = layer.mhc_mlp.pre(s, ctx_b)
                         x_norm = layer.mlp.pre_norm(inp_m, sizes_b)
@@ -1868,13 +1952,18 @@ class StreamingMagi2Wrapper:
                 else:
                     # Dense layer (0, 1, 38, 39): run all B clips while weights are loaded!
                     for b in range(B):
+                        sizes_b = list(ctxs[b].sizes) if getattr(ctxs[b], "sizes", None) else []
+                        self._cur_v_len = int(sizes_b[0]) if sizes_b else None
                         h_gpu = hiddens_cpu[b].to(dev, non_blocking=pin_ok)
+                        self._cur_total_s = h_gpu.shape[0]
                         out_gpu = orig_fwd(h_gpu, ropes[b], ctxs[b])
                         hiddens_cpu[b].copy_(out_gpu, non_blocking=pin_ok)
                         del h_gpu, out_gpu
                     if pin_ok:
                         torch.cuda.current_stream(dev).synchronize()
             finally:
+                self._cur_v_len = None
+                self._cur_total_s = None
                 self._unload_layer(idx)
 
             if cache_on and idx == self._moe_last and not skip_moe and cur_h2_batch is not None:
