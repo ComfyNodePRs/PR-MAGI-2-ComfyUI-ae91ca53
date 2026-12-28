@@ -1576,6 +1576,7 @@ class StreamingMagi2Wrapper:
             gu_rot = int(gu_marker.get("convrot_groupsize", 256))
             dn_rot = int(dn_marker.get("convrot_groupsize", 256))
             is_prog = gu_marker.get("format") == "prog_w24_int8" and dn_marker.get("format") == "prog_w24_int8"
+            is_e8p = gu_marker.get("format") == "quip_e8p_2bit" and dn_marker.get("format") == "quip_e8p_2bit"
             is_qtip = gu_marker.get("format") == "qtip_tcq_2bit" and dn_marker.get("format") == "qtip_tcq_2bit"
             pack, gu_cb, dn_cb = self._get_layer_moe_source(layer_idx, gu_prefix, dn_prefix)
             gu_cb16 = (
@@ -1795,7 +1796,21 @@ class StreamingMagi2Wrapper:
                         sub_inputs = head_x.index_select(0, sub_toks)
                         sub_outputs = torch.empty_like(sub_inputs)
                         start = 0
-                        if use_4bit_cuda:
+                        if is_qtip:
+                            for e, n in enumerate(sub_counts):
+                                if n:
+                                    rows_rot = rotate_groups(sub_inputs[start : start + n], gu_rot)
+                                    w_gu_e = _decode_qtip_pytorch(
+                                        gu_q[e : e + 1], gu_sr[e : e + 1], gu_sc[e : e + 1], gu_cb, group_size=gu_gs
+                                    )[0].to(x.dtype)
+                                    w_dn_e = _decode_qtip_pytorch(
+                                        dn_q[e : e + 1], dn_sr[e : e + 1], dn_sc[e : e + 1], dn_cb, group_size=dn_gs
+                                    )[0].to(x.dtype)
+                                    hidden = swiglu7(rows_rot @ w_gu_e.t()).to(x.dtype)
+                                    hidden_rot = rotate_groups(hidden, dn_rot)
+                                    sub_outputs[start : start + n] = hidden_rot @ w_dn_e.t()
+                                    start += n
+                        elif use_4bit_cuda and not is_e8p:
                             for e, n in enumerate(sub_counts):
                                 if n:
                                     rows = sub_inputs[start : start + n]
@@ -2139,6 +2154,7 @@ class StreamingMagi2Wrapper:
         gu_rot = int(gu_marker.get("convrot_groupsize", 256))
         dn_rot = int(dn_marker.get("convrot_groupsize", 256))
         is_prog = gu_marker.get("format") == "prog_w24_int8" and dn_marker.get("format") == "prog_w24_int8"
+        is_e8p = gu_marker.get("format") == "quip_e8p_2bit" and dn_marker.get("format") == "quip_e8p_2bit"
         is_qtip = gu_marker.get("format") == "qtip_tcq_2bit" and dn_marker.get("format") == "qtip_tcq_2bit"
         pack, gu_cb, dn_cb = self._get_layer_moe_source(layer_idx, gu_prefix, dn_prefix)
         gu_cb16 = (
@@ -2361,8 +2377,12 @@ class StreamingMagi2Wrapper:
                             self._triton_warned = True
                             print(f"[MAGI2-W4A8] Triton batched MoE failed ({exc}); falling back to ck/eager.", flush=True)
 
-                # Non-Triton fallback (ck CUDA or eager dequant)
-                if not use_4bit_cuda:
+                # Non-Triton fallback (QTIP PyTorch, ck CUDA, or eager dequant)
+                use_ck_w4 = use_4bit_cuda and not is_qtip and not is_e8p
+                if is_qtip:
+                    w_gu = _decode_qtip_pytorch(gu_q[lo:hi], gu_sr[lo:hi], gu_sc[lo:hi], gu_cb, group_size=gu_gs).to(dtype)
+                    w_dn = _decode_qtip_pytorch(dn_q[lo:hi], dn_sr[lo:hi], dn_sc[lo:hi], dn_cb, group_size=dn_gs).to(dtype)
+                elif not use_ck_w4:
                     w_gu = dequant_w4a8(gu_q[lo:hi], gu_sr[lo:hi], gu_sc[lo:hi], gu_cb, group_size=gu_gs, convrot_groupsize=gu_rot, bits=gu_bits, out_dtype=dtype)
                     w_dn = dequant_w4a8(dn_q[lo:hi], dn_sr[lo:hi], dn_sc[lo:hi], dn_cb, group_size=dn_gs, convrot_groupsize=dn_rot, bits=dn_bits, out_dtype=dtype)
                 for b in range(B):
@@ -2382,7 +2402,12 @@ class StreamingMagi2Wrapper:
                     for e, n in enumerate(c_slice):
                         if n:
                             rows = sub_in[cur_o : cur_o + n]
-                            if use_4bit_cuda:
+                            if is_qtip:
+                                rows_rot = rotate_groups(rows, gu_rot)
+                                hidden = swiglu7(rows_rot @ w_gu[e].t()).to(dtype)
+                                hidden_rot = rotate_groups(hidden, dn_rot)
+                                sub_out[cur_o : cur_o + n] = hidden_rot @ w_dn[e].t()
+                            elif use_ck_w4:
                                 gu_out = ck.w4a8_int8_linear(rows, gu_q[lo + e], gu_sr[lo + e], gu_sc[lo + e], codebook=gu_cb, group_size=gu_gs, convrot_groupsize=gu_rot, out_dtype=dtype)
                                 hidden = swiglu7(gu_out).to(dtype)
                                 sub_out[cur_o : cur_o + n] = ck.w4a8_int8_linear(hidden, dn_q[lo + e], dn_sr[lo + e], dn_sc[lo + e], codebook=dn_cb, group_size=dn_gs, convrot_groupsize=dn_rot, out_dtype=dtype)
@@ -2398,7 +2423,7 @@ class StreamingMagi2Wrapper:
                         head_accums[h][b] = acc_gpu.cpu()
                         del acc_gpu
                     del head_x_b, sub_in, sub_out
-                if not use_4bit_cuda:
+                if not use_ck_w4:
                     del w_gu, w_dn
 
             if is_full_head and head_outs_gpu is not None:
