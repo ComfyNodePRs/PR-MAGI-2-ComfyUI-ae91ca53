@@ -194,8 +194,10 @@ def find_audio_stats(model_path: Path, code_dir: Path, override: str = "") -> Pa
         candidates.append(Path(override.strip()).expanduser())
     if model_path.is_dir():
         candidates.append(model_path / "audio_latent_stats.safetensors")
+        candidates.append(model_path.parent / "audio_latent_stats.safetensors")
     else:
         candidates.append(model_path.parent / "audio_latent_stats.safetensors")
+        candidates.append(model_path.parent.parent / "audio_latent_stats.safetensors")
     for root in _folder_roots(("magi2", "vae", "diffusion_models")):
         candidates.append(root / "audio_latent_stats.safetensors")
     candidates.append(code_dir / "ckpt" / "base" / "audio_latent_stats.safetensors")
@@ -210,6 +212,8 @@ def find_audio_stats(model_path: Path, code_dir: Path, override: str = "") -> Pa
 
 def is_valid_magi2_checkpoint(path: Path) -> bool:
     if path.is_file() and path.suffix.lower() == ".safetensors":
+        return True
+    if path.is_file() and path.name.endswith(".index.json"):
         return True
     if path.is_dir() and (path / "model.safetensors.index.json").is_file():
         return True

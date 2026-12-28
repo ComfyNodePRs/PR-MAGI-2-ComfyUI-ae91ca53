@@ -110,14 +110,16 @@
       "inputs": [
         { "name": "model", "type": "MAGI2_MODEL", "link": 2 },
         { "name": "cond", "type": "MAGI2_COND", "link": 3 },
-        { "name": "first_frame", "type": "MAGI2_FIRST_FRAME", "link": 10, "shape": 7 }
+        { "name": "first_frame", "type": "MAGI2_FIRST_FRAME", "link": 10, "shape": 7 },
+        { "name": "sampler", "type": "SAMPLER", "link": null, "shape": 7 },
+        { "name": "sigmas", "type": "SIGMAS", "link": null, "shape": 7 }
       ],
       "outputs": [
         { "name": "samples", "type": "MAGI2_SAMPLES", "slot_index": 0, "links": [4] }
       ],
       "title": "MAGI-2 W4A8 · Sampler (Triton MoE)",
       "properties": { "Node name for S&R": "MAGI2W4A8Sampler" },
-      "widgets_values": [640, 352, 5.0, 12.5, 16, 8, 42, "Off (Exact)"],
+      "widgets_values": [640, 352, 5.0, 12.5, 16, 8, 42, "Off (Exact)", 1, "euler", "magi2_shifted", 7.0, 3.0],
       "color": "#3c2f4d",
       "bgcolor": "#292036"
     },
@@ -139,7 +141,7 @@
       ],
       "title": "MAGI-2 W4A8 · Decode Video & Audio",
       "properties": { "Node name for S&R": "MAGI2W4A8Decode" },
-      "widgets_values": ["turbo_vae", "ear_vae", -1, ""],
+      "widgets_values": ["turbo_vae", "ear_vae", -1, "", 0],
       "color": "#4c3526",
       "bgcolor": "#36251b"
     },

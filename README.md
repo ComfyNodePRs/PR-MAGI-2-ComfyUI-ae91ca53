@@ -12,8 +12,10 @@ Clean, low-VRAM ComfyUI custom nodes for running **Sand AI's 482B [MAGI-2](https
 
 - **Lazy import:** importing the extension never opens checkpoints or initializes CUDA (`torch loaded on import: False`).
 - **Auto GPU detection & low-VRAM presets:** queries ComfyUI's native `comfy.model_management.get_free_memory()` and tunes VRAM cache, expert batching, FFN token chunking, and tiled decoding automatically.
-- **0.90 GiB VRAM W4A8 `Qwen3.5-27B` text encoder:** streams all 64 decoder layers via `comfy_kitchen.w4a8_int8_linear` and keeps the `int8_tensorwise` embedding table on CPU (down from `49.30 GiB` BF16; `cos = 0.9717`).
-- **First-Block Residual Cache (`cache_mode`):** skips all 36 MoE layers on low-drift middle steps (`0 GiB` extra VRAM — state cached in CPU `bfloat16`). **`Fast (1.5x)`** cuts full 16-step 32 GB VRAM renders from **`29.0 min` → `11.5 min` (`2.5×` faster)** with sharp frames and `0.9961` audio envelope correlation. *(Visual verification of `Turbo (1.9x)` is in progress.)*
+- **0.90 GiB VRAM W4A8 `Qwen3.5-27B` text encoder (+ optional native ComfyUI `CLIP` wire):** streams all 64 decoder layers via `comfy_kitchen.w4a8_int8_linear` and keeps the `int8_tensorwise` embedding table on CPU (down from `49.30 GiB` BF16; `cos = 0.9717`). Or connect ComfyUI's native **`Load CLIP`** directly to the optional `clip` input — it applies MAGI-2's chat template, `layer -3`, and `prompt_start` slicing automatically.
+- **Layer-shared Multi-Clip Batching (`batch_size = 1..16`):** reads the `256 GiB` model from SSD **once per step** and unpacks each Triton expert chunk once for all `N` videos (seeds `seed..seed+N-1`). Verified **`batch=4` at `16 GB` zero-cache: `92.1s` total (`23.0s/clip`, `3.83×/clip`), `7.86 GiB` peak VRAM (`0.00 GiB` extra), `v_cos = 0.999590`, `a_cos = 0.999123`**. Pick any clip in Decode via `clip_index`.
+- **Native ComfyUI `SAMPLER` & `SIGMAS` support:** choose from **17 native ComfyUI samplers** and **9 schedulers** (`magi2_shifted` default with `video_shift=7.0`, `audio_shift=3.0`), or wire any ComfyUI `SAMPLER` / `SIGMAS` node directly into `MAGI-2 W4A8 · Sampler` (`euler` parity vs official loop: `v_max_diff = 0.00e+00`, `a_max_diff = 1.79e-07`).
+- **First-Block Residual Cache (`cache_mode`):** skips all 36 MoE layers on low-drift middle steps (`0 GiB` extra VRAM — state cached in CPU `bfloat16`). **`Fast (1.5x)`** cuts full 16-step 32 GB VRAM renders from **`29.0 min` → `11.5 min` (`2.5×` faster)** (`audio_env_corr = 0.9961`). **`Turbo (1.9x)`** runs in **`8.1 min` denoise** (96 GB cached) with **`28.20 dB PSNR`, `0.8729 SSIM`, `0.9838` audio corr** — beating exact `Euler-10` (`25.57 dB`, `0.8192 SSIM`) by **`+2.63 dB`** for the exact same 10 full SSD reads!
 - **Zero-copy 12-thread `O_DIRECT` pinned streaming (`2.2×–2.6×` faster):** bypasses Linux OS page-cache thrashing using a single unified barrier per MoE head (`5.10 GiB/s` real streaming, `torch.equal=True`), CUDA Event ping-pong synchronization, dense-layer RAM caching, and cross-layer head-0 lookahead prefetch — with automatic fallback on Windows/tmpfs.
 - **Triton grouped MoE (`18.72×` faster):** bit-exact W4A8 unpack (`max_diff = 0.000000`), pre-routed activation-side Hadamard rotation (`top_k=8×` less work), tile-mapped grouped matmul, fused `swiglu7`, and automatic `comfy_kitchen` CUDA fallback when Triton is unavailable.
 - **Dual single-file + sharded reader:** streams either `magi2_w4a8_int.safetensors` (`256.09 GiB`, bypassing Linux `safe_open()` `ENOMEM`) or `w4a8_sharded/` on Linux & Windows (verified without `resource`, `O_DIRECT`, or `preadv`).
@@ -27,10 +29,10 @@ Clean, low-VRAM ComfyUI custom nodes for running **Sand AI's 482B [MAGI-2](https
 | --- | --- | --- |
 | **`MAGI-2 W4A8 · Memory & Swap`** | `MAGI-2/loading` | GPU preset (`Auto (Detect GPU)`, `8-12 GB`, `16 GB`, `24 GB`, `32 GB`, `Manual`), expert batching, token chunk, prefetch, `O_DIRECT` toggle, RAM/VRAM cache |
 | **`MAGI-2 W4A8 · Load Model`** | `MAGI-2/loading` | Auto-discovers single `.safetensors` or `w4a8_sharded/` under `models/magi2` or `models/diffusion_models` (optional external NVMe override) |
-| **`MAGI-2 W4A8 · Text Encode`** | `MAGI-2` | Prompt encoding via W4A8 `Qwen3.5-27B` (`0.90 GiB` VRAM); cached by ComfyUI across seed changes |
+| **`MAGI-2 W4A8 · Text Encode`** | `MAGI-2` | Prompt encoding via built-in W4A8 `Qwen3.5-27B` (`0.90 GiB` VRAM) OR optional native ComfyUI **`Load CLIP`** wire (`clip`); cached by ComfyUI across seed changes |
 | **`MAGI-2 W4A8 · Encode First Frame`** | `MAGI-2` | Image-to-Video opening frame encoder using `Wan2.2_VAE.pth` |
-| **`MAGI-2 W4A8 · Sampler`** | `MAGI-2` | Joint video + stereo audio sampling with Triton grouped MoE, opt-in First-Block Residual Cache (`Off (Exact)` / `Fast (1.5x)` / `Turbo (1.9x)`), per-layer progress, and instant Cancel |
-| **`MAGI-2 W4A8 · Decode Video & Audio`** | `MAGI-2` | Tiled OOM-safe `TurboVAED` + `EAR_VAE` outputting `(IMAGE, AUDIO, FLOAT fps)` straight into `CreateVideo` → `SaveVideo` |
+| **`MAGI-2 W4A8 · Sampler`** | `MAGI-2` | Joint video + stereo audio sampling with Triton grouped MoE, `batch_size` (1..16), `cache_mode` (`Off` / `Fast` / `Turbo`), 17 samplers / 9 schedulers + optional native **`SAMPLER`** & **`SIGMAS`** wires |
+| **`MAGI-2 W4A8 · Decode Video & Audio`** | `MAGI-2` | Tiled OOM-safe `TurboVAED` + `EAR_VAE` (`clip_index` for batches) outputting `(IMAGE, AUDIO, FLOAT fps)` straight into `CreateVideo` → `SaveVideo` |
 
 ---
 
@@ -78,6 +80,68 @@ Clone [`SandAI-org/MAGI-2`](https://github.com/SandAI-org/MAGI-2) next to `Comfy
 
 ---
 
+## Step-by-Step: Download & Where Every Model Goes
+
+### Option 1 — One-Command Downloader (Recommended, Linux & Windows)
+
+```bash
+# Sharded (default — 41 shards + model.safetensors.index.json, stock safetensors compatible):
+python ComfyUI/custom_nodes/MAGI-2-ComfyUI/download_models.py --format sharded
+
+# Single file (256.09 GiB):
+python ComfyUI/custom_nodes/MAGI-2-ComfyUI/download_models.py --format single
+
+# Custom external NVMe folder (skip aux codecs if you already have them):
+python ComfyUI/custom_nodes/MAGI-2-ComfyUI/download_models.py --format sharded --dir /mnt/nvme/magi2 --skip-aux
+```
+
+Add `--dry-run` to preview every file and destination folder before downloading.
+
+### Option 2 — Manual `hf download` CLI
+
+```bash
+# 1. Main W4A8 model (pick sharded OR single), audio stats, and Qwen3.5-27B W4A8 text encoder
+hf download Alissonerdx/MAGI-2-ComfyUI \
+  --include "w4a8_sharded/**" "audio_latent_stats.safetensors" "qwen3.5_27b_w4a8_int.safetensors" \
+  --local-dir ComfyUI/models/magi2
+
+# 2. Qwen3.5-27B tokenizer/config JSONs only (skip if using ComfyUI's native Load CLIP wire)
+hf download Qwen/Qwen3.5-27B \
+  --include "*.json" "*.txt" "tokenizer.model" \
+  --exclude "*.safetensors" "*.safetensors.index.json" "*.bin" \
+  --local-dir ComfyUI/models/magi2/text_encoder
+
+# 3. Video decoder (TurboVAED)
+hf download sand-ai/MAGI-2-TurboVAED --local-dir ComfyUI/models/magi2/turbo_vae
+
+# 4. Audio decoder (EAR_VAE 44.1 kHz stereo)
+hf download earlab/EAR_VAE \
+  --include "pretrained_weight/ear_vae_44k.pyt" "*.json" "config/**" \
+  --local-dir ComfyUI/models/magi2/ear_vae
+
+# 5. Image-to-Video first-frame VAE (only needed for I2V)
+hf download Wan-AI/Wan2.2-TI2V-5B Wan2.2_VAE.pth --local-dir ComfyUI/models/magi2
+```
+
+### Where Every File Goes (Exact Folder Table)
+
+| File / Folder | Source Repo | Recommended Path (`models/magi2/`) | Alt. Native ComfyUI Folder | Size | Required For |
+| --- | --- | --- | --- | ---: | --- |
+| `w4a8_sharded/` *(or `magi2_w4a8_int.safetensors`)* | `Alissonerdx/MAGI-2-ComfyUI` | `ComfyUI/models/magi2/w4a8_sharded/` | `models/diffusion_models/` | `~256 GiB` | T2V & I2V |
+| `qwen3.5_27b_w4a8_int.safetensors` | `Alissonerdx/MAGI-2-ComfyUI` | `ComfyUI/models/magi2/` | `models/text_encoders/` *(for native `Load CLIP`)* | `17.00 GiB` | T2V & I2V |
+| `audio_latent_stats.safetensors` | `Alissonerdx/MAGI-2-ComfyUI` | `ComfyUI/models/magi2/` | Same folder as checkpoint (or parent) | `672 B` | T2V & I2V |
+| `text_encoder/` *(JSONs only, no BF16 shards)* | `Qwen/Qwen3.5-27B` | `ComfyUI/models/magi2/text_encoder/` | `models/text_encoders/text_encoder/` | `~12 MB` | Built-in TE *(not needed with native `Load CLIP`)* |
+| `turbo_vae/` | `sand-ai/MAGI-2-TurboVAED` | `ComfyUI/models/magi2/turbo_vae/` | `models/vae/turbo_vae/` | `~1.5 GB` | T2V & I2V |
+| `ear_vae/` *(contains `pretrained_weight/ear_vae_44k.pyt`)* | `earlab/EAR_VAE` | `ComfyUI/models/magi2/ear_vae/` | `models/vae/ear_vae/` | `~0.5 GB` | T2V & I2V |
+| `Wan2.2_VAE.pth` | `Wan-AI/Wan2.2-TI2V-5B` | `ComfyUI/models/magi2/Wan2.2_VAE.pth` | `models/vae/Wan2.2_VAE.pth` | `~1.4 GB` | I2V only |
+
+### How to Select a Sharded Folder or External NVMe Path
+- **Auto-dropdown:** place `w4a8_sharded/` inside `ComfyUI/models/magi2/` (or `models/diffusion_models/`), restart ComfyUI, and select **`w4a8_sharded`** in `MAGI-2 W4A8 · Load Model`.
+- **External NVMe (`model_path_override`):** paste the folder path (e.g. `D:/magi2/w4a8_sharded` or `/mnt/nvme/magi2/w4a8_sharded`), the `model.safetensors.index.json` path, or the single `.safetensors` path. `audio_latent_stats.safetensors` is auto-detected both inside `w4a8_sharded/` and in its parent folder.
+- **Using ComfyUI's native `Load CLIP`:** put `qwen3.5_27b_w4a8_int.safetensors` in `ComfyUI/models/text_encoders/`, load it with native `Load CLIP` (ComfyUI auto-detects `Qwen3.5-27B` and uses its built-in tokenizer), and plug `CLIP` into the optional `clip` input of `MAGI-2 W4A8 · Text Encode`. Leave `clip` unconnected to use the built-in `0.90 GiB` VRAM streaming loader.
+
+---
+
 ## Repository Structure
 
 ```text
@@ -85,12 +149,15 @@ MAGI-2-ComfyUI/
 ├── __init__.py
 ├── nodes.py                    # 6 focused ComfyUI nodes (lazy imports, tooltips, VALIDATE_INPUTS)
 ├── cli_test.py                 # Standalone runner sharing backend/pipeline.py
+├── download_models.py          # One-command HF downloader (sharded/single + aux codecs)
+├── pyproject.toml              # ComfyUI Registry package metadata
 ├── requirements.txt
 ├── backend/
 │   ├── paths.py                # Auto-discovery across models/magi2, diffusion_models, text_encoders, vae
-│   ├── pipeline.py             # SwapConfig, auto VRAM preset, stage helpers, tiled OOM-safe decode
+│   ├── pipeline.py             # SwapConfig, native CLIP wire, auto VRAM preset, batching, tiled decode
 │   ├── pread_safetensors.py    # Single-file & sharded reader + 12-thread batch O_DIRECT (Linux & Windows)
 │   ├── qwen_w4a8.py            # 0.90 GiB VRAM streaming W4A8 Qwen3.5-27B text encoder
+│   ├── samplers.py             # 17 native ComfyUI samplers, 9 schedulers, SAMPLER/SIGMAS bridge
 │   └── w4a8_ops.py             # Triton grouped MoE (18.72x) + ck fallback + pinned prefetch + cgroup cap
 └── examples/
     ├── t2v_low_vram.json       # Drag-and-drop ComfyUI UI workflow
@@ -105,13 +172,17 @@ MAGI-2-ComfyUI/
 | --- | ---: | ---: | ---: | --- |
 | **`Qwen3.5-27B` W4A8 Text Encoder** | `5.0–14.0s` | **`0.90 GiB`** | `14.65 / 14.69 GiB` | Down from `49.30 GiB` BF16 (**54.7× less**), `cos = 0.9717` |
 | **16 GB Zero-Cache (`vram=0G, ram=0G`)** | **`87.8s`/step** | **`7.86 GiB`** | **`5.61 / 14.69 GiB`** | Down from `200.8s` `mmap` (**`2.29×` faster**); tiled decode `1.44 GiB` |
+| **16 GB Zero-Cache (`batch=4`, layer-shared)** | **`92.1s` total (`23.0s`/clip)** | **`7.86 GiB`** | `11.68 / 14.89 GiB` | **`3.83×`/clip** vs `batch=1` (`88.2s`), **`0.00 GiB` extra VRAM**, `v_cos=0.999590`, `a_cos=0.999123` |
 | **24 GB Balanced (`vram=14G, ram=0G`)** | **`88.3s`/step** | **`21.50 GiB`** | `5.83 / 14.69 GiB` | `2` MoE layers resident in VRAM; decode `2.83 GiB` |
+| **32 GB + 64 GB RAM (`vram=21G, ram=48G`)** | `87.8s` Step 1 · **`68.7s`/step** warm | **`28.33 GiB`** | `50.38 / 50.46 GiB` | `3` MoE layers in VRAM + `6` in RAM |
 | **32 GB Fast (`vram=21G, ram=95G`, Exact)** | `87.8s` Step 1 · **`55.1–56.3s`/step** warm | **`28.33 GiB`** | `101.64 / 102.22 GiB` | `3` MoE layers in VRAM + `13` in RAM; decode `3.48 GiB` |
 | **32 GB Fast — Full 16-Step (`cache_mode="Fast (1.5x)"`)** | **`11.5 min` (`688.7s`)** | **`28.33 GiB`** | `100.43 / 105.96 GiB` | **Denoising `11.1 min`** (`2.5×` faster vs `29.0 min` `mmap`); 5 skipped steps at `2.4–2.5s`, `audio_env_corr=0.9961`, visually sharp |
+| **96 GB Cached (`vram=78G, ram=90G`, `Turbo (1.9x)`)** | **`8.1 min`** denoise (`499.6s` total) | `82.89 GiB` | — | **`28.20 dB PSNR`, `0.8729 SSIM`, `0.9838` audio corr** (beats `Euler-10` `25.57 dB` / `0.8192 SSIM` for the same 10 SSD reads!) |
+| **96 GB Cached (`vram=78G, ram=90G`, `Euler-10`)** | **`7.6 min`** denoise (`466.2s` total) | `82.89 GiB` | — | `25.57 dB PSNR`, `0.8192 SSIM`, `0.9907` audio corr |
 | **96 GB Cached (`vram=78G, ram=90G`, Exact 16-Step)** | **`13.1 min`** denoise | `82.89 GiB` | `100.21 / 110.75 GiB` | `11` VRAM / `12` RAM; `92.1s` Step 1 · `44.3–46.2s`/step Steps 2–16 |
 | **Tiled Decode (`tile_size=256`) + Stereo Audio** | `~10s` | **`1.44 GiB`** | `6.40 GiB` | Full-frame decode: `3.48–3.96 GiB`; frame-synced `44.1 kHz` stereo |
 
-> **Batch `O_DIRECT` v2 + cross-layer head-0 prefetch:** 12 threads with 1 unified barrier per MoE head and CUDA Event ping-pong sync lifts measured streaming throughput from **`4.04 GiB/s` (`1,689 ms/layer`) → `5.10 GiB/s` (`1,337 ms` per 6.82 GiB MoE layer)**, bit-exact (`torch.equal=True`). Visual verification of `Turbo (1.9x)` and `Euler-10` is currently in progress.
+> **Batch `O_DIRECT` v2 + cross-layer head-0 prefetch:** 12 threads with 1 unified barrier per MoE head and CUDA Event ping-pong sync lifts measured streaming throughput from **`4.04 GiB/s` (`1,689 ms/layer`) → `5.10 GiB/s` (`1,337 ms` per 6.82 GiB MoE layer)**, bit-exact (`torch.equal=True`).
 >
 > **GPU Triton grouped MoE compute:** **`133.0 ms/layer`** (`8.31 ms/head`) on the full `17,079`-token sequence (**`18.72×`** faster than per-expert calls; bit-exact unpack `max_diff = 0.000000`).
 

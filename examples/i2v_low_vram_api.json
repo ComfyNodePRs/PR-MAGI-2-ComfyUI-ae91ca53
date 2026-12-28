@@ -59,7 +59,12 @@
       "steps": 16,
       "top_k": 8,
       "seed": 42,
-      "cache_mode": "Off (Exact)"
+      "cache_mode": "Off (Exact)",
+      "batch_size": 1,
+      "sampler_name": "euler",
+      "scheduler": "magi2_shifted",
+      "video_shift": 7.0,
+      "audio_shift": 3.0
     }
   },
   "5": {
@@ -69,7 +74,8 @@
       "video_decoder": "turbo_vae",
       "audio_decoder": "ear_vae",
       "tile_size": -1,
-      "audio_stats_override": ""
+      "audio_stats_override": "",
+      "clip_index": 0
     }
   },
   "6": {

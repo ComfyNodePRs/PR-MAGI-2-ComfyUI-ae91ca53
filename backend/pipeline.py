@@ -190,6 +190,79 @@ def resolve_swap(swap: SwapConfig, device: torch.device) -> tuple[float, int, in
     return float(min(78, int(free_gb - 14))), 128, 1024, 0
 
 
+_MAGI2_RULES = (
+    "以下是本次请求的参考素材。ref_N 是全局槽位编号；figure_N、video_N、\n"
+    "audio_N 是各模态内的槽位编号。同一行两个编号指同一个参考槽位。\n"
+    "请结合参考素材理解后面的 User Prompt。\n\n"
+)
+_MAGI2_USER_PROMPT_LABEL = "User Prompt:"
+_MAGI2_MAX_PROMPT_TOKENS = 16384
+
+
+def _flatten_clip_tokens(tok_dict: dict) -> tuple[str, list]:
+    key_name = next(iter(tok_dict))
+    flat = [tok for chunk in tok_dict[key_name] for tok in chunk]
+    return key_name, flat
+
+
+def encode_text_native_clip(clip, prompt: str) -> dict:
+    """Encode prompt via a native ComfyUI CLIP (Load CLIP -> Qwen3.5-27B W4A8).
+
+    Applies MAGI-2's exact chat prefix, BPE-isolated newline delimiter, layer -3
+    (64-layer hidden_states[-3] == FEATURE_LAYER 61 without final norm), and
+    prompt_start slicing.
+    """
+    for attr in ("clone", "tokenize", "encode_from_tokens"):
+        if not callable(getattr(clip, attr, None)):
+            raise TypeError(
+                f"Expected a native ComfyUI CLIP object with .{attr}() "
+                f"(connect Load CLIP with qwen3.5_27b_w4a8_int.safetensors)."
+            )
+
+    device = get_device()
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
+    t0 = time.time()
+
+    prefix = f"<|im_start|>user\n{_MAGI2_RULES}{_MAGI2_USER_PROMPT_LABEL}"
+    key_name, prefix_toks = _flatten_clip_tokens(clip.tokenize(prefix, skip_template=True))
+    _, delim_toks = _flatten_clip_tokens(clip.tokenize("\n", skip_template=True))
+    _, prompt_toks = _flatten_clip_tokens(clip.tokenize(prompt, skip_template=True)) if prompt else (key_name, [])
+    if len(prompt_toks) > _MAGI2_MAX_PROMPT_TOKENS:
+        raise ValueError(
+            f"at most {_MAGI2_MAX_PROMPT_TOKENS} prompt tokens are supported, got {len(prompt_toks)}"
+        )
+    _, suffix_toks = _flatten_clip_tokens(clip.tokenize("<|im_end|>\n", skip_template=True))
+
+    tokens = {key_name: [prefix_toks + delim_toks + prompt_toks + suffix_toks]}
+    prompt_start = len(prefix_toks) + len(delim_toks)
+
+    c = clip.clone()
+    c.clip_layer(-3)
+    out = c.encode_from_tokens(tokens)
+    cond = out[0] if isinstance(out, (tuple, list)) else out
+    if cond.ndim == 2:
+        feature = cond[prompt_start:].to(device="cpu", dtype=torch.bfloat16)
+    else:
+        feature = cond[0, prompt_start:].to(device="cpu", dtype=torch.bfloat16)
+
+    if feature.ndim != 2 or feature.shape[-1] != 5120:
+        raise ValueError(
+            f"MAGI-2 requires Qwen3.5-27B text features with hidden dim 5120, got {tuple(feature.shape)}. "
+            "Load qwen3.5_27b_w4a8_int.safetensors in Load CLIP (type: stable_diffusion / default)."
+        )
+    if not torch.isfinite(feature).all():
+        raise ValueError("the ComfyUI CLIP text encoder returned nonfinite features")
+
+    stats = mem_str(device)
+    free_memory(device, unload_models=True)
+    print(
+        f"[MAGI2-W4A8] Text encoded (ComfyUI CLIP): {tuple(feature.shape)} in {time.time() - t0:.1f}s | {stats}",
+        flush=True,
+    )
+    return {"text": feature.contiguous(), "prompt": prompt}
+
+
 def encode_text(
     text_encoder_path: Path,
     prompt: str,
@@ -278,6 +351,13 @@ def sample_latents(
     first_frame: torch.Tensor | None = None,
     progress_cb: Callable[[int, int], None] | None = None,
     cache_mode: str = "Off (Exact)",
+    batch_size: int = 1,
+    sampler_name: str = "euler",
+    scheduler: str = "magi2_shifted",
+    video_shift: float = 7.0,
+    audio_shift: float = 3.0,
+    sampler=None,
+    sigmas=None,
 ) -> dict:
     """Run joint video + stereo audio denoising with layer-streamed W4A8 MAGI-2."""
     code_dir: Path = model_bundle["code_dir"]
@@ -306,9 +386,25 @@ def sample_latents(
             "Match width/height between Encode First Frame and Sampler."
         )
 
+    from .samplers import build_video_sigmas, run_comfy_sampler
+
+    sigmas_sched = build_video_sigmas(int(steps), scheduler=scheduler, video_shift=float(video_shift), sigmas_override=sigmas)
+    eff_steps = max(1, int(sigmas_sched.numel()) - 1)
+    use_official_euler = (
+        sampler is None
+        and sigmas is None
+        and sampler_name == "euler"
+        and scheduler == "magi2_shifted"
+        and abs(float(video_shift) - float(ec.shift)) < 1e-6
+        and abs(float(audio_shift) - float(ec.audio_shift)) < 1e-6
+    )
+
+    batch_n = max(1, min(16, int(batch_size)))
     print(
         f"[MAGI2-W4A8] {width}x{height} @ {fps:g} fps, {seconds:g}s ({T} vid / {A} aud latents), "
-        f"steps={steps}, top_k={top_k}, seed={seed}, cache={cache_mode} | preset={swap.vram_preset} "
+        f"steps={eff_steps}, sampler={'custom' if sampler is not None else sampler_name}, "
+        f"scheduler={'custom' if sigmas is not None else scheduler} (v_shift={video_shift:g}, a_shift={audio_shift:g}), "
+        f"top_k={top_k}, seed={seed}, batch={batch_n}, cache={cache_mode} | preset={swap.vram_preset} "
         f"(vram_cache={vram_cache_gb:.0f}G, ram_cache={swap.ram_cache_gb:.0f}G, epb={epb}, chunk={tchunk})",
         flush=True,
     )
@@ -323,7 +419,7 @@ def sample_latents(
     def _on_layer(_idx: int, _tot: int) -> None:
         ticks[0] += 1
         if progress_cb is not None:
-            progress_cb(ticks[0], int(steps) * total_layers)
+            progress_cb(ticks[0], eff_steps * total_layers)
 
     wrapper = StreamingMagi2Wrapper(
         model,
@@ -340,7 +436,8 @@ def sample_latents(
         layer_progress_cb=_on_layer,
         direct_io=swap.direct_io,
         cache_mode=cache_mode,
-        total_steps=int(steps),
+        total_steps=eff_steps,
+        batch_size=batch_n,
     )
 
     step_counter = [0]
@@ -368,20 +465,193 @@ def sample_latents(
         refs=References(audios=[], images=[], videos=[], audio_parents=[]),
         device=device,
     )
-    print(f"[MAGI2-W4A8] Denoising {seq.valid} tokens ...", flush=True)
+    print(f"[MAGI2-W4A8] Denoising {seq.valid} tokens (batch={batch_n}) ...", flush=True)
     try:
-        video_lat, audio_lat = denoise(
-            model,
-            seq,
-            video=sample_noise((1, ec.z_dim, *grid), seed=int(seed), stream="base_video", device=device)[0],
-            audio=sample_noise((1, A, 64), seed=int(seed), stream="base_audio", device=device)[0],
-            first_frame=None if first_frame is None else first_frame.to(device),
-            steps=int(steps),
-            video_shift=ec.shift,
-            audio_shift=ec.audio_shift,
-        )
-        video_cpu = video_lat.detach().cpu()
-        audio_cpu = audio_lat.detach().cpu()
+        if use_official_euler and batch_n == 1:
+            video_lat, audio_lat = denoise(
+                model,
+                seq,
+                video=sample_noise((1, ec.z_dim, *grid), seed=int(seed), stream="base_video", device=device)[0],
+                audio=sample_noise((1, A, 64), seed=int(seed), stream="base_audio", device=device)[0],
+                first_frame=None if first_frame is None else first_frame.to(device),
+                steps=eff_steps,
+                video_shift=float(video_shift),
+                audio_shift=float(audio_shift),
+            )
+            video_cpus = [video_lat.detach().cpu()]
+            audio_cpus = [audio_lat.detach().cpu()]
+        elif not use_official_euler:
+            # Native ComfyUI SAMPLER & SIGMAS path (supports batch_size=1..16 + all k-diffusion/uni_pc samplers!)
+            from inference.model.magi2 import ForwardContext, TEXT  # type: ignore
+            from inference.pipeline.data_proxy import sinusoidal_embedding_1d, tokens  # type: ignore
+
+            ff_dev = None if first_frame is None else first_frame.to(device)
+            videos = [
+                sample_noise((1, ec.z_dim, *grid), seed=int(seed) + b, stream="base_video", device=device)[0]
+                for b in range(batch_n)
+            ]
+            audios = [
+                sample_noise((1, A, 64), seed=int(seed) + b, stream="base_audio", device=device)[0]
+                for b in range(batch_n)
+            ]
+            rope = model.pre_adapter.rope(seq.coords) if batch_n > 1 else None
+            ctx = ForwardContext(seq.modality, seq.valid) if batch_n > 1 else None
+            is_text = seq.modality == TEXT
+            text_rows = seq.text[: int(is_text.sum())] if batch_n > 1 else None
+            t_grid, h_grid, w_grid = seq.grid
+            nfe_counter = [0]
+
+            def _eval_vel(v_list: list[torch.Tensor], sigma_v: float, a_list: list[torch.Tensor], sigma_a: float):
+                check_interrupted()
+                t_s = time.time()
+                video_t = torch.full((T,), float(sigma_v), dtype=torch.float32, device=device)
+                if ff_dev is not None:
+                    video_t[0] = 0.0
+                if batch_n == 1:
+                    vv, av = seq.forward(model, v_list[0], video_t, a_list[0], audio_t=float(sigma_a))
+                    nfe_counter[0] += 1
+                    return [vv], [av]
+
+                raw_t = torch.zeros(seq.total, device=device)
+                raw_t[: seq.V] = video_t.repeat_interleave(seq.V // video_t.numel())
+                if seq.A:
+                    raw_t[seq.V : seq.V + seq.A] = float(sigma_a)
+                time_features = sinusoidal_embedding_1d(ec.data_proxy_config.time_channel_dim, raw_t)
+                time_features[seq.valid :] = 0
+                hiddens_cpu: list[torch.Tensor] = []
+                pin_ok = device.type == "cuda"
+                for b in range(batch_n):
+                    x_b = seq.static_x.clone()
+                    x_b[: seq.V, : v_list[b].shape[0]] = tokens(v_list[b]).float()
+                    if seq.A:
+                        x_b[seq.V : seq.V + seq.A, : a_list[b].shape[1]] = a_list[b].float()
+                    hid_b = model.pre_adapter(x_b, text_rows, seq.modality)
+                    hid_b[:, : time_features.shape[-1]] = time_features.to(hid_b.dtype)
+                    hp = hid_b[ctx.perm]
+                    hb_cpu = torch.empty(hp.shape, dtype=hp.dtype, device="cpu", pin_memory=pin_ok)
+                    hb_cpu.copy_(hp, non_blocking=pin_ok)
+                    hiddens_cpu.append(hb_cpu)
+                    del x_b, hid_b, hp
+                if pin_ok:
+                    torch.cuda.current_stream(device).synchronize()
+
+                hiddens_cpu = wrapper.run_batched_step(hiddens_cpu, rope, ctx)
+                vv_out: list[torch.Tensor] = []
+                av_out: list[torch.Tensor] = []
+                for b in range(batch_n):
+                    hid_b = hiddens_cpu[b].to(device)[ctx.inv_perm]
+                    out_b = model.post_adapter(hid_b, seq.modality)
+                    vv_out.append(out_b[: seq.V, : v_list[b].shape[0]].reshape(t_grid, h_grid, w_grid, -1).permute(3, 0, 1, 2))
+                    av_out.append(out_b[seq.V : seq.V + seq.A])
+                    del hid_b, out_b
+                del hiddens_cpu
+                nfe_counter[0] += 1
+                dt = time.time() - t_s
+                print(
+                    f"[MAGI2-W4A8] NFE {nfe_counter[0]:02d} ({batch_n} clips, sigma={sigma_v:.4f}) in {dt:.1f}s "
+                    f"({dt / batch_n:.1f}s/clip) | {mem_str(device)}",
+                    flush=True,
+                )
+                return vv_out, av_out
+
+            out_vids, out_auds = run_comfy_sampler(
+                eval_velocity_fn=_eval_vel,
+                videos=videos,
+                audios=audios,
+                sigmas=sigmas_sched,
+                video_shift=float(video_shift),
+                audio_shift=float(audio_shift),
+                first_frame=ff_dev,
+                sampler_name=sampler_name,
+                sampler_override=sampler,
+                seed=int(seed),
+                device=device,
+            )
+            video_cpus = [v.detach().cpu() for v in out_vids]
+            audio_cpus = [a.detach().cpu() for a in out_auds]
+            del videos, audios, out_vids, out_auds, rope, ctx, text_rows
+        else:
+            from inference.model.magi2 import ForwardContext, TEXT  # type: ignore
+            from inference.pipeline.data_proxy import sinusoidal_embedding_1d, tokens  # type: ignore
+            from inference.pipeline.pipeline import _shift  # type: ignore
+
+            schedule = torch.linspace(1.0, 0.0, int(steps) + 1, dtype=torch.float32)
+            video_ts, audio_ts = _shift(schedule, ec.shift), _shift(schedule, ec.audio_shift)
+            ff_dev = None if first_frame is None else first_frame.to(device)
+
+            def _hold(x: torch.Tensor) -> torch.Tensor:
+                return x if ff_dev is None else torch.cat([ff_dev.to(x), x[:, 1:]], dim=1)
+
+            videos = [
+                _hold(sample_noise((1, ec.z_dim, *grid), seed=int(seed) + b, stream="base_video", device=device)[0])
+                for b in range(batch_n)
+            ]
+            audios = [
+                sample_noise((1, A, 64), seed=int(seed) + b, stream="base_audio", device=device)[0]
+                for b in range(batch_n)
+            ]
+            rope = model.pre_adapter.rope(seq.coords)
+            ctx = ForwardContext(seq.modality, seq.valid)
+            is_text = seq.modality == TEXT
+            text_rows = seq.text[: int(is_text.sum())]
+            t_grid, h_grid, w_grid = seq.grid
+
+            for i in range(int(steps)):
+                check_interrupted()
+                t_s = time.time()
+                video_t = video_ts[i].repeat(T)
+                if ff_dev is not None:
+                    video_t[0] = 0
+                raw_t = torch.zeros(seq.total, device=device)
+                raw_t[: seq.V] = video_t.float().to(device).repeat_interleave(seq.V // video_t.numel())
+                if seq.A:
+                    raw_t[seq.V : seq.V + seq.A] = float(audio_ts[i])
+                time_features = sinusoidal_embedding_1d(ec.data_proxy_config.time_channel_dim, raw_t)
+                time_features[seq.valid :] = 0
+
+                # Build all B pre-adapter hidden states in pinned CPU RAM (29x faster D2H/H2D!)
+                pin_ok = device.type == "cuda"
+                hiddens_cpu: list[torch.Tensor] = []
+                for b in range(batch_n):
+                    x_b = seq.static_x.clone()
+                    x_b[: seq.V, : videos[b].shape[0]] = tokens(videos[b]).float()
+                    if seq.A:
+                        x_b[seq.V : seq.V + seq.A, : audios[b].shape[1]] = audios[b].float()
+                    hid_b = model.pre_adapter(x_b, text_rows, seq.modality)
+                    hid_b[:, : time_features.shape[-1]] = time_features.to(hid_b.dtype)
+                    hp = hid_b[ctx.perm]
+                    hb_cpu = torch.empty(hp.shape, dtype=hp.dtype, device="cpu", pin_memory=pin_ok)
+                    hb_cpu.copy_(hp, non_blocking=pin_ok)
+                    hiddens_cpu.append(hb_cpu)
+                    del x_b, hid_b, hp
+                if pin_ok:
+                    torch.cuda.current_stream(device).synchronize()
+
+                # Run ALL B clips through every layer loading each layer/head from SSD ONCE!
+                hiddens_cpu = wrapper.run_batched_step(hiddens_cpu, rope, ctx)
+
+                # Post-adapter & Euler update per clip
+                dv = (video_ts[i] - video_ts[i + 1]).to(device)
+                da = (audio_ts[i] - audio_ts[i + 1]).to(device)
+                for b in range(batch_n):
+                    hid_b = hiddens_cpu[b].to(device)[ctx.inv_perm]
+                    out_b = model.post_adapter(hid_b, seq.modality)
+                    v_vel = out_b[: seq.V, : videos[b].shape[0]].reshape(t_grid, h_grid, w_grid, -1).permute(3, 0, 1, 2)
+                    a_vel = out_b[seq.V : seq.V + seq.A]
+                    videos[b] = _hold(videos[b] - v_vel * dv)
+                    audios[b] = audios[b] - a_vel * da
+                    del hid_b, out_b, v_vel, a_vel
+                del hiddens_cpu
+
+                dt = time.time() - t_s
+                print(
+                    f"[MAGI2-W4A8] Step {i + 1:02d}/{steps:02d} ({batch_n} clips) in {dt:.1f}s "
+                    f"({dt / batch_n:.1f}s/clip) | {mem_str(device)}",
+                    flush=True,
+                )
+            video_cpus = [v.detach().cpu() for v in videos]
+            audio_cpus = [a.detach().cpu() for a in audios]
+            del videos, audios, rope, ctx, text_rows
     finally:
         wrapper.close()
         del seq, model, wrapper
@@ -389,8 +659,11 @@ def sample_latents(
 
     print(f"[MAGI2-W4A8] Denoising finished in {(time.time() - step_t0[0]) / 60:.1f} min | {mem_str(device)}.", flush=True)
     return {
-        "video_lat": video_cpu,
-        "audio_lat": audio_cpu,
+        "video_lat": video_cpus[0],
+        "audio_lat": audio_cpus[0],
+        "video_lats": video_cpus,
+        "audio_lats": audio_cpus,
+        "batch_size": batch_n,
         "fps": float(fps),
         "width": int(width),
         "height": int(height),
@@ -479,6 +752,7 @@ def decode_samples(
     audio_decoder_path: Path,
     tile_size: int = 512,
     audio_stats_override: str = "",
+    clip_index: int = 0,
 ) -> tuple[torch.Tensor, dict, float]:
     """Decode MAGI-2 latents into ComfyUI ``(IMAGE, AUDIO, FLOAT fps)`` with frame-accurate audio."""
     code_dir: Path = samples["code_dir"]
@@ -502,9 +776,19 @@ def decode_samples(
     use_tile = int(samples.get("recommended_tile_size", 512)) if int(tile_size) < 0 else int(tile_size)
     fps_f = float(samples["fps"])
 
+    vid_lats = samples.get("video_lats")
+    aud_lats = samples.get("audio_lats")
+    if vid_lats and aud_lats:
+        cidx = max(0, min(int(clip_index), len(vid_lats) - 1))
+        sel_vid = vid_lats[cidx]
+        sel_aud = aud_lats[cidx]
+    else:
+        sel_vid = samples["video_lat"]
+        sel_aud = samples["audio_lat"]
+
     print(f"[MAGI2-W4A8] Decoding video (tile_size={use_tile}) + stereo audio ...", flush=True)
     turbo = get_turbo_vaed(str(video_decoder_path), device, torch.bfloat16)
-    vid = _decode_video_tiled(turbo, samples["video_lat"][None], device, spatial_stride=ec.vae_stride[1], tile_size=use_tile)
+    vid = _decode_video_tiled(turbo, sel_vid[None], device, spatial_stride=ec.vae_stride[1], tile_size=use_tile)
     del turbo
     free_memory(device, unload_models=False)
 
@@ -514,7 +798,7 @@ def decode_samples(
         frames = torch.cat([frames, frames[-1:].repeat(tail, 1, 1, 1)], dim=0)
 
     audio_vae = AudioVAE(str(audio_dir), str(stats_path), device=device)
-    waveform = audio_vae.decode(samples["audio_lat"].to(device)).float().cpu()  # [2, S]
+    waveform = audio_vae.decode(sel_aud.to(device)).float().cpu()  # [2, S]
     sr = int(audio_vae.sample_rate)
     stats = mem_str(device)
     del audio_vae

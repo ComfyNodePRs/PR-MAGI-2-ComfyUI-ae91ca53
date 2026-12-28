@@ -140,7 +140,7 @@ class MAGI2W4A8ModelLoader:
                 }),
                 "model_path_override": ("STRING", {
                     "default": "",
-                    "tooltip": "Optional direct path to a checkpoint on an external NVMe SSD.",
+                    "tooltip": "Optional direct path to a single .safetensors file, a w4a8_sharded/ folder, or model.safetensors.index.json on an external NVMe SSD.",
                 }),
             },
         }
@@ -189,7 +189,7 @@ class MAGI2W4A8TextEncode:
         return {
             "required": {
                 "text_encoder": (choices_for("text_encoder"), {
-                    "tooltip": "auto prefers qwen3.5_27b_w4a8_int.safetensors (0.90 GiB VRAM) over BF16 (49.3 GiB).",
+                    "tooltip": "auto prefers qwen3.5_27b_w4a8_int.safetensors (0.90 GiB VRAM) over BF16 (49.3 GiB). Ignored when a native CLIP wire is connected.",
                 }),
                 "prompt": ("STRING", {
                     "multiline": True,
@@ -197,6 +197,9 @@ class MAGI2W4A8TextEncode:
                 }),
             },
             "optional": {
+                "clip": ("CLIP", {
+                    "tooltip": "Optional native ComfyUI Load CLIP wire (load qwen3.5_27b_w4a8_int.safetensors from models/text_encoders/). Applies MAGI-2's chat template, layer -3, and prompt slicing automatically. Leave unconnected to use the built-in 0.90 GiB VRAM streaming loader.",
+                }),
                 "tokenizer_dir": ("STRING", {
                     "default": "",
                     "tooltip": "Optional path to Qwen3.5-27B config/tokenizer JSON folder. Leave empty to auto-detect.",
@@ -212,11 +215,14 @@ class MAGI2W4A8TextEncode:
         self,
         text_encoder: str,
         prompt: str,
+        clip=None,
         tokenizer_dir: str = "",
         magi2_code_dir: str = "",
     ):
-        from .backend.pipeline import encode_text
+        from .backend.pipeline import encode_text, encode_text_native_clip
 
+        if clip is not None:
+            return (encode_text_native_clip(clip, prompt),)
         te_path = resolve_asset("text_encoder", text_encoder)
         code_dir = find_magi2_code_dir(magi2_code_dir)
         return (encode_text(te_path, prompt, code_dir, tokenizer_override=tokenizer_dir),)
@@ -265,6 +271,38 @@ _CACHE_MODES = [
     "Turbo (1.9x)",
 ]
 
+_MAGI2_SAMPLERS = [
+    "euler",
+    "euler_ancestral",
+    "heun",
+    "heunpp2",
+    "dpm_2",
+    "dpmpp_2s_ancestral",
+    "dpmpp_2m",
+    "dpmpp_2m_sde",
+    "dpmpp_3m_sde",
+    "res_multistep",
+    "res_multistep_ancestral",
+    "uni_pc",
+    "uni_pc_bh2",
+    "deis",
+    "ipndm",
+    "er_sde",
+    "sa_solver",
+]
+
+_MAGI2_SCHEDULERS = [
+    "magi2_shifted",
+    "simple",
+    "normal",
+    "sgm_uniform",
+    "beta",
+    "karras",
+    "exponential",
+    "ddim_uniform",
+    "linear_quadratic",
+]
+
 
 class MAGI2W4A8Sampler:
     CATEGORY = "MAGI-2"
@@ -289,9 +327,35 @@ class MAGI2W4A8Sampler:
                     "default": "Off (Exact)",
                     "tooltip": "First-Block Residual Cache: skips all 36 MoE layers on low-drift middle steps (0 GiB extra VRAM). Fast ~1.5x, Turbo ~1.9x.",
                 }),
+                "batch_size": ("INT", {
+                    "default": 1, "min": 1, "max": 16,
+                    "tooltip": "Layer-shared multi-clip batching: generates N videos (seeds seed..seed+N-1) reading the 256 GiB model from SSD ONCE per step (~0 extra VRAM, huge per-video speedup!).",
+                }),
             },
             "optional": {
                 "first_frame": ("MAGI2_FIRST_FRAME",),
+                "sampler_name": (_MAGI2_SAMPLERS, {
+                    "default": "euler",
+                    "tooltip": "Sampling algorithm via ComfyUI's native sampler registry (ignored when a SAMPLER wire is connected).",
+                }),
+                "scheduler": (_MAGI2_SCHEDULERS, {
+                    "default": "magi2_shifted",
+                    "tooltip": "Noise schedule (ignored when a SIGMAS wire is connected). magi2_shifted is Sand AI's official shifted schedule.",
+                }),
+                "video_shift": ("FLOAT", {
+                    "default": 7.0, "min": 0.5, "max": 15.0, "step": 0.5,
+                    "tooltip": "Video flow-matching time shift (official default: 7.0).",
+                }),
+                "audio_shift": ("FLOAT", {
+                    "default": 3.0, "min": 0.5, "max": 15.0, "step": 0.5,
+                    "tooltip": "Audio flow-matching time shift (official default: 3.0).",
+                }),
+                "sampler": ("SAMPLER", {
+                    "tooltip": "Optional native ComfyUI SAMPLER wire (e.g. KSamplerSelect, ClownsharKSampler, Res4Lyf). Overrides sampler_name.",
+                }),
+                "sigmas": ("SIGMAS", {
+                    "tooltip": "Optional native ComfyUI SIGMAS wire (e.g. BasicScheduler, BetaSamplingScheduler, SplitSigmas). Overrides steps & scheduler.",
+                }),
             },
         }
 
@@ -313,7 +377,14 @@ class MAGI2W4A8Sampler:
         top_k: int,
         seed: int,
         cache_mode: str = "Off (Exact)",
+        batch_size: int = 1,
         first_frame=None,
+        sampler_name: str = "euler",
+        scheduler: str = "magi2_shifted",
+        video_shift: float = 7.0,
+        audio_shift: float = 3.0,
+        sampler=None,
+        sigmas=None,
     ):
         from .backend.pipeline import sample_latents
 
@@ -333,7 +404,10 @@ class MAGI2W4A8Sampler:
             sample_latents(
                 model, cond, int(width), int(height), float(seconds), float(fps),
                 int(steps), int(top_k), int(seed),
-                first_frame=first_frame, progress_cb=_on_progress, cache_mode=cache_mode,
+                first_frame=first_frame, progress_cb=_on_progress, cache_mode=cache_mode, batch_size=int(batch_size),
+                sampler_name=sampler_name, scheduler=scheduler,
+                video_shift=float(video_shift), audio_shift=float(audio_shift),
+                sampler=sampler, sigmas=sigmas,
             ),
         )
 
@@ -366,6 +440,10 @@ class MAGI2W4A8Decode:
                     "default": "",
                     "tooltip": "Optional path to audio_latent_stats.safetensors. Leave empty to auto-detect.",
                 }),
+                "clip_index": ("INT", {
+                    "default": 0, "min": 0, "max": 15,
+                    "tooltip": "Which clip to decode when Sampler batch_size > 1 (0..batch_size-1).",
+                }),
             },
         }
 
@@ -376,12 +454,13 @@ class MAGI2W4A8Decode:
         audio_decoder: str,
         tile_size: int = -1,
         audio_stats_override: str = "",
+        clip_index: int = 0,
     ):
         from .backend.pipeline import decode_samples
 
         vid_path = resolve_asset("video_decoder", video_decoder)
         aud_path = resolve_asset("audio_decoder", audio_decoder)
-        return decode_samples(samples, vid_path, aud_path, tile_size=int(tile_size), audio_stats_override=audio_stats_override)
+        return decode_samples(samples, vid_path, aud_path, tile_size=int(tile_size), audio_stats_override=audio_stats_override, clip_index=int(clip_index))
 
 
 _REGISTRY = [

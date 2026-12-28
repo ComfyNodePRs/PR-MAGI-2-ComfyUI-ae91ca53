@@ -456,6 +456,7 @@ class StreamingMagi2Wrapper:
         total_steps: int = 16,
         cache_alpha: float = 0.0,
         cache_threshold: float | None = None,
+        batch_size: int = 1,
     ) -> None:
         self.model = model
         self.direct_io = bool(direct_io)
@@ -474,17 +475,21 @@ class StreamingMagi2Wrapper:
         self.total_steps = max(1, int(total_steps))
         self.cache_alpha = float(cache_alpha)
         self.cache_threshold_override = cache_threshold
+        self.batch_size = max(1, int(batch_size))
 
         # Auto-cap RAM cache so consumer machines always retain >= 8 GiB free RAM
+        # (plus headroom for multi-clip CPU hidden states and First-Block Cache residuals)
+        extra_clips = max(0, self.batch_size - 1)
+        per_extra_gb = 2.8 if self.cache_mode in _CACHE_PRESETS else 1.4
+        self._ram_reserve_bytes = int((8.0 + per_extra_gb * extra_clips) * (1024**3))
         if self.ram_cache_bytes > 0:
             avail = _mem_available_bytes()
             if avail is not None:
-                reserve = 8 * (1024**3)
-                safe_cap = max(0, avail - reserve)
+                safe_cap = max(0, avail - self._ram_reserve_bytes)
                 if self.ram_cache_bytes > safe_cap:
                     print(
                         f"[MAGI2-W4A8] Capping ram_cache_gb from {self.ram_cache_bytes / (1024**3):.1f} GiB "
-                        f"to {safe_cap / (1024**3):.1f} GiB (leaving 8 GiB free host RAM).",
+                        f"to {safe_cap / (1024**3):.1f} GiB (leaving {self._ram_reserve_bytes / (1024**3):.1f} GiB free host RAM for batch={self.batch_size}).",
                         flush=True,
                     )
                     self.ram_cache_bytes = safe_cap
@@ -530,6 +535,9 @@ class StreamingMagi2Wrapper:
         self._prev_h2_cpu: Tensor | None = None
         self._prev_r_cpu: Tensor | None = None
         self._prev2_r_cpu: Tensor | None = None
+        self._batch_prev_h2_cpu: list[Tensor] | None = None
+        self._batch_prev_r_cpu: list[Tensor] | None = None
+        self._batch_prev2_r_cpu: list[Tensor] | None = None
 
         for key in self.reader.keys():
             if key.startswith("block.layers."):
@@ -587,6 +595,11 @@ class StreamingMagi2Wrapper:
         self._prev_h2_cpu = None
         self._prev_r_cpu = None
         self._prev2_r_cpu = None
+        self._batch_prev_h2_cpu = None
+        self._batch_prev_r_cpu = None
+        self._batch_prev2_r_cpu = None
+        if hasattr(self, "_batch_head_bufs"):
+            self._batch_head_bufs.clear()
         self.reader.close()
 
     def _read_moe_pack(self, gu_prefix: str, dn_prefix: str) -> dict[str, Tensor | None]:
@@ -627,9 +640,10 @@ class StreamingMagi2Wrapper:
         count = e1 - e0
         if pack is not None:
             if self.prefetch:
-                stage = self._ensure_pinned_stage(slot, pack, count)
-                for k in ("gu_q", "gu_sr", "gu_sc", "dn_q", "dn_sr", "dn_sc"):
-                    stage[k].copy_(pack[k][e0:e1])
+                with torch.inference_mode():
+                    stage = self._ensure_pinned_stage(slot, pack, count)
+                    for k in ("gu_q", "gu_sr", "gu_sc", "dn_q", "dn_sr", "dn_sc"):
+                        stage[k].copy_(pack[k][e0:e1])
                 return stage
             return {k: pack[k][e0:e1] for k in ("gu_q", "gu_sr", "gu_sc", "dn_q", "dn_sr", "dn_sc")}
 
@@ -724,9 +738,9 @@ class StreamingMagi2Wrapper:
             return gpu_pack, gpu_pack["gu_cb"], gpu_pack["dn_cb"]
 
         if can_ram and self._layer_moe_ram_bytes + self._layer_non_moe_cache_bytes + item_bytes <= self.ram_cache_bytes:
-            # Double-check free RAM before retaining ~6.6 GiB layer (leave 8 GiB headroom)
+            # Double-check free RAM before retaining ~6.6 GiB layer (leave headroom for batch states)
             avail = _mem_available_bytes()
-            if avail is None or avail - item_bytes >= 8 * (1024**3):
+            if avail is None or avail - item_bytes >= self._ram_reserve_bytes:
                 # When read via O_DIRECT, tensors are already standalone CPU RAM (no duplicate clone needed!)
                 ram_pack = pack if self.reader.has_direct_io else {k: (v.clone() if v is not None else None) for k, v in pack.items()}
                 self._layer_moe_ram[layer_idx] = ram_pack
@@ -817,7 +831,7 @@ class StreamingMagi2Wrapper:
             item_bytes = sum(_tensor_bytes(v) for v in data.values())
             if self._layer_moe_ram_bytes + self._layer_non_moe_cache_bytes + item_bytes <= self.ram_cache_bytes:
                 avail = _mem_available_bytes()
-                if avail is None or avail - item_bytes >= 8 * (1024**3):
+                if avail is None or avail - item_bytes >= self._ram_reserve_bytes:
                     self._layer_non_moe_cache[layer_idx] = (
                         data if self.reader.has_direct_io else {k: v.clone() for k, v in data.items()}
                     )
@@ -1334,6 +1348,7 @@ class StreamingMagi2Wrapper:
 
         for i, layer in enumerate(self.model.block.layers):
             orig_forward = layer.forward
+            layer.__dict__["_magi2_orig_fwd"] = orig_forward
 
             def _make_wrapped(idx: int, fn: Callable):
                 def _wrapped(*args, **kwargs):
@@ -1367,7 +1382,7 @@ class StreamingMagi2Wrapper:
                         r_new = (res.detach().to(device="cpu", dtype=torch.bfloat16).float() - self._cur_h2_cpu.float()).to(torch.bfloat16)
                         self._prev_h2_cpu = self._cur_h2_cpu
                         self._cur_h2_cpu = None
-                        self._prev2_r_cpu = self._prev_r_cpu
+                        self._prev2_r_cpu = self._prev_r_cpu if self.cache_alpha != 0.0 else None
                         self._prev_r_cpu = r_new
 
                     if idx == total_layers - 1:
@@ -1391,3 +1406,492 @@ class StreamingMagi2Wrapper:
                 return _wrapped
 
             layer.forward = _make_wrapped(i, orig_forward)
+
+    def _run_chunked_moe_mlp_tail(self, mlp_mod: torch.nn.Module, x_norm: Tensor, moe_out_flat: Tensor, sizes: list[int]) -> Tensor:
+        """Compute ``merge_linear(moe_out) + chunked shared FFN + chunked modality FFN``."""
+        tchunk = self.token_chunk
+        num_mod = len(sizes)
+        routed = mlp_mod.merge_linear(moe_out_flat)
+        n_all = x_norm.shape[0]
+        for c0 in range(0, n_all, tchunk):
+            c1 = min(c0 + tchunk, n_all)
+            gu = mlp_mod.shared_gate_up_proj(x_norm[c0:c1])
+            h = _swiglu7_fast(gu).to(x_norm.dtype)
+            del gu
+            routed[c0:c1].add_(mlp_mod.shared_down_proj(h))
+            del h
+        offset = 0
+        for j, sz in enumerate(sizes):
+            if sz <= 0:
+                continue
+            for c0 in range(0, sz, tchunk):
+                c1 = min(c0 + tchunk, sz)
+                n = c1 - c0
+                sub_sizes = [n if k == j else 0 for k in range(num_mod)]
+                gu = mlp_mod.modality_gate_up_proj(x_norm[offset + c0 : offset + c1], sub_sizes)
+                h = _swiglu7_fast(gu).to(x_norm.dtype)
+                del gu
+                routed[offset + c0 : offset + c1].add_(mlp_mod.modality_down_proj(h, sub_sizes))
+                del h
+            offset += sz
+        return routed
+
+    def _run_moe_heads_batched(
+        self,
+        layer_idx: int,
+        moe: torch.nn.Module,
+        markers: dict[str, dict],
+        clip_heads: list[Tensor],
+        clip_probs: list[Tensor],
+        clip_ids: list[Tensor],
+    ) -> None:
+        """Stream each MoE head ONCE from SSD/cache and apply to all B clips (in-place into contiguous ``[lH, S, d]`` ``clip_heads``)."""
+        import comfy_kitchen as ck
+        from inference.model.magi2 import swiglu7, swiglu7_pair  # type: ignore
+
+        B = len(clip_heads)
+        lH, S, d = clip_heads[0].shape
+        E = moe.num_experts
+        dtype = clip_heads[0].dtype
+        dev = self.device
+        active_heads = [h for h in range(lH) if moe.head_start + h < moe.num_heads]
+        if not active_heads:
+            for b in range(B):
+                clip_heads[b].zero_()
+            return
+
+        gu_prefix = f"block.layers.{layer_idx}.mlp.moe_mlp.W_gate_up"
+        dn_prefix = f"block.layers.{layer_idx}.mlp.moe_mlp.W_down"
+        gu_marker = markers[gu_prefix]
+        dn_marker = markers[dn_prefix]
+        gu_bits = self._BITS_BY_FORMAT[gu_marker["format"]]
+        dn_bits = self._BITS_BY_FORMAT[dn_marker["format"]]
+        gu_gs = int(gu_marker.get("group_size", 16))
+        dn_gs = int(dn_marker.get("group_size", 16))
+        gu_rot = int(gu_marker.get("convrot_groupsize", 256))
+        dn_rot = int(dn_marker.get("convrot_groupsize", 256))
+        pack, gu_cb, dn_cb = self._get_layer_moe_source(layer_idx, gu_prefix, dn_prefix)
+        f_dim = moe.d_expert
+        copy_stream = self._copy_stream
+        io_pool = self._io_pool
+        epb = self.experts_per_batch
+        use_cuda_w4a8 = dev.type == "cuda"
+        use_4bit_cuda = use_cuda_w4a8 and gu_bits == 4 and dn_bits == 4
+        want_triton = self.fast_grouped_mm and use_4bit_cuda and gu_cb is not None and dn_cb is not None and _can_use_triton(dev)
+        use_triton_now = want_triton and _can_use_triton(dev) and dtype == torch.bfloat16
+        is_vram_pack = pack is not None and pack["gu_q"].is_cuda
+
+        tasks: list[tuple[int, int, int]] = []
+        for h in active_heads:
+            base = h * E
+            if is_vram_pack:
+                for lo in range(0, E, epb):
+                    tasks.append((h, base + lo, base + min(lo + epb, E)))
+            else:
+                tasks.append((h, base, base + E))
+
+        def _fetch_task_cpu(t_idx: int, slot: int) -> dict[str, Tensor]:
+            self._wait_slot(slot)
+            _, e0, e1 = tasks[t_idx]
+            return self._load_moe_batch_cpu(gu_prefix, dn_prefix, pack, e0, e1, slot)
+
+        pending_fut = None
+        cur_gpu = None
+        if is_vram_pack:
+            self._prefetch_next_non_moe(layer_idx + 1)
+        elif io_pool is not None:
+            if (
+                self._next_head0_fut is not None
+                and self._next_head0_idx == layer_idx
+                and self._next_head0_range == (tasks[0][1], tasks[0][2])
+                and pack is None
+            ):
+                b0 = self._next_head0_fut.result()
+                self._next_head0_fut = None
+                self._next_head0_idx = None
+                self._next_head0_range = None
+                cur_gpu = self._to_gpu_async(b0, slot=2)
+            else:
+                if self._next_head0_fut is not None:
+                    try:
+                        self._next_head0_fut.result()
+                    except Exception:
+                        pass
+                    self._next_head0_fut = None
+                    self._next_head0_idx = None
+                    self._next_head0_range = None
+                cur_gpu = self._to_gpu_async(_fetch_task_cpu(0, 0), slot=0)
+            if len(tasks) > 1:
+                pending_fut = io_pool.submit(_fetch_task_cpu, 1, 1)
+            else:
+                self._prefetch_next_non_moe(layer_idx + 1)
+                self._prefetch_next_head0(layer_idx + 1, E)
+        else:
+            cur_gpu = self._to_gpu_async(_fetch_task_cpu(0, 0), slot=0)
+
+        hot_limit = max(2048, self.token_chunk * 8)
+        # Keep per-head float32 accumulator on CPU only when VRAM-pack splits a head across multiple tasks
+        head_accums: dict[int, list[Tensor]] = {}
+
+        for t_idx, (h, e0, e1) in enumerate(tasks):
+            if self.interrupt_cb is not None:
+                self.interrupt_cb()
+            local_e0 = e0 - h * E
+            local_e1 = e1 - h * E
+
+            if is_vram_pack:
+                gu_q, gu_sr, gu_sc = pack["gu_q"][e0:e1], pack["gu_sr"][e0:e1], pack["gu_sc"][e0:e1]
+                dn_q, dn_sr, dn_sc = pack["dn_q"][e0:e1], pack["dn_sr"][e0:e1], pack["dn_sc"][e0:e1]
+            else:
+                if copy_stream is not None:
+                    torch.cuda.current_stream(dev).wait_stream(copy_stream)
+                gu_q, gu_sr, gu_sc, dn_q, dn_sr, dn_sc = cur_gpu
+                if t_idx + 1 < len(tasks):
+                    next_slot = (t_idx + 1) % 2
+                    if pending_fut is not None:
+                        next_cpu = pending_fut.result()
+                        cur_gpu = self._to_gpu_async(next_cpu, slot=next_slot)
+                        if t_idx + 2 < len(tasks):
+                            pending_fut = io_pool.submit(_fetch_task_cpu, t_idx + 2, t_idx % 2)
+                        else:
+                            pending_fut = None
+                            self._prefetch_next_non_moe(layer_idx + 1)
+                    else:
+                        cur_gpu = self._to_gpu_async(_fetch_task_cpu(t_idx + 1, 0), slot=0)
+                else:
+                    cur_gpu = None
+                    self._prefetch_next_non_moe(layer_idx + 1)
+                    if pack is None:
+                        self._prefetch_next_head0(layer_idx + 1, E)
+
+            is_full_head = (local_e0 == 0 and local_e1 == E)
+            if not is_full_head and h not in head_accums:
+                head_accums[h] = [torch.zeros(S, d, dtype=torch.float32, device="cpu") for _ in range(B)]
+
+            # Prepare per-clip routing metadata for this (head, expert range)
+            clip_routings: list[tuple[Tensor, Tensor, list[int], int] | None] = []
+            for b in range(B):
+                flat = clip_ids[b][h].to(dev).flatten()
+                order = torch.argsort(flat, stable=True)
+                counts_all = torch.bincount(flat, minlength=E).tolist()
+                sub_counts = counts_all[local_e0:local_e1]
+                sub_n = sum(sub_counts)
+                if sub_n == 0:
+                    clip_routings.append(None)
+                    continue
+                tok_off = sum(counts_all[:local_e0])
+                sub_toks = (order // moe.top_k)[tok_off : tok_off + sub_n]
+                sub_wts = clip_probs[b][h].to(dev).flatten()[order][tok_off : tok_off + sub_n]
+                clip_routings.append((sub_toks, sub_wts, sub_counts, sub_n))
+
+            head_outs_gpu = [torch.zeros(S, d, dtype=torch.float32, device=dev) for _ in range(B)] if is_full_head else None
+            # Process expert chunks (`epb` experts): unpack ONCE on GPU, then run all B clips!
+            n_exp = local_e1 - local_e0
+            for lo in range(0, n_exp, epb):
+                hi = min(lo + epb, n_exp)
+                # Union of experts active in ANY clip for this chunk
+                union_active = [idx for idx in range(hi - lo) if any(r is not None and r[2][lo + idx] > 0 for r in clip_routings)]
+                if not union_active:
+                    continue
+
+                if use_triton_now:
+                    try:
+                        if len(union_active) == (hi - lo):
+                            gq, gsr, gsc = gu_q[lo:hi], gu_sr[lo:hi], gu_sc[lo:hi]
+                            dq, dsr, dsc = dn_q[lo:hi], dn_sr[lo:hi], dn_sc[lo:hi]
+                        else:
+                            idx_t = torch.tensor([lo + a for a in union_active], dtype=torch.long, device=dev)
+                            gq, gsr, gsc = gu_q.index_select(0, idx_t), gu_sr.index_select(0, idx_t), gu_sc.index_select(0, idx_t)
+                            dq, dsr, dsc = dn_q.index_select(0, idx_t), dn_sr.index_select(0, idx_t), dn_sc.index_select(0, idx_t)
+
+                        # Unpack ONCE and reuse across all B clips!
+                        w_gu_rot = _unpack_w4a8_rotated_triton(gq, gsr, gsc, gu_cb, group_size=gu_gs)
+                        w_dn_rot = _unpack_w4a8_rotated_triton(dq, dsr, dsc, dn_cb, group_size=dn_gs)
+                        union_pos = {a: p for p, a in enumerate(union_active)}
+
+                        for b in range(B):
+                            rt = clip_routings[b]
+                            if rt is None:
+                                continue
+                            sub_toks, sub_wts, sub_counts, _ = rt
+                            c_slice = sub_counts[lo:hi]
+                            n_tok = sum(c_slice)
+                            if n_tok == 0:
+                                continue
+                            tok_start = sum(sub_counts[:lo])
+                            head_x_b = clip_heads[b][h].to(dev, non_blocking=True)
+                            head_x_rot = rotate_groups(head_x_b, gu_rot).contiguous()
+                            del head_x_b
+
+                            # Build remapped counts matching union-packed expert slice
+                            active_remapped: list[tuple[int, int]] = [(union_pos[idx], cnt) for idx, cnt in enumerate(c_slice) if cnt > 0]
+                            sub_out = torch.empty(n_tok, d, dtype=dtype, device=dev)
+                            for s_off in range(0, n_tok, hot_limit):
+                                s_end = min(s_off + hot_limit, n_tok)
+                                tiles_spec: list[tuple[int, int, int]] = []
+                                bm = 32 if (s_end - s_off) <= max(1, len(active_remapped)) * 32 else 64
+                                cursor = 0
+                                out_off = 0
+                                for exp_p, cnt in active_remapped:
+                                    take = max(0, min(cursor + cnt, s_end) - max(cursor, s_off))
+                                    if take > 0:
+                                        end_o = out_off + take
+                                        for st in range(out_off, end_o, bm):
+                                            tiles_spec.append((st, end_o, exp_p))
+                                        out_off = end_o
+                                    cursor += cnt
+                                tile_table = torch.tensor(tiles_spec, dtype=torch.int32, device="cpu", pin_memory=dev.type == "cuda").to(dev, non_blocking=True)
+                                rows_rot = head_x_rot.index_select(0, sub_toks[tok_start + s_off : tok_start + s_end]).contiguous()
+                                gu_out = _grouped_mm_triton(rows_rot, w_gu_rot, tile_table, bm)
+                                del rows_rot
+                                hidden = _swiglu7_fast(gu_out)
+                                del gu_out
+                                hidden_rot = rotate_groups(hidden, dn_rot).contiguous()
+                                del hidden
+                                sub_out[s_off:s_end] = _grouped_mm_triton(hidden_rot, w_dn_rot, tile_table, bm)
+                                del hidden_rot, tile_table
+
+                            del head_x_rot
+                            if is_full_head:
+                                head_outs_gpu[b].index_add_(0, sub_toks[tok_start : tok_start + n_tok], sub_out.float() * sub_wts[tok_start : tok_start + n_tok, None])
+                            else:
+                                acc_gpu = head_accums[h][b].to(dev)
+                                acc_gpu.index_add_(0, sub_toks[tok_start : tok_start + n_tok], sub_out.float() * sub_wts[tok_start : tok_start + n_tok, None])
+                                head_accums[h][b] = acc_gpu.cpu()
+                                del acc_gpu
+                            del sub_out
+                        del w_gu_rot, w_dn_rot
+                        continue
+                    except torch.cuda.OutOfMemoryError:
+                        raise
+                    except Exception as exc:
+                        _TRITON_FAILED_DEVICES.add(str(dev))
+                        use_triton_now = False
+                        if not self._triton_warned:
+                            self._triton_warned = True
+                            print(f"[MAGI2-W4A8] Triton batched MoE failed ({exc}); falling back to ck/eager.", flush=True)
+
+                # Non-Triton fallback (ck CUDA or eager dequant)
+                if not use_4bit_cuda:
+                    w_gu = dequant_w4a8(gu_q[lo:hi], gu_sr[lo:hi], gu_sc[lo:hi], gu_cb, group_size=gu_gs, convrot_groupsize=gu_rot, bits=gu_bits, out_dtype=dtype)
+                    w_dn = dequant_w4a8(dn_q[lo:hi], dn_sr[lo:hi], dn_sc[lo:hi], dn_cb, group_size=dn_gs, convrot_groupsize=dn_rot, bits=dn_bits, out_dtype=dtype)
+                for b in range(B):
+                    rt = clip_routings[b]
+                    if rt is None:
+                        continue
+                    sub_toks, sub_wts, sub_counts, _ = rt
+                    c_slice = sub_counts[lo:hi]
+                    n_tok = sum(c_slice)
+                    if n_tok == 0:
+                        continue
+                    tok_start = sum(sub_counts[:lo])
+                    head_x_b = clip_heads[b][h].to(dev, non_blocking=True)
+                    sub_in = head_x_b.index_select(0, sub_toks[tok_start : tok_start + n_tok])
+                    sub_out = torch.empty_like(sub_in)
+                    cur_o = 0
+                    for e, n in enumerate(c_slice):
+                        if n:
+                            rows = sub_in[cur_o : cur_o + n]
+                            if use_4bit_cuda:
+                                gu_out = ck.w4a8_int8_linear(rows, gu_q[lo + e], gu_sr[lo + e], gu_sc[lo + e], codebook=gu_cb, group_size=gu_gs, convrot_groupsize=gu_rot, out_dtype=dtype)
+                                hidden = swiglu7(gu_out).to(dtype)
+                                sub_out[cur_o : cur_o + n] = ck.w4a8_int8_linear(hidden, dn_q[lo + e], dn_sr[lo + e], dn_sc[lo + e], codebook=dn_cb, group_size=dn_gs, convrot_groupsize=dn_rot, out_dtype=dtype)
+                            else:
+                                hidden = swiglu7_pair(rows @ w_gu[e, :f_dim].t(), rows @ w_gu[e, f_dim:].t()).to(dtype)
+                                sub_out[cur_o : cur_o + n] = hidden @ w_dn[e].t()
+                            cur_o += n
+                    if is_full_head:
+                        head_outs_gpu[b].index_add_(0, sub_toks[tok_start : tok_start + n_tok], sub_out.float() * sub_wts[tok_start : tok_start + n_tok, None])
+                    else:
+                        acc_gpu = head_accums[h][b].to(dev)
+                        acc_gpu.index_add_(0, sub_toks[tok_start : tok_start + n_tok], sub_out.float() * sub_wts[tok_start : tok_start + n_tok, None])
+                        head_accums[h][b] = acc_gpu.cpu()
+                        del acc_gpu
+                    del head_x_b, sub_in, sub_out
+                if not use_4bit_cuda:
+                    del w_gu, w_dn
+
+            if is_full_head and head_outs_gpu is not None:
+                for b in range(B):
+                    clip_heads[b][h].copy_(head_outs_gpu[b].to(dtype), non_blocking=True)
+                if dev.type == "cuda":
+                    torch.cuda.current_stream(dev).synchronize()
+                del head_outs_gpu
+            elif local_e1 == E and h in head_accums:
+                acc_list = head_accums.pop(h)
+                for b in range(B):
+                    clip_heads[b][h].copy_(acc_list[b].to(dtype))
+                del acc_list
+
+    def _maybe_skip_moe_batch(self, hiddens_cpu: list[Tensor]) -> list[Tensor] | None:
+        if self.cache_mode not in _CACHE_PRESETS or self._moe_first is None or self._moe_last is None:
+            return None
+        warmup, tail, max_consec, thr_default = _CACHE_PRESETS[self.cache_mode]
+        thr = thr_default if self.cache_threshold_override is None else float(self.cache_threshold_override)
+        step = self._step_idx
+        if not (
+            step >= warmup
+            and step < (self.total_steps - tail)
+            and self._consec_skips < max_consec
+            and self._batch_prev_h2_cpu is not None
+            and self._batch_prev_r_cpu is not None
+            and len(self._batch_prev_h2_cpu) == len(hiddens_cpu)
+        ):
+            return None
+        deltas = [
+            float((h.float() - ph.float()).abs().mean() / ph.float().abs().mean().clamp(min=1e-6))
+            for h, ph in zip(hiddens_cpu, self._batch_prev_h2_cpu)
+        ]
+        max_delta = max(deltas)
+        if max_delta > thr:
+            return None
+        self._drain_prefetches()
+        self._consec_skips += 1
+        self._total_skips += 1
+        print(
+            f"[MAGI2-W4A8]   Step {step + 1:02d}/{self.total_steps:02d}: Batch First-Block Cache HIT "
+            f"(max_h2_delta={max_delta:.4f} <= {thr:.3f}, skip {self._moe_first}..{self._moe_last} for {len(hiddens_cpu)} clips, skips={self._total_skips})",
+            flush=True,
+        )
+        out: list[Tensor] = []
+        for b, h in enumerate(hiddens_cpu):
+            r_pred = self._batch_prev_r_cpu[b].float()
+            if self.cache_alpha != 0.0 and self._batch_prev2_r_cpu is not None:
+                r_pred = r_pred + self.cache_alpha * (r_pred - self._batch_prev2_r_cpu[b].float())
+            out.append((h.float() + r_pred).to(h.dtype))
+        return out
+
+    @torch.inference_mode()
+    def run_batched_step(self, hiddens_cpu: list[Tensor], rope: Tensor, ctx) -> list[Tensor]:
+        """Run all B clips through layers 0..39 loading each layer/head from SSD ONCE per step (~0 extra VRAM)."""
+        from inference.model.magi2 import HyperConnection  # type: ignore
+
+        B = len(hiddens_cpu)
+        total_layers = len(self.model.block.layers)
+        cache_on = self.cache_mode in _CACHE_PRESETS and self._moe_first is not None and self._moe_last is not None
+        dev = self.device
+        sizes = list(ctx.sizes)
+        if not self._first_step_done:
+            self._first_step_t0 = time.time()
+
+        cur_h2_batch: list[Tensor] | None = None
+        skip_moe = False
+        pin_ok = dev.type == "cuda"
+        # Reuse pre-allocated pinned CPU head buffers across all 36 MoE layers (eliminates 30x unpinned D2H stall!)
+        if not hasattr(self, "_batch_head_bufs"):
+            self._batch_head_bufs: list[Tensor] = []
+        idx = 0
+        while idx < total_layers:
+            if self.interrupt_cb is not None:
+                self.interrupt_cb()
+            if cache_on and idx == self._moe_first:
+                skipped = self._maybe_skip_moe_batch(hiddens_cpu)
+                if skipped is not None:
+                    for b in range(B):
+                        hiddens_cpu[b].copy_(skipped[b])
+                    skip_moe = True
+                    for s_i in range(self._moe_first, self._moe_last + 1):
+                        if self.layer_progress_cb is not None:
+                            self.layer_progress_cb(s_i + 1, total_layers)
+                    idx = self._moe_last + 1
+                    continue
+                cur_h2_batch = [h.to(dtype=torch.bfloat16).clone() for h in hiddens_cpu]
+                self._consec_skips = 0
+
+            layer = self.model.block.layers[idx]
+            orig_fwd = layer.__dict__.get("_magi2_orig_fwd")
+            if orig_fwd is None:
+                orig_fwd = layer.forward.__closure__[0].cell_contents if layer.forward.__closure__ else layer.forward
+            self._load_layer(idx)
+            try:
+                if hasattr(layer.mlp, "moe_mlp"):
+                    moe = layer.mlp.moe_mlp
+                    markers = self._layer_markers.get(idx, {})
+                    clip_heads: list[Tensor] = []
+                    clip_probs: list[Tensor] = []
+                    clip_ids: list[Tensor] = []
+                    # Pass 1: attention + pre-MLP + router (1 clip on GPU at a time, pinned async D2H/H2D -> 30x faster!)
+                    for b in range(B):
+                        h_gpu = hiddens_cpu[b].to(dev, non_blocking=pin_ok)
+                        S = h_gpu.shape[0]
+                        s = h_gpu.view(S, layer.n, -1)
+                        h_post_a, h_res_a, inp_a = layer.mhc_attn.pre(s, ctx)
+                        s = HyperConnection.post(s, layer.attention(inp_a, rope, ctx), h_post_a, h_res_a)
+                        hiddens_cpu[b].copy_(s.reshape(S, -1), non_blocking=pin_ok)
+                        _, _, inp_m = layer.mhc_mlp.pre(s, ctx)
+                        x_norm = layer.mlp.pre_norm(inp_m, sizes)
+                        heads = layer.mlp.split_linear(x_norm).view(S, moe.num_heads, moe.d_head)
+                        probs, ids = moe._route(heads)
+                        # Store contiguous head-major [H, S, d] in reusable pinned CPU buffer
+                        want_shape = (moe.num_heads, S, moe.d_head)
+                        if len(self._batch_head_bufs) <= b or self._batch_head_bufs[b].shape != want_shape or self._batch_head_bufs[b].dtype != heads.dtype:
+                            buf_b = torch.empty(want_shape, dtype=heads.dtype, device="cpu", pin_memory=pin_ok)
+                            if len(self._batch_head_bufs) <= b:
+                                self._batch_head_bufs.append(buf_b)
+                            else:
+                                self._batch_head_bufs[b] = buf_b
+                        self._batch_head_bufs[b].copy_(heads.permute(1, 0, 2).contiguous(), non_blocking=pin_ok)
+                        clip_heads.append(self._batch_head_bufs[b])
+                        clip_probs.append(probs.detach().cpu())
+                        clip_ids.append(ids.detach().cpu())
+                        del h_gpu, s, h_post_a, h_res_a, inp_a, inp_m, x_norm, heads, probs, ids
+                    if pin_ok:
+                        torch.cuda.current_stream(dev).synchronize()
+
+                    # Pass 2: shared MoE head streaming (1 SSD read + 1 Triton unpack for ALL B clips!)
+                    self._run_moe_heads_batched(idx, moe, markers, clip_heads, clip_probs, clip_ids)
+                    del clip_probs, clip_ids
+
+                    # Pass 3: merge + shared/modality FFN + mhc_mlp.post (1 clip on GPU at a time, pinned async!)
+                    for b in range(B):
+                        h_gpu = hiddens_cpu[b].to(dev, non_blocking=pin_ok)
+                        S = h_gpu.shape[0]
+                        s = h_gpu.view(S, layer.n, -1)
+                        h_post_m, h_res_m, inp_m = layer.mhc_mlp.pre(s, ctx)
+                        x_norm = layer.mlp.pre_norm(inp_m, sizes)
+                        moe_hsd = clip_heads[b].to(dev, non_blocking=pin_ok)
+                        moe_flat = moe_hsd.permute(1, 0, 2).contiguous().reshape(S, -1)
+                        del moe_hsd
+                        routed = self._run_chunked_moe_mlp_tail(layer.mlp, x_norm, moe_flat, sizes)
+                        s = HyperConnection.post(s, routed, h_post_m, h_res_m)
+                        hiddens_cpu[b].copy_(s.reshape(S, -1), non_blocking=pin_ok)
+                        del h_gpu, s, h_post_m, h_res_m, inp_m, x_norm, moe_flat, routed
+                    if pin_ok:
+                        torch.cuda.current_stream(dev).synchronize()
+                    del clip_heads
+                else:
+                    # Dense layer (0, 1, 38, 39): run all B clips while weights are loaded!
+                    for b in range(B):
+                        h_gpu = hiddens_cpu[b].to(dev, non_blocking=pin_ok)
+                        out_gpu = orig_fwd(h_gpu, rope, ctx)
+                        hiddens_cpu[b].copy_(out_gpu, non_blocking=pin_ok)
+                        del h_gpu, out_gpu
+                    if pin_ok:
+                        torch.cuda.current_stream(dev).synchronize()
+            finally:
+                self._unload_layer(idx)
+
+            if cache_on and idx == self._moe_last and not skip_moe and cur_h2_batch is not None:
+                r_batch = [(hiddens_cpu[b].float() - cur_h2_batch[b].float()).to(torch.bfloat16) for b in range(B)]
+                self._batch_prev_h2_cpu = cur_h2_batch
+                cur_h2_batch = None
+                self._batch_prev2_r_cpu = self._batch_prev_r_cpu if self.cache_alpha != 0.0 else None
+                self._batch_prev_r_cpu = r_batch
+
+            if self.layer_progress_cb is not None:
+                self.layer_progress_cb(idx + 1, total_layers)
+            if not self._first_step_done and ((idx + 1) % 10 == 0 or idx + 1 == total_layers):
+                elapsed = time.time() - (self._first_step_t0 or time.time())
+                vram_cur = torch.cuda.memory_allocated(dev) / (1024**3) if dev.type == "cuda" else 0.0
+                vram_pk = torch.cuda.max_memory_allocated(dev) / (1024**3) if dev.type == "cuda" else 0.0
+                print(
+                    f"[MAGI2-W4A8]   Step 1 layer {idx + 1:02d}/{total_layers:02d} ({elapsed:.1f}s elapsed, batch={B}) | "
+                    f"VRAM={vram_cur:.2f}/{vram_pk:.2f} GiB | cached={len(self._layer_moe_vram)} VRAM / {len(self._layer_moe_ram)} RAM",
+                    flush=True,
+                )
+                if idx + 1 == total_layers:
+                    self._first_step_done = True
+            idx += 1
+
+        self._step_idx += 1
+        return hiddens_cpu
