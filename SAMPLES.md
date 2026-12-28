@@ -5,27 +5,6 @@
 
 ---
 
-## Reference-to-video with one and two portraits
-
-[![Reference portraits alongside the two generated scenes](assets/samples/r2v_comparison.jpg)](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/r2v/r2v_comparison.mp4)
-
-[Watch both scenes with their reference images](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/r2v/r2v_comparison.mp4) · [ComfyUI workflow](https://github.com/alisson-anjos/MAGI-2-ComfyUI/blob/main/examples/r2v_low_vram.json)
-
-Both scenes use 640 × 352, 12.5 fps, 16 steps and Turbo (1.9x) cache. The comparison plays each scene with its original sound.
-
-### [Dinner can wait](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/r2v/r2v_grandpa_trex.mp4) · seed 42
-
-- [ref_1 — ref_grandpa.jpg](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/r2v/ref_grandpa.jpg)
-
-> In a sunny cozy kitchen, ref_1 calmly stirs a steaming pot of stew on the stove until a glowing blue interdimensional portal rips open right outside the kitchen window and a colossal photorealistic T-Rex pokes its huge scaly head inside, roaring loudly for food. Completely unfazed and annoyed, ref_1 turns around, bonks the T-Rex lightly on the nose with his wooden spoon, and shouts firmly in a clear humorous voice: 'Hey! Dinner is not ready yet! Wait outside!' The giant T-Rex whimpers awkwardly and pulls back. Dynamic handheld 35mm cinema camera, natural sunlit kitchen lighting, crisp details, clear realistic spoken English voice, deep dinosaur roar and whimper, sizzling pot, stereo audio. No background music.
-
-### [Do NOT touch that button](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/r2v/r2v_grandma_cat_spaceship.mp4) · seed 77
-
-- [ref_1 — ref_grandma.jpg](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/r2v/ref_grandma.jpg)
-- [ref_2 — ref_cat_ceo.jpg](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/r2v/ref_cat_ceo.jpg)
-
-> Inside a chaotic neon-lit sci-fi spaceship bridge with flashing red alarms and sparking control panels, ref_1 frantically points at a giant glowing red self-destruct button on the console while shouting in a panicked clear voice: 'Do NOT touch that button! We will blow up the whole galaxy!' Sitting calmly right beside the console, ref_2 maintains unbroken deadpan eye contact with ref_1, slowly raises one tiny suited paw, and deliberately presses the big red button anyway. Alarms go wild, confetti and harmless sparks burst from the ceiling as ref_1 stares in utter disbelief. Cinematic 35mm live-action comedy lighting, crisp details, clear realistic spoken English voice, loud sci-fi klaxon alarms, mechanical button click, pop of confetti and sparks in stereo audio. No background music.
-
 ## 1. 12-Second Multi-Shot Crossover — Goku Kamehameha vs Will Smith
 
 Single-pass `12.24s` (`153 frames`, `35,368` tokens) anime + photorealistic live-action sequence generated with **`W4A16` audio/text outlier protection** and **modality-aware First-Block Cache (`Turbo 1.9x`)**.
@@ -98,6 +77,18 @@ End-to-end runs using the ComfyUI R2V nodes (`MAGI2W4A8ReferenceMedia` → `MAGI
 | **Peak VRAM / RAM** | `73.34 GiB` / `105.54 GiB` | `74.98 GiB` / `107.76 GiB` |
 | **Decode (`TurboVAED` + `EAR_VAE`)** | `3.52 GiB` VRAM | `3.52 GiB` VRAM |
 | **Audio Health** | `-22.3 dB` mean / `-5.7 dB` peak | `-20.1 dB` mean / `-5.6 dB` peak |
+
+[Watch both scenes with their reference images](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/r2v/r2v_comparison.mp4) · [ComfyUI workflow](https://github.com/alisson-anjos/MAGI-2-ComfyUI/blob/main/examples/r2v_low_vram.json)
+
+### [Dinner can wait](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/r2v/r2v_grandpa_trex.mp4) · seed 42
+
+- [ref_1 — ref_grandpa.jpg](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/r2v/ref_grandpa.jpg)
+
+### [Do NOT touch that button](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/r2v/r2v_grandma_cat_spaceship.mp4) · seed 77
+
+- [ref_1 — ref_grandma.jpg](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/r2v/ref_grandma.jpg)
+
+- [ref_2 — ref_cat_ceo.jpg](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/r2v/ref_cat_ceo.jpg)
 
 <details>
 <summary><strong>Exact R2V Prompts</strong></summary>
