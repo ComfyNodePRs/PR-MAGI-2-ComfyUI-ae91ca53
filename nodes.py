@@ -367,6 +367,10 @@ class MAGI2W4A8Sampler:
                 "sigmas": ("SIGMAS", {
                     "tooltip": "Optional native ComfyUI SIGMAS wire (e.g. BasicScheduler, BetaSamplingScheduler, SplitSigmas). Overrides steps & scheduler.",
                 }),
+                "attention_backend": (["Default", "Flash H8", "SageAttention", "Sol Sparse"], {
+                    "default": "Default",
+                    "tooltip": "Default keeps native attention. Flash H8 reduces temporary VRAM. SageAttention 2 and experimental Comfy Kitchen Sol Sparse approximate attention and may alter motion or audio.",
+                }),
                 "ref_latents": ("MAGI2_REF_LATENTS", {
                     "tooltip": "Optional encoded R2V references from MAGI-2 W4A8 · Encode References (R2V).",
                 }),
@@ -400,6 +404,7 @@ class MAGI2W4A8Sampler:
         sampler=None,
         sigmas=None,
         ref_latents=None,
+        attention_backend="Default",
     ):
         from .backend.pipeline import sample_latents
 
@@ -423,6 +428,7 @@ class MAGI2W4A8Sampler:
                 sampler_name=sampler_name, scheduler=scheduler,
                 video_shift=float(video_shift), audio_shift=float(audio_shift),
                 sampler=sampler, sigmas=sigmas, ref_latents=ref_latents,
+                attention_backend=attention_backend,
             ),
         )
 

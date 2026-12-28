@@ -94,6 +94,8 @@ def ensure_magi2_imports(magi2_code_dir: Path | str) -> None:
         if injected_stub or getattr(sys.modules.get("flash_attn"), "flash_attn_func", None) is None:
             magi2_mod.attention_with_sinks = attention_with_sinks_sdpa
             ear_vae_mod.flash_attn_func = _sdpa_flash_attn_func
+        from .attention import dispatch
+        magi2_mod.attention_with_sinks = dispatch(magi2_mod.attention_with_sinks)
         magi2_mod._magi2_w4a8_sinks_patched = True
 
     if not getattr(magi2_mod, "_magi2_w4a8_mhc_patched", False):
@@ -746,6 +748,7 @@ def sample_latents(
     sampler=None,
     sigmas=None,
     ref_latents: dict | None = None,
+    attention_backend: str = "Default",
 ) -> dict:
     """Run joint video + stereo audio denoising with layer-streamed W4A8 MAGI-2."""
     code_dir: Path = model_bundle["code_dir"]
@@ -882,7 +885,10 @@ def sample_latents(
     seq_lens = [s.valid for s in seqs_unique]
     tok_desc = str(seq_lens[0]) if len(set(seq_lens)) == 1 else f"{min(seq_lens)}-{max(seq_lens)} (var)"
     print(f"[MAGI2-W4A8] Denoising {tok_desc} tokens (batch={batch_n}, prompts={len(seqs_unique)}) ...", flush=True)
+    from .attention import backend
+    attention_token = backend.set(attention_backend)
     try:
+        print(f"[MAGI2-W4A8] Attention: {attention_backend}", flush=True)
         if use_official_euler and batch_n == 1:
             video_lat, audio_lat = denoise(
                 model,
@@ -1093,6 +1099,7 @@ def sample_latents(
             audio_cpus = [a.detach().cpu() for a in audios]
             del videos, audios, ropes_u, ctxs_u, trows_u, ropes, ctxs, text_rows_list
     finally:
+        backend.reset(attention_token)
         wrapper.close()
         del clip_seqs, seqs_unique, model, wrapper
         free_memory(device, unload_models=False)
