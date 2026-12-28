@@ -11,7 +11,7 @@ from typing import Callable
 import torch
 from torch import Tensor
 
-from .pread_safetensors import PreadSafetensors
+from .pread_safetensors import AlignedPinnedBuffer, PreadSafetensors
 
 try:
     import triton
@@ -438,9 +438,11 @@ class StreamingMagi2Wrapper:
         fast_grouped_mm: bool = True,
         interrupt_cb: Callable[[], None] | None = None,
         layer_progress_cb: Callable[[int, int], None] | None = None,
+        direct_io: bool = True,
     ) -> None:
         self.model = model
-        self.reader = PreadSafetensors(safetensors_path)
+        self.direct_io = bool(direct_io)
+        self.reader = PreadSafetensors(safetensors_path, direct_io=self.direct_io)
         self.device = device
         self.ram_cache_bytes = int(max(0.0, ram_cache_gb) * (1024**3))
         self.vram_cache_bytes = int(max(0.0, vram_cache_gb) * (1024**3))
@@ -470,9 +472,19 @@ class StreamingMagi2Wrapper:
         self._layer_moe_vram_bytes = 0
         self._layer_moe_ram: dict[int, dict[str, Tensor | None]] = {}
         self._layer_moe_ram_bytes = 0
+        self._layer_non_moe_cache: dict[int, dict[str, Tensor]] = {}
+        self._layer_non_moe_cache_bytes = 0
         self._copy_stream = torch.cuda.Stream(device=device) if device.type == "cuda" else None
+        self._slot_events: list[torch.cuda.Event | None] = (
+            [torch.cuda.Event(), torch.cuda.Event()] if device.type == "cuda" else [None, None]
+        )
+        self._slot_pending: list[bool] = [False, False]
         self._io_pool = ThreadPoolExecutor(max_workers=1) if self.prefetch else None
+        self._non_moe_pool = ThreadPoolExecutor(max_workers=1) if self.prefetch else None
+        self._next_non_moe_fut = None
+        self._next_non_moe_idx: int | None = None
         self._pinned_stage: list[dict[str, Tensor]] = []
+        self._direct_stage: list[dict[str, AlignedPinnedBuffer]] = []
         self._layer_keys: dict[int, list[str]] = {}
         self._layer_markers: dict[int, dict[str, dict]] = {}
         self._orig_linear_forwards: dict[tuple[int, str], Callable] = {}
@@ -498,26 +510,44 @@ class StreamingMagi2Wrapper:
         self._install_layer_wrappers()
 
     def close(self) -> None:
+        if self._next_non_moe_fut is not None:
+            try:
+                self._next_non_moe_fut.result()
+            except Exception:
+                pass
+            self._next_non_moe_fut = None
+            self._next_non_moe_idx = None
         if self._io_pool is not None:
             self._io_pool.shutdown(wait=True)
             self._io_pool = None
+        if self._non_moe_pool is not None:
+            self._non_moe_pool.shutdown(wait=True)
+            self._non_moe_pool = None
+        self._slot_pending = [False, False]
         self._pinned_stage.clear()
+        for slot_map in self._direct_stage:
+            for abuf in slot_map.values():
+                abuf.release()
+        self._direct_stage.clear()
         self._layer_moe_vram.clear()
         self._layer_moe_ram.clear()
+        self._layer_non_moe_cache.clear()
         self._layer_moe_vram_bytes = 0
         self._layer_moe_ram_bytes = 0
+        self._layer_non_moe_cache_bytes = 0
         self._orig_linear_forwards.clear()
         self._orig_mlp_forwards.clear()
         self.reader.close()
 
     def _read_moe_pack(self, gu_prefix: str, dn_prefix: str) -> dict[str, Tensor | None]:
+        read_big = self.reader.read_tensor_direct if self.reader.has_direct_io else (lambda n: self.reader.read_tensor(n, "cpu"))
         return {
-            "gu_q": self.reader.read_tensor(f"{gu_prefix}.weight", "cpu"),
-            "gu_sr": self.reader.read_tensor(f"{gu_prefix}.weight_s_rel", "cpu"),
+            "gu_q": read_big(f"{gu_prefix}.weight"),
+            "gu_sr": read_big(f"{gu_prefix}.weight_s_rel"),
             "gu_sc": self.reader.read_tensor(f"{gu_prefix}.weight_s_channel", "cpu"),
             "gu_cb": self.reader.read_tensor(f"{gu_prefix}.weight_codebook", "cpu") if f"{gu_prefix}.weight_codebook" in self.reader else None,
-            "dn_q": self.reader.read_tensor(f"{dn_prefix}.weight", "cpu"),
-            "dn_sr": self.reader.read_tensor(f"{dn_prefix}.weight_s_rel", "cpu"),
+            "dn_q": read_big(f"{dn_prefix}.weight"),
+            "dn_sr": read_big(f"{dn_prefix}.weight_s_rel"),
             "dn_sc": self.reader.read_tensor(f"{dn_prefix}.weight_s_channel", "cpu"),
             "dn_cb": self.reader.read_tensor(f"{dn_prefix}.weight_codebook", "cpu") if f"{dn_prefix}.weight_codebook" in self.reader else None,
         }
@@ -562,6 +592,21 @@ class StreamingMagi2Wrapper:
             "dn_sr": f"{dn_prefix}.weight_s_rel",
             "dn_sc": f"{dn_prefix}.weight_s_channel",
         }
+        if self.reader.has_direct_io:
+            while len(self._direct_stage) <= slot:
+                self._direct_stage.append({})
+            dstage = self._direct_stage[slot]
+            pin = self.device.type == "cuda"
+            reqs = []
+            klist = list(keys.keys())
+            for k in klist:
+                abuf = dstage.get(k)
+                if abuf is None:
+                    abuf = AlignedPinnedBuffer(pin_memory=pin)
+                    dstage[k] = abuf
+                reqs.append((keys[k], e0, e1, abuf))
+            tensors = self.reader.read_slice0_batch_direct(reqs)
+            return dict(zip(klist, tensors))
         if self.prefetch:
             while len(self._pinned_stage) <= slot:
                 self._pinned_stage.append({})
@@ -613,7 +658,7 @@ class StreamingMagi2Wrapper:
                     est_bytes += b1 - b0
 
         can_vram = want_vram and (self._layer_moe_vram_bytes + est_bytes <= self.vram_cache_bytes)
-        can_ram = want_ram and (self._layer_moe_ram_bytes + est_bytes <= self.ram_cache_bytes)
+        can_ram = want_ram and (self._layer_moe_ram_bytes + self._layer_non_moe_cache_bytes + est_bytes <= self.ram_cache_bytes)
         if not can_vram and not can_ram:
             return None, gu_cb, dn_cb
 
@@ -628,24 +673,25 @@ class StreamingMagi2Wrapper:
             self._layer_moe_vram_bytes += item_bytes
             return gpu_pack, gpu_pack["gu_cb"], gpu_pack["dn_cb"]
 
-        if can_ram and self._layer_moe_ram_bytes + item_bytes <= self.ram_cache_bytes:
-            # Double-check free RAM before retaining ~6.6 GiB clone (leave 8 GiB headroom)
+        if can_ram and self._layer_moe_ram_bytes + self._layer_non_moe_cache_bytes + item_bytes <= self.ram_cache_bytes:
+            # Double-check free RAM before retaining ~6.6 GiB layer (leave 8 GiB headroom)
             avail = _mem_available_bytes()
             if avail is None or avail - item_bytes >= 8 * (1024**3):
-                ram_pack = {k: (v.clone() if v is not None else None) for k, v in pack.items()}
+                # When read via O_DIRECT, tensors are already standalone CPU RAM (no duplicate clone needed!)
+                ram_pack = pack if self.reader.has_direct_io else {k: (v.clone() if v is not None else None) for k, v in pack.items()}
                 self._layer_moe_ram[layer_idx] = ram_pack
                 self._layer_moe_ram_bytes += item_bytes
                 return ram_pack, gu_cb, dn_cb
 
         return None, gu_cb, dn_cb
 
-    def _to_gpu_async(self, batch: dict[str, Tensor]) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor]:
+    def _to_gpu_async(self, batch: dict[str, Tensor], slot: int = 0) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor]:
         dev = self.device
         if batch["gu_q"].is_cuda:
             return batch["gu_q"], batch["gu_sr"], batch["gu_sc"], batch["dn_q"], batch["dn_sr"], batch["dn_sc"]
         if self._copy_stream is not None:
             with torch.cuda.stream(self._copy_stream):
-                return (
+                out = (
                     batch["gu_q"].to(dev, non_blocking=True),
                     batch["gu_sr"].to(dev, non_blocking=True),
                     batch["gu_sc"].to(dev, non_blocking=True),
@@ -653,6 +699,11 @@ class StreamingMagi2Wrapper:
                     batch["dn_sr"].to(dev, non_blocking=True),
                     batch["dn_sc"].to(dev, non_blocking=True),
                 )
+            ev = self._slot_events[slot]
+            if ev is not None:
+                ev.record(self._copy_stream)
+                self._slot_pending[slot] = True
+            return out
         return (
             batch["gu_q"].to(dev),
             batch["gu_sr"].to(dev),
@@ -662,6 +713,76 @@ class StreamingMagi2Wrapper:
             batch["dn_sc"].to(dev),
         )
 
+    def _wait_slot(self, slot: int) -> None:
+        if slot < len(self._slot_pending) and self._slot_pending[slot]:
+            ev = self._slot_events[slot]
+            if ev is not None:
+                ev.synchronize()
+            self._slot_pending[slot] = False
+
+    def _read_non_moe_dict(self, layer_idx: int) -> dict[str, Tensor]:
+        markers = self._layer_markers.get(layer_idx, {})
+        skip: set[str] = set()
+        for prefix in markers:
+            local_prefix = prefix.split(f"block.layers.{layer_idx}.", 1)[1]
+            if local_prefix.endswith(("moe_mlp.W_gate_up", "moe_mlp.W_down")):
+                for sfx in ("weight", "weight_s_rel", "weight_s_channel", "weight_codebook", "comfy_quant"):
+                    skip.add(f"{prefix}.{sfx}")
+            else:
+                skip.add(f"{prefix}.comfy_quant")
+        use_direct = self.reader.has_direct_io
+        out: dict[str, Tensor] = {}
+        for key in self._layer_keys.get(layer_idx, ()):
+            if key in skip:
+                continue
+            out[key] = self.reader.read_tensor_direct(key) if use_direct else self.reader.read_tensor(key, "cpu")
+        return out
+
+    def _get_non_moe_dict(self, layer_idx: int) -> dict[str, Tensor]:
+        cached = self._layer_non_moe_cache.get(layer_idx)
+        if cached is not None:
+            return cached
+
+        if self._next_non_moe_fut is not None and self._next_non_moe_idx == layer_idx:
+            data = self._next_non_moe_fut.result()
+            self._next_non_moe_fut = None
+            self._next_non_moe_idx = None
+        else:
+            if self._next_non_moe_fut is not None:
+                try:
+                    self._next_non_moe_fut.result()
+                except Exception:
+                    pass
+                self._next_non_moe_fut = None
+                self._next_non_moe_idx = None
+            data = self._read_non_moe_dict(layer_idx)
+
+        # Cache dense layers (1.75 GiB) + MoE non-MoE weights (8.32 GiB) in RAM when RAM cache is enabled
+        if self.ram_cache_bytes > 0:
+            item_bytes = sum(_tensor_bytes(v) for v in data.values())
+            if self._layer_non_moe_cache_bytes + item_bytes <= self.ram_cache_bytes:
+                avail = _mem_available_bytes()
+                if avail is None or avail - item_bytes >= 8 * (1024**3):
+                    # Also reserve against MoE RAM cache budget so total stays within ram_cache_bytes
+                    if self._layer_moe_ram_bytes + self._layer_non_moe_cache_bytes + item_bytes <= self.ram_cache_bytes:
+                        self._layer_non_moe_cache[layer_idx] = (
+                            data if self.reader.has_direct_io else {k: v.clone() for k, v in data.items()}
+                        )
+                        self._layer_non_moe_cache_bytes += item_bytes
+                        return self._layer_non_moe_cache[layer_idx]
+        return data
+
+    def _prefetch_next_non_moe(self, next_idx: int) -> None:
+        if (
+            self._non_moe_pool is None
+            or next_idx >= len(self.model.block.layers)
+            or next_idx in self._layer_non_moe_cache
+            or self._next_non_moe_idx == next_idx
+        ):
+            return
+        self._next_non_moe_idx = next_idx
+        self._next_non_moe_fut = self._non_moe_pool.submit(self._read_non_moe_dict, next_idx)
+
     def _load_layer(self, layer_idx: int) -> None:
         import comfy_kitchen as ck
 
@@ -669,6 +790,8 @@ class StreamingMagi2Wrapper:
         markers = self._layer_markers.get(layer_idx, {})
         consumed: set[str] = set()
         use_cuda_w4a8 = self.device.type == "cuda"
+        non_moe = self._get_non_moe_dict(layer_idx)
+        dev = self.device
 
         for prefix, marker in markers.items():
             for suffix in ("weight", "weight_s_rel", "weight_s_channel", "weight_codebook", "comfy_quant"):
@@ -682,10 +805,11 @@ class StreamingMagi2Wrapper:
                 raise RuntimeError(f"Unsupported quantization format '{fmt}' at {prefix}")
             gs = int(marker.get("group_size", 16))
             rot = int(marker.get("convrot_groupsize", 256))
-            q = self.reader.read_tensor(f"{prefix}.weight", self.device)
-            sr = self.reader.read_tensor(f"{prefix}.weight_s_rel", self.device)
-            sc = self.reader.read_tensor(f"{prefix}.weight_s_channel", self.device)
-            cb = self.reader.read_tensor(f"{prefix}.weight_codebook", self.device) if f"{prefix}.weight_codebook" in self.reader else None
+            q = non_moe[f"{prefix}.weight"].to(dev, non_blocking=False)
+            sr = non_moe[f"{prefix}.weight_s_rel"].to(dev, non_blocking=False)
+            sc = non_moe[f"{prefix}.weight_s_channel"].to(dev, non_blocking=False)
+            cb_t = non_moe.get(f"{prefix}.weight_codebook")
+            cb = cb_t.to(dev, non_blocking=False) if cb_t is not None else None
 
             if use_cuda_w4a8 and bits == 4:
                 mod = layer.get_submodule(local_prefix)
@@ -722,7 +846,7 @@ class StreamingMagi2Wrapper:
             if key in consumed:
                 continue
             local_key = key.split(f"block.layers.{layer_idx}.", 1)[1]
-            _set_module_param(layer, local_key, self.reader.read_tensor(key, self.device))
+            _set_module_param(layer, local_key, non_moe[key].to(dev, non_blocking=False))
 
         if hasattr(layer.mlp, "moe_mlp"):
             from inference.model.magi2 import swiglu7, swiglu7_pair  # type: ignore
@@ -774,6 +898,8 @@ class StreamingMagi2Wrapper:
                         tasks.append((h, base, base + E))
 
                 def _fetch_task_cpu(t_idx: int, slot: int) -> dict[str, Tensor]:
+                    # Wait until any prior CUDA DMA reading this slot's pinned buffer has finished!
+                    self._wait_slot(slot)
                     _, e0, e1 = tasks[t_idx]
                     return self._load_moe_batch_cpu(gu_prefix, dn_prefix, pack, e0, e1, slot)
 
@@ -781,14 +907,16 @@ class StreamingMagi2Wrapper:
                 pending_fut = None
                 cur_gpu = None
                 if is_vram_pack:
-                    pass
+                    self._prefetch_next_non_moe(layer_idx + 1)
                 elif io_pool is not None:
                     b0 = _fetch_task_cpu(0, 0)
-                    cur_gpu = self._to_gpu_async(b0)
+                    cur_gpu = self._to_gpu_async(b0, slot=0)
                     if len(tasks) > 1:
                         pending_fut = io_pool.submit(_fetch_task_cpu, 1, 1)
+                    else:
+                        self._prefetch_next_non_moe(layer_idx + 1)
                 else:
-                    cur_gpu = self._to_gpu_async(_fetch_task_cpu(0, 0))
+                    cur_gpu = self._to_gpu_async(_fetch_task_cpu(0, 0), slot=0)
 
                 # Precompute routed token lists per active head
                 # When Triton grouped MoE is active, rotate x[:, h] ONCE per head BEFORE index_select
@@ -828,17 +956,20 @@ class StreamingMagi2Wrapper:
                             torch.cuda.current_stream(dev).wait_stream(copy_stream)
                         gu_q, gu_sr, gu_sc, dn_q, dn_sr, dn_sc = cur_gpu
                         if t_idx + 1 < len(tasks):
+                            next_slot = (t_idx + 1) % 2
                             if pending_fut is not None:
                                 next_cpu = pending_fut.result()
-                                cur_gpu = self._to_gpu_async(next_cpu)
+                                cur_gpu = self._to_gpu_async(next_cpu, slot=next_slot)
                                 if t_idx + 2 < len(tasks):
                                     pending_fut = io_pool.submit(_fetch_task_cpu, t_idx + 2, t_idx % 2)
                                 else:
                                     pending_fut = None
+                                    self._prefetch_next_non_moe(layer_idx + 1)
                             else:
-                                cur_gpu = self._to_gpu_async(_fetch_task_cpu(t_idx + 1, 0))
+                                cur_gpu = self._to_gpu_async(_fetch_task_cpu(t_idx + 1, 0), slot=0)
                         else:
                             cur_gpu = None
+                            self._prefetch_next_non_moe(layer_idx + 1)
 
                     if sub_tokens_n == 0:
                         continue
@@ -1019,6 +1150,7 @@ class StreamingMagi2Wrapper:
                 return _chunked_mlp
 
             mlp_mod.forward = _make_chunked_mlp(mlp_mod)
+            self._prefetch_next_non_moe(layer_idx + 1)
 
     def _unload_layer(self, layer_idx: int) -> None:
         layer = self.model.block.layers[layer_idx]

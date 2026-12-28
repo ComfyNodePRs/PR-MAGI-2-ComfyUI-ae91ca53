@@ -69,6 +69,7 @@ def main() -> int:
     ap.add_argument("--tile-size", type=int, default=-1)
     ap.add_argument("--no-prefetch", action="store_true")
     ap.add_argument("--no-triton", action="store_true")
+    ap.add_argument("--no-direct-io", action="store_true")
     ap.add_argument("--output", required=True)
     args = ap.parse_args()
 
@@ -95,6 +96,7 @@ def main() -> int:
         fast_grouped_mm=not args.no_triton,
         ram_cache_gb=args.ram_cache_gb,
         vram_cache_gb=args.vram_cache_gb,
+        direct_io=not args.no_direct_io,
     )
     model_bundle = {"model_path": unet_path, "code_dir": code_dir, "swap": swap}
 

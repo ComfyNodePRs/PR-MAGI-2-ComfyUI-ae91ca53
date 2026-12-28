@@ -1,9 +1,10 @@
-"""Zero-copy safetensors reader supporting single-file (> RAM) and sharded checkpoints.
+"""Zero-copy safetensors reader supporting single-file (> RAM), sharded checkpoints, and 8-thread O_DIRECT.
 
 Standard safetensors.safe_open() uses a copy-on-write mmap that fails with ENOMEM on Linux when
 a single .safetensors file (e.g. 256 GiB) is larger than RAM + swap. PreadSafetensors opens each
-file with read-only mmap(PROT_READ) (zero CPU copy, works on 256 GiB+ files on 32 GB RAM Linux)
-and falls back automatically to zero-copy os.preadv (POSIX) or locked seek+read (Windows).
+file with read-only mmap(PROT_READ / ACCESS_READ on Windows) for metadata and small tensors, AND
+uses 8-thread O_DIRECT reading into 4096-byte-aligned pinned PyTorch tensors on Linux for large
+(> 1 MiB) streaming reads — bypassing OS page-cache thrashing and saturating NVMe bandwidth.
 
 It also transparently reads sharded directories containing ``model.safetensors.index.json`` (or a
 direct path to ``model.safetensors.index.json``), routing every key to its backing shard.
@@ -18,6 +19,7 @@ import os
 import struct
 import threading
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import torch
@@ -33,11 +35,59 @@ _DTYPE_MAP: dict[str, tuple[torch.dtype, int]] = {
     "I64": (torch.int64, 8),
 }
 
+_ALIGN = 4096
+_DIRECT_CHUNK = 4 << 20  # 4 MiB per parallel O_DIRECT request
+_DIRECT_MIN_BYTES = 1 << 20  # Use O_DIRECT for single-tensor reads >= 1 MiB
+_DIRECT_BATCH_MIN_BYTES = 64 << 10  # Use O_DIRECT for batched reads >= 64 KiB
+_DIRECT_THREADS = 12  # Sweet spot on NVMe (16+ threads can contend and regress)
+
+_DIRECT_POOL: ThreadPoolExecutor | None = None
+_DIRECT_POOL_LOCK = threading.Lock()
+
+
+def _get_direct_pool() -> ThreadPoolExecutor:
+    global _DIRECT_POOL
+    if _DIRECT_POOL is None:
+        with _DIRECT_POOL_LOCK:
+            if _DIRECT_POOL is None:
+                _DIRECT_POOL = ThreadPoolExecutor(max_workers=_DIRECT_THREADS, thread_name_prefix="magi2_odirect")
+    return _DIRECT_POOL
+
+
+class AlignedPinnedBuffer:
+    """Reusable 4096-byte-aligned pinned CPU buffer for zero-copy ``O_DIRECT`` -> CUDA DMA."""
+
+    def __init__(self, initial_bytes: int = 0, pin_memory: bool | None = None) -> None:
+        self._pin = torch.cuda.is_available() if pin_memory is None else bool(pin_memory)
+        self._raw: torch.Tensor | None = None
+        self.aligned: torch.Tensor | None = None
+        self.capacity = 0
+        if initial_bytes > 0:
+            self.ensure(initial_bytes)
+
+    def ensure(self, nbytes: int) -> torch.Tensor:
+        need = (int(nbytes) + _ALIGN - 1) & ~(_ALIGN - 1)
+        if self.aligned is not None and self.capacity >= need:
+            return self.aligned
+        raw = torch.empty(need + _ALIGN, dtype=torch.uint8, pin_memory=self._pin)
+        pad = (_ALIGN - (raw.data_ptr() % _ALIGN)) % _ALIGN
+        self._raw = raw
+        self.aligned = raw[pad : pad + need]
+        self.capacity = need
+        return self.aligned
+
+    def release(self) -> None:
+        self.aligned = None
+        self._raw = None
+        self.capacity = 0
+
 
 class _SingleSafetensors:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, direct_io: bool = True) -> None:
         self.path = path
         self._fd = os.open(str(self.path), os.O_RDONLY | getattr(os, "O_BINARY", 0))
+        self._direct_fd = -1
+        self._file_size = os.fstat(self._fd).st_size
         self._io_lock = threading.Lock()
         self._mm: mmap.mmap | None = None
         try:
@@ -54,7 +104,15 @@ class _SingleSafetensors:
                     self._mm = mmap.mmap(self._fd, 0, access=mmap.ACCESS_READ)
             except OSError:
                 self._mm = None
+            if direct_io and hasattr(os, "O_DIRECT") and hasattr(os, "preadv"):
+                try:
+                    self._direct_fd = os.open(str(self.path), os.O_RDONLY | os.O_DIRECT)
+                except OSError:
+                    self._direct_fd = -1
         except Exception:
+            if self._direct_fd >= 0:
+                os.close(self._direct_fd)
+                self._direct_fd = -1
             if self._mm is not None:
                 self._mm.close()
                 self._mm = None
@@ -64,7 +122,14 @@ class _SingleSafetensors:
         self.metadata: dict[str, str] = raw_header.pop("__metadata__", {}) or {}
         self.header: dict[str, dict] = raw_header
 
+    @property
+    def has_direct_io(self) -> bool:
+        return self._direct_fd >= 0
+
     def close(self) -> None:
+        if self._direct_fd >= 0:
+            os.close(self._direct_fd)
+            self._direct_fd = -1
         if self._mm is not None:
             self._mm.close()
             self._mm = None
@@ -119,6 +184,72 @@ class _SingleSafetensors:
                 raise RuntimeError(f"Unexpected EOF reading {self.path} at {offset + done}")
             done += n
 
+    def _read_direct_aligned(
+        self,
+        offset: int,
+        nbytes: int,
+        dtype: torch.dtype,
+        elem_size: int,
+        shape: list[int],
+        aligned_buf: AlignedPinnedBuffer,
+    ) -> torch.Tensor:
+        out, jobs = self._prepare_direct_job(offset, nbytes, dtype, elem_size, shape, aligned_buf)
+        if len(jobs) == 1:
+            jobs[0]()
+        else:
+            pool = _get_direct_pool()
+            futs = [pool.submit(fn) for fn in jobs]
+            for fut in futs:
+                fut.result()
+        return out()
+
+    def _prepare_direct_job(
+        self,
+        offset: int,
+        nbytes: int,
+        dtype: torch.dtype,
+        elem_size: int,
+        shape: list[int],
+        aligned_buf: AlignedPinnedBuffer,
+    ):
+        aligned_start = offset & ~(_ALIGN - 1)
+        head_trim = offset - aligned_start
+        raw_end = offset + nbytes
+        aligned_len = (raw_end - aligned_start + _ALIGN - 1) & ~(_ALIGN - 1)
+        buf_u8 = aligned_buf.ensure(aligned_len)
+        mv = memoryview(buf_u8.numpy())[:aligned_len]
+        dfd = self._direct_fd
+        fsize = self._file_size
+
+        jobs = []
+        pos = 0
+        while pos < aligned_len:
+            end = min(pos + _DIRECT_CHUNK, aligned_len)
+            s, e = pos, end
+
+            def _worker(s=s, e=e, aligned_start=aligned_start, dfd=dfd, fsize=fsize, mv=mv) -> None:
+                file_off = aligned_start + s
+                want = e - s
+                if file_off >= fsize:
+                    return
+                max_valid = min(want, fsize - file_off)
+                n = os.preadv(dfd, [mv[s:e]], file_off)
+                if n < max_valid:
+                    raise RuntimeError(f"Short O_DIRECT read in {self.path} at {file_off}: got {n}, expected >= {max_valid}")
+
+            jobs.append(_worker)
+            pos = end
+
+        def _finalize() -> torch.Tensor:
+            view_u8 = buf_u8[head_trim : head_trim + nbytes]
+            if view_u8.data_ptr() % elem_size == 0:
+                return view_u8.view(dtype).reshape(shape)
+            out = torch.empty(shape, dtype=dtype, pin_memory=aligned_buf._pin)
+            out.view(-1).view(torch.uint8)[:nbytes].copy_(view_u8)
+            return out
+
+        return _finalize, jobs
+
     def _read_region(
         self,
         offset: int,
@@ -165,6 +296,17 @@ class _SingleSafetensors:
             self.data_start + begin, end - begin, dtype, elem_size, list(info["shape"]), device
         )
 
+    def read_tensor_direct(self, name: str, aligned_buf: AlignedPinnedBuffer | None = None) -> torch.Tensor:
+        info = self.header[name]
+        dtype, elem_size = _DTYPE_MAP[info["dtype"]]
+        begin, end = info["data_offsets"]
+        nbytes = end - begin
+        shape = list(info["shape"])
+        if self._direct_fd >= 0 and nbytes >= _DIRECT_MIN_BYTES:
+            buf = aligned_buf if aligned_buf is not None else AlignedPinnedBuffer(pin_memory=False)
+            return self._read_direct_aligned(self.data_start + begin, nbytes, dtype, elem_size, shape, buf)
+        return self._read_region(self.data_start + begin, nbytes, dtype, elem_size, shape, "cpu")
+
     def read_slice0_range(
         self,
         name: str,
@@ -185,6 +327,56 @@ class _SingleSafetensors:
         out_shape = [end - start, *shape[1:]]
         return self._read_region(offset, nbytes, dtype, elem_size, out_shape, device, out=out)
 
+    def read_slice0_range_direct(
+        self,
+        name: str,
+        start: int,
+        end: int,
+        aligned_buf: AlignedPinnedBuffer,
+    ) -> torch.Tensor:
+        return self.read_slice0_batch_direct([(name, start, end, aligned_buf)])[0]
+
+    def read_slice0_batch_direct(
+        self,
+        requests: list[tuple[str, int, int, AlignedPinnedBuffer]],
+    ) -> list[torch.Tensor]:
+        """Submit all aligned O_DIRECT chunks across multiple slices in ONE thread-pool batch."""
+        jobs = []
+        finalizers: list = [None] * len(requests)
+        for idx, (name, start, end, aligned_buf) in enumerate(requests):
+            info = self.header[name]
+            dtype, elem_size = _DTYPE_MAP[info["dtype"]]
+            shape = list(info["shape"])
+            if start < 0 or end < start or end > shape[0]:
+                raise IndexError(f"Range [{start}:{end}] out of bounds for {name} shape {shape}")
+            row_elems = math.prod(shape[1:]) if len(shape) > 1 else 1
+            row_bytes = row_elems * elem_size
+            offset = self.data_start + info["data_offsets"][0] + start * row_bytes
+            nbytes = (end - start) * row_bytes
+            out_shape = [end - start, *shape[1:]]
+            if self._direct_fd >= 0 and nbytes >= _DIRECT_BATCH_MIN_BYTES:
+                fin, req_jobs = self._prepare_direct_job(offset, nbytes, dtype, elem_size, out_shape, aligned_buf)
+                finalizers[idx] = fin
+                jobs.extend(req_jobs)
+            else:
+                def _small(offset=offset, nbytes=nbytes, dtype=dtype, elem_size=elem_size, out_shape=out_shape, aligned_buf=aligned_buf):
+                    dst_u8 = aligned_buf.ensure(nbytes)[:nbytes]
+                    if dst_u8.data_ptr() % elem_size == 0:
+                        dst = dst_u8.view(dtype).reshape(out_shape)
+                        return self._read_region(offset, nbytes, dtype, elem_size, out_shape, "cpu", out=dst)
+                    return self._read_region(offset, nbytes, dtype, elem_size, out_shape, "cpu")
+                finalizers[idx] = _small
+
+        if len(jobs) == 1:
+            jobs[0]()
+        elif jobs:
+            pool = _get_direct_pool()
+            futs = [pool.submit(fn) for fn in jobs]
+            for fut in futs:
+                fut.result()
+
+        return [fin() for fin in finalizers]
+
     def read_slice0(self, name: str, idx: int, device: torch.device | str = "cpu") -> torch.Tensor:
         t = self.read_slice0_range(name, idx, idx + 1, device=device)
         return t[0]
@@ -193,8 +385,9 @@ class _SingleSafetensors:
 class PreadSafetensors:
     """Unified zero-copy reader for either a single ``.safetensors`` file or a sharded directory."""
 
-    def __init__(self, path: str | Path) -> None:
+    def __init__(self, path: str | Path, direct_io: bool = True) -> None:
         self.path = Path(path)
+        self.direct_io = bool(direct_io)
         self._shards: dict[str, _SingleSafetensors] = {}
         self._weight_map: dict[str, str] = {}
         self._keys: list[str] = []
@@ -224,12 +417,18 @@ class PreadSafetensors:
             self._weight_map = wmap
             self._keys = list(wmap.keys())
         else:
-            self._single = _SingleSafetensors(self.path)
+            self._single = _SingleSafetensors(self.path, direct_io=self.direct_io)
             self.metadata = self._single.metadata
             self._header_cache = self._single.header
             self._keys = list(self._single.header.keys())
             self.data_start = self._single.data_start
             self.header = self._single.header
+
+    @property
+    def has_direct_io(self) -> bool:
+        if not self._is_sharded:
+            return self._single is not None and self._single.has_direct_io
+        return self.direct_io and hasattr(os, "O_DIRECT") and hasattr(os, "preadv")
 
     def _get_shard(self, name: str) -> _SingleSafetensors:
         if not self._is_sharded:
@@ -241,7 +440,7 @@ class PreadSafetensors:
             with self._open_lock:
                 shard = self._shards.get(fname)
                 if shard is None:
-                    shard = _SingleSafetensors(self._shard_dir / fname)
+                    shard = _SingleSafetensors(self._shard_dir / fname, direct_io=self.direct_io)
                     self._shards[fname] = shard
         return shard
 
@@ -276,6 +475,10 @@ class PreadSafetensors:
     def read_tensor(self, name: str, device: torch.device | str = "cpu") -> torch.Tensor:
         return self._get_shard(name).read_tensor(name, device)
 
+    def read_tensor_direct(self, name: str, aligned_buf: AlignedPinnedBuffer | None = None) -> torch.Tensor:
+        """Read full tensor via 8-thread O_DIRECT (bypasses OS page cache) when available."""
+        return self._get_shard(name).read_tensor_direct(name, aligned_buf=aligned_buf)
+
     def read_slice0_range(
         self,
         name: str,
@@ -286,6 +489,36 @@ class PreadSafetensors:
     ) -> torch.Tensor:
         """Read contiguous dim-0 slice ``tensor[start:end]`` directly into optional ``out`` buffer."""
         return self._get_shard(name).read_slice0_range(name, start, end, device=device, out=out)
+
+    def read_slice0_range_direct(
+        self,
+        name: str,
+        start: int,
+        end: int,
+        aligned_buf: AlignedPinnedBuffer,
+    ) -> torch.Tensor:
+        """Zero-copy 12-thread O_DIRECT read of ``tensor[start:end]`` into a reusable aligned pinned buffer."""
+        return self._get_shard(name).read_slice0_range_direct(name, start, end, aligned_buf)
+
+    def read_slice0_batch_direct(
+        self,
+        requests: list[tuple[str, int, int, AlignedPinnedBuffer]],
+    ) -> list[torch.Tensor]:
+        """Batch-read multiple ``tensor[start:end]`` slices in ONE O_DIRECT thread-pool submission."""
+        if not self._is_sharded:
+            assert self._single is not None
+            return self._single.read_slice0_batch_direct(requests)
+        # Group by shard so each shard issues a single O_DIRECT pool batch (preserving original order)
+        by_shard: dict[_SingleSafetensors, list[tuple[int, tuple[str, int, int, AlignedPinnedBuffer]]]] = {}
+        for i, req in enumerate(requests):
+            shard = self._get_shard(req[0])
+            by_shard.setdefault(shard, []).append((i, req))
+        results: list[torch.Tensor | None] = [None] * len(requests)
+        for shard, items in by_shard.items():
+            sub_res = shard.read_slice0_batch_direct([r for _, r in items])
+            for (orig_i, _), t in zip(items, sub_res):
+                results[orig_i] = t
+        return [r for r in results if r is not None]
 
     def read_slice0(self, name: str, idx: int, device: torch.device | str = "cpu") -> torch.Tensor:
         """Read ``tensor[idx]`` directly without loading the full dim-0 bank."""

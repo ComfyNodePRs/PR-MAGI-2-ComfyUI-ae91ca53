@@ -16,7 +16,7 @@
       ],
       "title": "MAGI-2 W4A8 · Memory & Swap",
       "properties": { "Node name for S&R": "MAGI2W4A8BlockSwap" },
-      "widgets_values": ["Auto (Detect GPU)", 64, 1024, true, true, 16.0, 0.0],
+      "widgets_values": ["Auto (Detect GPU)", 64, 1024, true, true, 16.0, 0.0, true],
       "color": "#22384c",
       "bgcolor": "#1a2a38"
     },

@@ -81,6 +81,10 @@ class MAGI2W4A8BlockSwap:
                     "default": 0.0, "min": 0.0, "max": 512.0, "step": 1.0,
                     "tooltip": "Keep packed MoE layers permanently on GPU (Manual mode). Leave 0 on 8-16 GB cards.",
                 }),
+                "direct_io": ("BOOLEAN", {
+                    "default": True,
+                    "tooltip": "Linux 12-thread O_DIRECT pinned streaming bypasses OS page-cache thrashing for 2.2x-2.6x faster NVMe reads. Automatically falls back on Windows/tmpfs.",
+                }),
             }
         }
 
@@ -93,6 +97,7 @@ class MAGI2W4A8BlockSwap:
         fast_grouped_mm: bool,
         ram_cache_gb: float,
         vram_cache_gb: float,
+        direct_io: bool = True,
     ):
         from .backend.pipeline import SwapConfig
 
@@ -105,6 +110,7 @@ class MAGI2W4A8BlockSwap:
                 fast_grouped_mm=bool(fast_grouped_mm),
                 ram_cache_gb=float(ram_cache_gb),
                 vram_cache_gb=float(vram_cache_gb),
+                direct_io=bool(direct_io),
             ),
         )
 

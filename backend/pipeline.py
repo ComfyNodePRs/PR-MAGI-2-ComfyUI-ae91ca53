@@ -45,6 +45,7 @@ class SwapConfig:
     fast_grouped_mm: bool = True
     ram_cache_gb: float = 0.0
     vram_cache_gb: float = 0.0
+    direct_io: bool = True
 
 
 def _sdpa_flash_attn_func(
@@ -336,6 +337,7 @@ def sample_latents(
         fast_grouped_mm=swap.fast_grouped_mm,
         interrupt_cb=check_interrupted,
         layer_progress_cb=_on_layer,
+        direct_io=swap.direct_io,
     )
 
     step_counter = [0]

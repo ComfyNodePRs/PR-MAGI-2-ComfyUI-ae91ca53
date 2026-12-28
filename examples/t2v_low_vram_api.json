@@ -8,7 +8,8 @@
       "prefetch": true,
       "fast_grouped_mm": true,
       "ram_cache_gb": 16.0,
-      "vram_cache_gb": 0.0
+      "vram_cache_gb": 0.0,
+      "direct_io": true
     }
   },
   "2": {
