@@ -52,9 +52,9 @@ Ten distinct `640×352 @ 12.5 fps` (`5.0s`, `44.1 kHz` stereo + spoken English v
 
 <table>
   <tr>
-    <td align="center" width="33%"><a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_00.mp4"><img src="assets/samples/batch10/t2v_battle10_00.jpg" width="100%" alt="Clip 01 (Seed 100)" /></a><br /><sub><strong>Seed 100</strong> · Play MP4</sub></td>
-    <td align="center" width="33%"><a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_04.mp4"><img src="assets/samples/batch10/t2v_battle10_04.jpg" width="100%" alt="Clip 05 (Seed 104)" /></a><br /><sub><strong>Seed 104</strong> · Play MP4</sub></td>
+    <td align="center" width="33%"><a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_07.mp4"><img src="assets/samples/batch10/t2v_battle10_07.jpg" width="100%" alt="Clip 08 (Seed 107)" /></a><br /><sub><strong>Seed 107</strong> · Play MP4</sub></td>
     <td align="center" width="33%"><a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_09.mp4"><img src="assets/samples/batch10/t2v_battle10_09.jpg" width="100%" alt="Clip 10 (Seed 109)" /></a><br /><sub><strong>Seed 109</strong> · Play MP4</sub></td>
+    <td align="center" width="33%"><a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_03.mp4"><img src="assets/samples/batch10/t2v_battle10_03.jpg" width="100%" alt="Clip 04 (Seed 103)" /></a><br /><sub><strong>Seed 103</strong> · Play MP4</sub></td>
   </tr>
 </table>
 

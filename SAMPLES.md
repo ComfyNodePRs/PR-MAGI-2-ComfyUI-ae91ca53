@@ -30,62 +30,62 @@ Ten synchronized audio-video clips (**seeds `100..109`**) generated in **one sin
 <table>
   <tr>
     <td align="center" width="50%">
-      <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_00.mp4"><img src="assets/samples/batch10/t2v_battle10_00.jpg" width="100%" alt="Clip 01 (Seed 100)" /></a><br />
-      <strong>Clip 01 (Seed 100)</strong><br />
-      <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_00.mp4">Play MP4 (HF)</a> · <a href="https://github.com/alisson-anjos/MAGI-2-ComfyUI/releases/download/samples-batch10/t2v_battle10_00.mp4">Download (GitHub Release)</a>
+      <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_07.mp4"><img src="assets/samples/batch10/t2v_battle10_07.jpg" width="100%" alt="Seed 107" /></a><br />
+      <strong>Seed 107</strong><br />
+      <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_07.mp4">Play MP4 (HF)</a> · <a href="https://github.com/alisson-anjos/MAGI-2-ComfyUI/releases/download/samples-batch10/t2v_battle10_07.mp4">Download (GitHub Release)</a>
     </td>
     <td align="center" width="50%">
-      <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_01.mp4"><img src="assets/samples/batch10/t2v_battle10_01.jpg" width="100%" alt="Clip 02 (Seed 101)" /></a><br />
-      <strong>Clip 02 (Seed 101)</strong><br />
+      <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_09.mp4"><img src="assets/samples/batch10/t2v_battle10_09.jpg" width="100%" alt="Seed 109" /></a><br />
+      <strong>Seed 109</strong><br />
+      <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_09.mp4">Play MP4 (HF)</a> · <a href="https://github.com/alisson-anjos/MAGI-2-ComfyUI/releases/download/samples-batch10/t2v_battle10_09.mp4">Download (GitHub Release)</a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_03.mp4"><img src="assets/samples/batch10/t2v_battle10_03.jpg" width="100%" alt="Seed 103" /></a><br />
+      <strong>Seed 103</strong><br />
+      <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_03.mp4">Play MP4 (HF)</a> · <a href="https://github.com/alisson-anjos/MAGI-2-ComfyUI/releases/download/samples-batch10/t2v_battle10_03.mp4">Download (GitHub Release)</a>
+    </td>
+    <td align="center" width="50%">
+      <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_01.mp4"><img src="assets/samples/batch10/t2v_battle10_01.jpg" width="100%" alt="Seed 101" /></a><br />
+      <strong>Seed 101</strong><br />
       <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_01.mp4">Play MP4 (HF)</a> · <a href="https://github.com/alisson-anjos/MAGI-2-ComfyUI/releases/download/samples-batch10/t2v_battle10_01.mp4">Download (GitHub Release)</a>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_02.mp4"><img src="assets/samples/batch10/t2v_battle10_02.jpg" width="100%" alt="Clip 03 (Seed 102)" /></a><br />
-      <strong>Clip 03 (Seed 102)</strong><br />
-      <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_02.mp4">Play MP4 (HF)</a> · <a href="https://github.com/alisson-anjos/MAGI-2-ComfyUI/releases/download/samples-batch10/t2v_battle10_02.mp4">Download (GitHub Release)</a>
-    </td>
-    <td align="center" width="50%">
-      <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_03.mp4"><img src="assets/samples/batch10/t2v_battle10_03.jpg" width="100%" alt="Clip 04 (Seed 103)" /></a><br />
-      <strong>Clip 04 (Seed 103)</strong><br />
-      <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_03.mp4">Play MP4 (HF)</a> · <a href="https://github.com/alisson-anjos/MAGI-2-ComfyUI/releases/download/samples-batch10/t2v_battle10_03.mp4">Download (GitHub Release)</a>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">
-      <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_04.mp4"><img src="assets/samples/batch10/t2v_battle10_04.jpg" width="100%" alt="Clip 05 (Seed 104)" /></a><br />
-      <strong>Clip 05 (Seed 104)</strong><br />
+      <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_04.mp4"><img src="assets/samples/batch10/t2v_battle10_04.jpg" width="100%" alt="Seed 104" /></a><br />
+      <strong>Seed 104</strong><br />
       <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_04.mp4">Play MP4 (HF)</a> · <a href="https://github.com/alisson-anjos/MAGI-2-ComfyUI/releases/download/samples-batch10/t2v_battle10_04.mp4">Download (GitHub Release)</a>
     </td>
     <td align="center" width="50%">
-      <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_05.mp4"><img src="assets/samples/batch10/t2v_battle10_05.jpg" width="100%" alt="Clip 06 (Seed 105)" /></a><br />
-      <strong>Clip 06 (Seed 105)</strong><br />
+      <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_05.mp4"><img src="assets/samples/batch10/t2v_battle10_05.jpg" width="100%" alt="Seed 105" /></a><br />
+      <strong>Seed 105</strong><br />
       <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_05.mp4">Play MP4 (HF)</a> · <a href="https://github.com/alisson-anjos/MAGI-2-ComfyUI/releases/download/samples-batch10/t2v_battle10_05.mp4">Download (GitHub Release)</a>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_06.mp4"><img src="assets/samples/batch10/t2v_battle10_06.jpg" width="100%" alt="Clip 07 (Seed 106)" /></a><br />
-      <strong>Clip 07 (Seed 106)</strong><br />
-      <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_06.mp4">Play MP4 (HF)</a> · <a href="https://github.com/alisson-anjos/MAGI-2-ComfyUI/releases/download/samples-batch10/t2v_battle10_06.mp4">Download (GitHub Release)</a>
+      <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_02.mp4"><img src="assets/samples/batch10/t2v_battle10_02.jpg" width="100%" alt="Seed 102" /></a><br />
+      <strong>Seed 102</strong><br />
+      <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_02.mp4">Play MP4 (HF)</a> · <a href="https://github.com/alisson-anjos/MAGI-2-ComfyUI/releases/download/samples-batch10/t2v_battle10_02.mp4">Download (GitHub Release)</a>
     </td>
     <td align="center" width="50%">
-      <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_07.mp4"><img src="assets/samples/batch10/t2v_battle10_07.jpg" width="100%" alt="Clip 08 (Seed 107)" /></a><br />
-      <strong>Clip 08 (Seed 107)</strong><br />
-      <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_07.mp4">Play MP4 (HF)</a> · <a href="https://github.com/alisson-anjos/MAGI-2-ComfyUI/releases/download/samples-batch10/t2v_battle10_07.mp4">Download (GitHub Release)</a>
+      <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_06.mp4"><img src="assets/samples/batch10/t2v_battle10_06.jpg" width="100%" alt="Seed 106" /></a><br />
+      <strong>Seed 106</strong><br />
+      <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_06.mp4">Play MP4 (HF)</a> · <a href="https://github.com/alisson-anjos/MAGI-2-ComfyUI/releases/download/samples-batch10/t2v_battle10_06.mp4">Download (GitHub Release)</a>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_08.mp4"><img src="assets/samples/batch10/t2v_battle10_08.jpg" width="100%" alt="Clip 09 (Seed 108)" /></a><br />
-      <strong>Clip 09 (Seed 108)</strong><br />
+      <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_08.mp4"><img src="assets/samples/batch10/t2v_battle10_08.jpg" width="100%" alt="Seed 108" /></a><br />
+      <strong>Seed 108</strong><br />
       <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_08.mp4">Play MP4 (HF)</a> · <a href="https://github.com/alisson-anjos/MAGI-2-ComfyUI/releases/download/samples-batch10/t2v_battle10_08.mp4">Download (GitHub Release)</a>
     </td>
     <td align="center" width="50%">
-      <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_09.mp4"><img src="assets/samples/batch10/t2v_battle10_09.jpg" width="100%" alt="Clip 10 (Seed 109)" /></a><br />
-      <strong>Clip 10 (Seed 109)</strong><br />
-      <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_09.mp4">Play MP4 (HF)</a> · <a href="https://github.com/alisson-anjos/MAGI-2-ComfyUI/releases/download/samples-batch10/t2v_battle10_09.mp4">Download (GitHub Release)</a>
+      <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_00.mp4"><img src="assets/samples/batch10/t2v_battle10_00.jpg" width="100%" alt="Seed 100" /></a><br />
+      <strong>Seed 100</strong><br />
+      <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/batch10/t2v_battle10_00.mp4">Play MP4 (HF)</a> · <a href="https://github.com/alisson-anjos/MAGI-2-ComfyUI/releases/download/samples-batch10/t2v_battle10_00.mp4">Download (GitHub Release)</a>
     </td>
   </tr>
 </table>
