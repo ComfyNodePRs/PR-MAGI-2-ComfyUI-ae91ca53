@@ -28,7 +28,14 @@ from PIL import Image
 from .paths import find_audio_stats, find_tokenizer_dir
 from .prompt_format import maybe_render_enhancer_json, normalize_r2v_tags
 from .qwen_w4a8 import W4A8JointTextEncoder
-from .w4a8_ops import StreamingMagi2Wrapper, attention_with_sinks_sdpa, chunked_hyper_post, chunked_hyper_pre
+from .w4a8_ops import (
+    StreamingMagi2Wrapper,
+    attention_with_sinks_sdpa,
+    chunked_hyper_post,
+    chunked_hyper_pre,
+    chunked_post_adapter_forward,
+    chunked_pre_adapter_forward,
+)
 
 normalize_r2v_prompt = normalize_r2v_tags
 
@@ -102,6 +109,11 @@ def ensure_magi2_imports(magi2_code_dir: Path | str) -> None:
         magi2_mod.HyperConnection.post = staticmethod(chunked_hyper_post)
         magi2_mod.HyperConnection.pre = chunked_hyper_pre
         magi2_mod._magi2_w4a8_mhc_patched = True
+
+    if not getattr(magi2_mod, "_magi2_w4a8_adapter_patched", False):
+        magi2_mod.PreAdapter.forward = chunked_pre_adapter_forward
+        magi2_mod.PostAdapter.forward = chunked_post_adapter_forward
+        magi2_mod._magi2_w4a8_adapter_patched = True
 
 
 def _get_comfy_mm():

@@ -280,6 +280,7 @@ _CACHE_MODES = [
     "Off (Exact)",
     "Fast (1.5x)",
     "Turbo (1.9x)",
+    "Expert Reuse (1.5x, Live Attn)",
 ]
 
 _MAGI2_SAMPLERS = [
@@ -336,7 +337,7 @@ class MAGI2W4A8Sampler:
                 "seed": ("INT", {"default": 42, "min": 0, "max": 0xFFFFFFFF}),
                 "cache_mode": (_CACHE_MODES, {
                     "default": "Off (Exact)",
-                    "tooltip": "First-Block Residual Cache: skips all 36 MoE layers on low-drift middle steps (0 GiB extra VRAM). Fast ~1.5x, Turbo ~1.9x.",
+                    "tooltip": "MoE step caching (0 GiB extra VRAM): Fast/Turbo skip MoE layers via First-Block Residual Cache; Expert Reuse (1.5x, Live Attn) reuses MoE routed outputs every 2nd step after warmup while keeping Attention + Shared/Modality MLP + Audio live (10 MoE SSD reads out of 16).",
                 }),
                 "batch_size": ("INT", {
                     "default": 1, "min": 1, "max": 16,

@@ -76,6 +76,40 @@ def chunked_hyper_pre(self, s: Tensor, ctx, chunk: int = 4096) -> tuple[Tensor, 
     return h_post, h_res, mixed
 
 
+def chunked_pre_adapter_forward(self, x: Tensor, text: Tensor, modality: Tensor, chunk: int = 4096) -> Tensor:
+    """Bit-exact FP32 PreAdapter.forward chunked along sequence rows to eliminate 720p spikes."""
+    from inference.model.magi2 import AUDIO, TEXT, VIDEO  # type: ignore
+
+    out = torch.zeros(x.shape[0], self.width, dtype=torch.bfloat16, device=x.device)
+    text_rows = (modality == TEXT).nonzero().flatten()
+    for c0 in range(0, text_rows.numel(), chunk):
+        c1 = min(c0 + chunk, text_rows.numel())
+        out[text_rows[c0:c1]] = self.text_embedder(text[c0:c1].float()).to(out.dtype)
+    for m, linear in ((AUDIO, self.audio_embedder), (VIDEO, self.video_embedder)):
+        rows = (modality == m).nonzero().flatten()
+        for c0 in range(0, rows.numel(), chunk):
+            c1 = min(c0 + chunk, rows.numel())
+            r = rows[c0:c1]
+            out[r] = linear(x[r, : linear.in_features].float()).to(out.dtype)
+    return out
+
+
+def chunked_post_adapter_forward(self, x: Tensor, modality: Tensor, chunk: int = 4096) -> Tensor:
+    """Bit-exact FP32 PostAdapter.forward chunked along sequence rows to eliminate 720p spikes."""
+    from inference.model.magi2 import AUDIO, VIDEO, rms_norm  # type: ignore
+
+    out = torch.zeros(x.shape[0], self.out_dim, dtype=torch.float32, device=x.device)
+    for m, linear in ((VIDEO, self.final_linear_video), (AUDIO, self.final_linear_audio)):
+        rows = (modality == m).nonzero().flatten()
+        w_f = linear.weight.float()
+        for c0 in range(0, rows.numel(), chunk):
+            c1 = min(c0 + chunk, rows.numel())
+            r = rows[c0:c1]
+            y = torch.nn.functional.linear(rms_norm(x[r], None, [], 1e-6, torch.float32), w_f)
+            out[r, : linear.out_features] = y
+    return out
+
+
 if triton is not None:
     @triton.jit
     def _unpack_w4a8_rotated_kernel(
@@ -480,11 +514,24 @@ def _can_use_triton(device: torch.device) -> bool:
     return torch.cuda.get_device_capability(device)[0] >= 8
 
 
+EXPERT_REUSE_MODE = "Expert Reuse (1.5x, Live Attn)"
+
 CACHE_MODES = [
     "Off (Exact)",
     "Fast (1.5x)",
     "Turbo (1.9x)",
+    EXPERT_REUSE_MODE,
 ]
+
+
+def moe_reuse_schedule(total_steps: int, warmup: int = 4) -> set[int]:
+    """0-based steps that reuse the prior step's MoE routed output while keeping Attention + MLP + Audio live.
+
+    For ``total_steps=16, warmup=4``, returns ``{4, 6, 8, 10, 12, 14}`` (10 full MoE SSD reads + 6 reuse steps).
+    Warmup steps ``0..warmup-1`` and final step ``total_steps-1`` are always full exact.
+    """
+    last = max(0, int(total_steps) - 1)
+    return {s for s in range(int(warmup), last) if (s - int(warmup)) % 2 == 0}
 
 _CACHE_PRESETS: dict[str, tuple[int, int, int, float]] = {
     # mode: (warmup_steps, tail_steps, max_consecutive_skips, h2_rel_l1_threshold)
@@ -532,8 +579,14 @@ class StreamingMagi2Wrapper:
         self.fast_grouped_mm = bool(fast_grouped_mm)
         self.interrupt_cb = interrupt_cb
         self.layer_progress_cb = layer_progress_cb
-        self.cache_mode = cache_mode if cache_mode in _CACHE_PRESETS else "Off (Exact)"
+        self.cache_mode = cache_mode if (cache_mode in _CACHE_PRESETS or cache_mode == EXPERT_REUSE_MODE) else "Off (Exact)"
         self.total_steps = max(1, int(total_steps))
+        self._expert_reuse_mode = self.cache_mode == EXPERT_REUSE_MODE
+        self._reuse_steps: set[int] = moe_reuse_schedule(self.total_steps) if self._expert_reuse_mode else set()
+        self._reuse_moe_this_step = False
+        self._capture_moe_this_step = False
+        self._moe_out_cache: dict[int, Tensor] = {}
+        self._moe_out_cache_batch: dict[int, list[Tensor]] = {}
         self.cache_alpha = float(cache_alpha)
         self.cache_threshold_override = cache_threshold
         self.batch_size = max(1, int(batch_size))
@@ -585,6 +638,7 @@ class StreamingMagi2Wrapper:
 
         # First-Block Residual Caching state (kept on CPU -> 0.00 GiB extra VRAM!)
         moe_indices = [i for i, lyr in enumerate(self.model.block.layers) if hasattr(lyr.mlp, "moe_mlp")]
+        self._moe_indices: list[int] = moe_indices
         self._moe_first: int | None = moe_indices[0] if moe_indices else None
         self._moe_last: int | None = moe_indices[-1] if moe_indices else None
         self._dense_indices: set[int] = set(range(len(self.model.block.layers))) - set(moe_indices)
@@ -663,6 +717,8 @@ class StreamingMagi2Wrapper:
         self._batch_prev_h2_cpu = None
         self._batch_prev_r_cpu = None
         self._batch_prev2_r_cpu = None
+        self._moe_out_cache.clear()
+        self._moe_out_cache_batch.clear()
         if hasattr(self, "_batch_head_bufs"):
             self._batch_head_bufs.clear()
         self.reader.close()
@@ -1038,6 +1094,27 @@ class StreamingMagi2Wrapper:
             _set_module_param(layer, local_key, non_moe[key].to(dev, non_blocking=False))
 
         if hasattr(layer.mlp, "moe_mlp"):
+            reuse_here = self._reuse_moe_this_step and (
+                layer_idx in self._moe_out_cache or layer_idx in self._moe_out_cache_batch
+            )
+            if reuse_here:
+                mlp_mod = layer.mlp
+                if hasattr(mlp_mod, "shared_gate_up_proj") and hasattr(mlp_mod, "modality_gate_up_proj"):
+                    self._orig_mlp_forwards[layer_idx] = mlp_mod.forward
+
+                    def _make_reuse_moe_mlp(m, li: int):
+                        def _reuse_moe_mlp(x: Tensor, ctx) -> Tensor:
+                            sizes = list(ctx.sizes)
+                            x_norm = m.pre_norm(x, sizes)
+                            routed = self._moe_out_cache[li].to(device=x_norm.device, dtype=x_norm.dtype, non_blocking=False).clone()
+                            return self._add_shared_and_modality_ffn(m, x_norm, routed, sizes)
+
+                        return _reuse_moe_mlp
+
+                    mlp_mod.forward = _make_reuse_moe_mlp(mlp_mod, layer_idx)
+                self._prefetch_next_non_moe(layer_idx + 1)
+                return
+
             from inference.model.magi2 import swiglu7, swiglu7_pair  # type: ignore
 
             moe = layer.mlp.moe_mlp
@@ -1295,55 +1372,21 @@ class StreamingMagi2Wrapper:
                 self._orig_mlp_forwards[layer_idx] = mlp_mod.forward
                 tchunk = self.token_chunk
 
-                def _make_chunked_moe_mlp(m):
+                def _make_chunked_moe_mlp(m, li: int):
                     def _chunked_moe_mlp(x: Tensor, ctx) -> Tensor:
                         sizes = list(ctx.sizes)
-                        num_mod = len(sizes)
                         x_norm = m.pre_norm(x, sizes)
                         routed = m.merge_linear(m.moe_mlp(m.split_linear(x_norm)))
-                        # Chunk shared expert FFN across all rows
-                        n_all = x_norm.shape[0]
-                        v_split = int(sizes[0]) if sizes and 0 < int(sizes[0]) < n_all else n_all
-                        for c0 in range(0, v_split, tchunk):
-                            c1 = min(c0 + tchunk, v_split)
-                            gu = m.shared_gate_up_proj(x_norm[c0:c1])
-                            h = _swiglu7_fast(gu).to(x_norm.dtype)
-                            del gu
-                            routed[c0:c1].add_(m.shared_down_proj(h))
-                            del h
-                        if v_split < n_all:
-                            prev_f = self._force_w4a16
-                            self._force_w4a16 = True
-                            try:
-                                for c0 in range(v_split, n_all, tchunk):
-                                    c1 = min(c0 + tchunk, n_all)
-                                    gu = m.shared_gate_up_proj(x_norm[c0:c1])
-                                    h = _swiglu7_fast(gu).to(x_norm.dtype)
-                                    del gu
-                                    routed[c0:c1].add_(m.shared_down_proj(h))
-                                    del h
-                            finally:
-                                self._force_w4a16 = prev_f
-                        # Chunk modality-specific expert FFN per modality slice
-                        offset = 0
-                        for j, sz in enumerate(sizes):
-                            if sz <= 0:
-                                continue
-                            for c0 in range(0, sz, tchunk):
-                                c1 = min(c0 + tchunk, sz)
-                                n = c1 - c0
-                                sub_sizes = [n if k == j else 0 for k in range(num_mod)]
-                                gu = m.modality_gate_up_proj(x_norm[offset + c0 : offset + c1], sub_sizes)
-                                h = _swiglu7_fast(gu).to(x_norm.dtype)
-                                del gu
-                                routed[offset + c0 : offset + c1].add_(m.modality_down_proj(h, sub_sizes))
-                                del h
-                            offset += sz
-                        return routed
+                        if self._capture_moe_this_step:
+                            need_b = routed.numel() * 2
+                            avail = _mem_available_bytes()
+                            if avail is None or avail - need_b >= 4 * (1024**3):
+                                self._moe_out_cache[li] = routed.detach().to(device="cpu", dtype=torch.bfloat16)
+                        return self._add_shared_and_modality_ffn(m, x_norm, routed, sizes)
 
                     return _chunked_moe_mlp
 
-                mlp_mod.forward = _make_chunked_moe_mlp(mlp_mod)
+                mlp_mod.forward = _make_chunked_moe_mlp(mlp_mod, layer_idx)
         elif hasattr(layer.mlp, "gate_up_proj") and hasattr(layer.mlp, "down_proj"):
             from inference.model.magi2 import swiglu7  # type: ignore
 
@@ -1474,6 +1517,20 @@ class StreamingMagi2Wrapper:
                         self.interrupt_cb()
                     if not self._first_step_done and idx == 0:
                         self._first_step_t0 = time.time()
+                    if self._expert_reuse_mode and idx == 0:
+                        self._reuse_moe_this_step = (
+                            self._step_idx in self._reuse_steps
+                            and len(self._moe_out_cache) == len(self._moe_indices)
+                        )
+                        self._capture_moe_this_step = (self._step_idx + 1) in self._reuse_steps
+                        if self._reuse_moe_this_step:
+                            self._drain_prefetches()
+                            self._total_skips += 1
+                            print(
+                                f"[MAGI2-W4A8]   Step {self._step_idx + 1:02d}/{self.total_steps:02d}: "
+                                f"Expert Reuse HIT (live Attention + Shared/Modality MLP + Audio, 0 MoE SSD reads, skips={self._total_skips})",
+                                flush=True,
+                            )
                     ctx_arg = args[2] if len(args) >= 3 else kwargs.get("ctx")
 
                     # First-Block Residual Cache: decide at first MoE layer whether to skip the MoE stack
@@ -1511,6 +1568,8 @@ class StreamingMagi2Wrapper:
 
                     if idx == total_layers - 1:
                         self._skip_moe_this_step = False
+                        self._reuse_moe_this_step = False
+                        self._capture_moe_this_step = False
                         self._step_idx += 1
 
                     if self.layer_progress_cb is not None:
@@ -1531,11 +1590,10 @@ class StreamingMagi2Wrapper:
 
             layer.forward = _make_wrapped(i, orig_forward)
 
-    def _run_chunked_moe_mlp_tail(self, mlp_mod: torch.nn.Module, x_norm: Tensor, moe_out_flat: Tensor, sizes: list[int]) -> Tensor:
-        """Compute ``merge_linear(moe_out) + chunked shared FFN + chunked modality FFN``."""
+    def _add_shared_and_modality_ffn(self, mlp_mod: torch.nn.Module, x_norm: Tensor, routed: Tensor, sizes: list[int]) -> Tensor:
+        """Add chunked shared FFN + chunked modality FFN (with W4A16 audio/text outlier protection) into ``routed``."""
         tchunk = self.token_chunk
         num_mod = len(sizes)
-        routed = mlp_mod.merge_linear(moe_out_flat)
         n_all = x_norm.shape[0]
         v_split = int(sizes[0]) if sizes and 0 < int(sizes[0]) < n_all else n_all
         for c0 in range(0, v_split, tchunk):
@@ -1573,6 +1631,11 @@ class StreamingMagi2Wrapper:
                 del h
             offset += sz
         return routed
+
+    def _run_chunked_moe_mlp_tail(self, mlp_mod: torch.nn.Module, x_norm: Tensor, moe_out_flat: Tensor, sizes: list[int]) -> Tensor:
+        """Compute ``merge_linear(moe_out) + chunked shared FFN + chunked modality FFN``."""
+        routed = mlp_mod.merge_linear(moe_out_flat)
+        return self._add_shared_and_modality_ffn(mlp_mod, x_norm, routed, sizes)
 
     def _run_moe_heads_batched(
         self,
@@ -1916,6 +1979,20 @@ class StreamingMagi2Wrapper:
 
         cur_h2_batch: list[Tensor] | None = None
         skip_moe = False
+        reuse_batch = (
+            self._expert_reuse_mode
+            and self._step_idx in self._reuse_steps
+            and len(self._moe_out_cache_batch) == len(self._moe_indices)
+        )
+        capture_batch = self._expert_reuse_mode and ((self._step_idx + 1) in self._reuse_steps)
+        if reuse_batch:
+            self._drain_prefetches()
+            self._total_skips += 1
+            print(
+                f"[MAGI2-W4A8]   Step {self._step_idx + 1:02d}/{self.total_steps:02d}: "
+                f"Batch Expert Reuse HIT (live Attention + Shared/Modality MLP + Audio, 0 MoE SSD reads for {B} clips, skips={self._total_skips})",
+                flush=True,
+            )
         pin_ok = dev.type == "cuda"
         # Reuse pre-allocated pinned CPU head buffers across all 36 MoE layers (eliminates 30x unpinned D2H stall!)
         if not hasattr(self, "_batch_head_bufs"):
@@ -1942,9 +2019,33 @@ class StreamingMagi2Wrapper:
             orig_fwd = layer.__dict__.get("_magi2_orig_fwd")
             if orig_fwd is None:
                 orig_fwd = layer.forward.__closure__[0].cell_contents if layer.forward.__closure__ else layer.forward
+            self._reuse_moe_this_step = reuse_batch
             self._load_layer(idx)
             try:
-                if hasattr(layer.mlp, "moe_mlp"):
+                if hasattr(layer.mlp, "moe_mlp") and reuse_batch and idx in self._moe_out_cache_batch:
+                    # Live Attention + cached MoE routed output + live Shared/Modality MLP (0 MoE SSD reads!)
+                    cached_list = self._moe_out_cache_batch[idx]
+                    for b in range(B):
+                        ctx_b = ctxs[b]
+                        rope_b = ropes[b]
+                        sizes_b = list(ctx_b.sizes)
+                        self._cur_v_len = int(sizes_b[0]) if sizes_b else None
+                        h_gpu = hiddens_cpu[b].to(dev, non_blocking=pin_ok)
+                        S = h_gpu.shape[0]
+                        self._cur_total_s = S
+                        s = h_gpu.view(S, layer.n, -1)
+                        h_post_a, h_res_a, inp_a = layer.mhc_attn.pre(s, ctx_b)
+                        s = chunked_hyper_post(s, layer.attention(inp_a, rope_b, ctx_b), h_post_a, h_res_a)
+                        h_post_m, h_res_m, inp_m = layer.mhc_mlp.pre(s, ctx_b)
+                        x_norm = layer.mlp.pre_norm(inp_m, sizes_b)
+                        routed = cached_list[b].to(dev, dtype=x_norm.dtype, non_blocking=pin_ok).clone()
+                        routed = self._add_shared_and_modality_ffn(layer.mlp, x_norm, routed, sizes_b)
+                        s = chunked_hyper_post(s, routed, h_post_m, h_res_m)
+                        hiddens_cpu[b].copy_(s.reshape(S, -1), non_blocking=pin_ok)
+                        del h_gpu, s, h_post_a, h_res_a, inp_a, h_post_m, h_res_m, inp_m, x_norm, routed
+                    if pin_ok:
+                        torch.cuda.current_stream(dev).synchronize()
+                elif hasattr(layer.mlp, "moe_mlp"):
                     moe = layer.mlp.moe_mlp
                     markers = self._layer_markers.get(idx, {})
                     clip_heads: list[Tensor] = []
@@ -1988,6 +2089,8 @@ class StreamingMagi2Wrapper:
                     del clip_probs, clip_ids
 
                     # Pass 3: merge + shared/modality FFN + mhc_mlp.post (1 clip on GPU at a time, pinned async!)
+                    cap_list: list[Tensor] = [] if capture_batch else []
+                    cap_ok = capture_batch
                     for b in range(B):
                         ctx_b = ctxs[b]
                         sizes_b = list(ctx_b.sizes)
@@ -2001,10 +2104,20 @@ class StreamingMagi2Wrapper:
                         moe_hsd = clip_heads[b].to(dev, non_blocking=pin_ok)
                         moe_flat = moe_hsd.permute(1, 0, 2).contiguous().reshape(S, -1)
                         del moe_hsd
-                        routed = self._run_chunked_moe_mlp_tail(layer.mlp, x_norm, moe_flat, sizes_b)
+                        routed = layer.mlp.merge_linear(moe_flat)
+                        if cap_ok:
+                            need_b = routed.numel() * 2
+                            avail = _mem_available_bytes()
+                            if avail is None or avail - need_b >= 4 * (1024**3):
+                                cap_list.append(routed.detach().to(device="cpu", dtype=torch.bfloat16))
+                            else:
+                                cap_ok = False
+                        routed = self._add_shared_and_modality_ffn(layer.mlp, x_norm, routed, sizes_b)
                         s = chunked_hyper_post(s, routed, h_post_m, h_res_m)
                         hiddens_cpu[b].copy_(s.reshape(S, -1), non_blocking=pin_ok)
                         del h_gpu, s, h_post_m, h_res_m, inp_m, x_norm, moe_flat, routed
+                    if capture_batch and cap_ok and len(cap_list) == B:
+                        self._moe_out_cache_batch[idx] = cap_list
                     if pin_ok:
                         torch.cuda.current_stream(dev).synchronize()
                     del clip_heads
@@ -2021,6 +2134,7 @@ class StreamingMagi2Wrapper:
                     if pin_ok:
                         torch.cuda.current_stream(dev).synchronize()
             finally:
+                self._reuse_moe_this_step = False
                 self._cur_v_len = None
                 self._cur_total_s = None
                 self._unload_layer(idx)
