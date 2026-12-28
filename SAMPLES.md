@@ -78,7 +78,45 @@ Cinematic camera movement, spectacular anime energy effects seamlessly composite
 
 ---
 
-## 2. 10-Video Batch Showcase (32 GB VRAM)
+## 2. Reference-to-Video (R2V) — Side-by-Side Demos (1-Face & 2-Face)
+
+End-to-end runs using the ComfyUI R2V nodes (`MAGI2W4A8ReferenceMedia` → `MAGI2W4A8TextEncode` & `MAGI2W4A8EncodeReferences` → `MAGI2W4A8Sampler` → `MAGI2W4A8Decode`). Reference portrait(s) appear on the left; the generated `640×352 @ 12.5 fps` (`8.08s`, `44.1 kHz` stereo) clip appears on the right.
+
+<p align="center">
+  <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/r2v_showcase_side_by_side.mp4"><img src="assets/samples/r2v_showcase_side_by_side.jpg" width="85%" alt="R2V Side-by-Side Showcase" /></a><br />
+  <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/r2v_showcase_side_by_side.mp4"><strong>Play Combined 16s Side-by-Side (HF)</strong></a> · <a href="https://github.com/alisson-anjos/MAGI-2-ComfyUI/releases/download/samples-batch10/r2v_showcase_side_by_side.mp4"><strong>Download (GitHub Release)</strong></a><br />
+  <sub>Individual side-by-side: <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/r2v_grandpa_trex_side_by_side.mp4">Grandpa &amp; T-Rex (HF)</a> · <a href="https://github.com/alisson-anjos/MAGI-2-ComfyUI/releases/download/samples-batch10/r2v_grandpa_trex_side_by_side.mp4">GH</a> | <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/r2v_grandma_cat_spaceship_side_by_side.mp4">Grandma &amp; CEO Cat (HF)</a> · <a href="https://github.com/alisson-anjos/MAGI-2-ComfyUI/releases/download/samples-batch10/r2v_grandma_cat_spaceship_side_by_side.mp4">GH</a></sub>
+</p>
+
+| Metric | Clip A — Grandpa & T-Rex (`1` Face Ref, Seed `42`) | Clip B — Grandma & CEO Cat (`2` Face Refs, Seed `77`) |
+| --- | ---: | ---: |
+| **Resolution / Duration** | `640×352 @ 12.5 fps`, `8.08s` (`101 frames`, `27,594` tok) | `640×352 @ 12.5 fps`, `8.08s` (`101 frames`, `31,795` tok) |
+| **Text Encode (`Qwen3.5-27B W4A8` + vision)** | `6.4s` · `0.63 GiB` peak VRAM | `17.1s` · `0.99 GiB` peak VRAM |
+| **Encode References (`Wan2.2_VAE.pth`)** | `2.5s` · `5.08 GiB` peak VRAM | `2.4s` · `5.08 GiB` peak VRAM |
+| **Denoising (`16 steps`, `Turbo 1.9x`, `vram=68G`)** | `13.1 min` (`2` cache hits: `Steps 6, 8` @ `3.8s`) | `14.5 min` (`1` cache hit: `Step 8` @ `4.3s`) |
+| **Total End-to-End** | **`13.3 min`** | **`14.9 min`** |
+| **Peak VRAM / RAM** | `73.34 GiB` / `105.54 GiB` | `74.98 GiB` / `107.76 GiB` |
+| **Decode (`TurboVAED` + `EAR_VAE`)** | `3.52 GiB` VRAM | `3.52 GiB` VRAM |
+| **Audio Health** | `-22.3 dB` mean / `-5.7 dB` peak | `-20.1 dB` mean / `-5.6 dB` peak |
+
+<details>
+<summary><strong>Exact R2V Prompts</strong></summary>
+
+**Grandpa & T-Rex (`ref_1` = Grandpa portrait):**
+```text
+In a sunny cozy kitchen, ref_1 calmly stirs a steaming pot of stew on the stove until a glowing blue interdimensional portal rips open right outside the kitchen window and a colossal photorealistic T-Rex pokes its huge scaly head inside, roaring loudly for food. Completely unfazed and annoyed, ref_1 turns around, bonks the T-Rex lightly on the nose with his wooden spoon, and shouts firmly in a clear humorous voice: 'Hey! Dinner is not ready yet! Wait outside!' The giant T-Rex whimpers awkwardly and pulls back. Dynamic handheld 35mm cinema camera, natural sunlit kitchen lighting, crisp details, clear realistic spoken English voice, deep dinosaur roar and whimper, sizzling pot, stereo audio. No background music.
+```
+
+**Grandma & CEO Cat (`ref_1` = Scientist Grandma, `ref_2` = CEO Cat via `image` + `image_2`):**
+```text
+Inside a chaotic neon-lit sci-fi spaceship bridge with flashing red alarms and sparking control panels, ref_1 frantically points at a giant glowing red self-destruct button on the console while shouting in a panicked clear voice: 'Do NOT touch that button! We will blow up the whole galaxy!' Sitting calmly right beside the console, ref_2 maintains unbroken deadpan eye contact with ref_1, slowly raises one tiny suited paw, and deliberately presses the big red button anyway. Alarms go wild, confetti and harmless sparks burst from the ceiling as ref_1 stares in utter disbelief. Cinematic 35mm live-action comedy lighting, crisp details, clear realistic spoken English voice, loud sci-fi klaxon alarms, mechanical button click, pop of confetti and sparks in stereo audio. No background music.
+```
+
+</details>
+
+---
+
+## 3. 10-Video Batch Showcase (32 GB VRAM)
 
 Ten synchronized audio-video clips (**seeds `100..109`**) generated in **one single layer-shared batch pass (`batch_size=10`)** using **MAGI-2 W4A8 ConvRot (`482B` MoE)** on a **32 GB VRAM** preset — reading the `256 GiB` checkpoint from SSD only **once per non-skipped step** (`0.00 GiB` extra VRAM per clip).
 

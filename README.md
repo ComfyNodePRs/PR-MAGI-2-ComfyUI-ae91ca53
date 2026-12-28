@@ -61,6 +61,15 @@ Single-pass `12.24s` (`153 frames`, `35,368` tokens, `44.1 kHz` stereo) anime + 
   <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/goku_willsmith_12s.mp4"><strong>Play MP4 with Audio (HF)</strong></a> · <a href="https://github.com/alisson-anjos/MAGI-2-ComfyUI/releases/download/samples-batch10/magi2_goku_willsmith.mp4"><strong>Download (GitHub Release)</strong></a> · <a href="SAMPLES.md"><strong>Full Prompt &amp; Metrics</strong></a>
 </p>
 
+### Reference-to-Video (R2V) Side-by-Side — 1-Face & 2-Face Demos (`MAGI-2 W4A8` Nodes)
+
+Generated end-to-end with the ComfyUI R2V nodes (`MAGI2W4A8ReferenceMedia` → `TextEncode` & `EncodeReferences` → `Sampler` → `Decode`): **1-face (`Grandpa & T-Rex`, `13.3 min`, `TextEncode 0.63 GiB VRAM`)** and **2-face (`Grandma & CEO Cat`, `14.9 min`, `TextEncode 0.99 GiB VRAM`)** — preserving faces, glasses, clothing patterns, and props across new scenes with synchronized stereo voice & SFX.
+
+<p align="center">
+  <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/r2v_showcase_side_by_side.mp4"><img src="assets/samples/r2v_showcase_side_by_side.jpg" width="85%" alt="R2V Side-by-Side Showcase: Reference Image(s) Left, Generated Video Right" /></a><br />
+  <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/r2v_showcase_side_by_side.mp4"><strong>Play Combined R2V Side-by-Side (HF, 16s)</strong></a> · <a href="https://github.com/alisson-anjos/MAGI-2-ComfyUI/releases/download/samples-batch10/r2v_showcase_side_by_side.mp4"><strong>Download (GitHub Release)</strong></a> · <a href="SAMPLES.md"><strong>Individual Clips &amp; Prompts</strong></a>
+</p>
+
 ### 10-Video Batch @ 32 GB VRAM (`48.5 min` / `4.8 min/video`)
 
 Ten distinct `640×352 @ 12.5 fps` (`5.0s`, `44.1 kHz` stereo + spoken English voice) clips generated in **one single layer-shared batch pass (`batch_size=10`, seeds `100..109`)** in **`48.5 min` (`4.8 min/video`)** at **`27.65 GiB` peak VRAM** (`cache_mode="Turbo (1.9x)"`, `vram_cache=21G`, `ram_cache=70G`).
