@@ -97,6 +97,18 @@ MAGI-2-ComfyUI/
     └── i2v_low_vram_api.json
 ```
 
+## Verified Benchmarks (`640×352 @ 12.5 fps`, `5.0s` → `65 frames / 5.20s`, `top_k=8`)
+
+| Stage / Profile | Time | Peak VRAM | Notes |
+| --- | ---: | ---: | --- |
+| **`Qwen3.5-27B` W4A8 Text Encoder** | `4.1–20.4s` | **`0.90 GiB`** | Down from `49.30 GiB` BF16 (**54.7× less**), `cos = 0.9717` |
+| **Transformer (zero-cache, all 40 layers)** | `200.8s` (cold 1-step) | **`7.86 GiB`** | `vram_cache=0G, ram_cache=0G, epb=64, chunk=512` (`0.54–2.11 GiB` between layers) |
+| **Transformer (32 GB preset)** | `~96–105s`/step | **`28.32 GiB`** | `vram_cache=21G` (3 MoE layers resident on GPU) |
+| **Tiled Decode (`tile_size=256`) + Audio** | `~10s` | **`1.44 GiB`** | Full-frame decode: `3.96 GiB`; frame-synced `44.1 kHz` stereo |
+| **Full 16-Step I2V + Stereo Audio Render** | **`29.0 min`** (`1,741.3s`) | Fits **16–32 GB GPUs** | `H.264 1.72 Mbps` + `AAC stereo` (`mean -25.0 dB / max -8.0 dB`), `124 GiB` RAM pod (`~1.4 GiB/s` mmap NVMe) |
+
+> GPU Triton grouped MoE compute is **`~52 ms/layer`** (**`18.72×`** faster than per-expert calls; bit-exact unpack `max_diff = 0.000000`). On pods/PCs with `≥ 124 GiB` RAM, runtime is dominated by NVMe read speed.
+
 ## License
 
 Model weights are governed by the **MAGI Model Community License** (non-commercial use) — see [`sand-ai/MAGI-2`](https://huggingface.co/sand-ai/MAGI-2).
