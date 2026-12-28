@@ -952,8 +952,21 @@ class StreamingMagi2Wrapper:
     def _want_prog_full(self) -> bool:
         return self._step_idx >= max(0, self.total_steps - self.prog_full_tail_steps)
 
-    def _read_moe_pack(self, gu_prefix: str, dn_prefix: str, is_prog: bool = False) -> dict[str, Tensor | None]:
+    def _read_moe_pack(self, gu_prefix: str, dn_prefix: str, is_prog: bool = False, is_e8p: bool = False) -> dict[str, Tensor | None]:
         read_big = self.reader.read_tensor_direct if self.reader.has_direct_io else (lambda n: self.reader.read_tensor(n, "cpu"))
+        if is_e8p:
+            return {
+                "gu_q": read_big(f"{gu_prefix}.weight_idx"),
+                "gu_sgn": read_big(f"{gu_prefix}.weight_signs"),
+                "gu_sr": read_big(f"{gu_prefix}.weight_s_rel"),
+                "gu_sc": self.reader.read_tensor(f"{gu_prefix}.weight_s_channel", "cpu"),
+                "gu_cb": self.reader.read_tensor(f"{gu_prefix}.weight_codebook_e8p", "cpu"),
+                "dn_q": read_big(f"{dn_prefix}.weight_idx"),
+                "dn_sgn": read_big(f"{dn_prefix}.weight_signs"),
+                "dn_sr": read_big(f"{dn_prefix}.weight_s_rel"),
+                "dn_sc": self.reader.read_tensor(f"{dn_prefix}.weight_s_channel", "cpu"),
+                "dn_cb": self.reader.read_tensor(f"{dn_prefix}.weight_codebook_e8p", "cpu"),
+            }
         if is_prog:
             return {
                 "gu_q": read_big(f"{gu_prefix}.weight_b2"),
@@ -982,7 +995,10 @@ class StreamingMagi2Wrapper:
         while len(self._pinned_stage) <= slot:
             self._pinned_stage.append({})
         buf = self._pinned_stage[slot]
-        for k in ("gu_q", "gu_sr", "gu_sc", "dn_q", "dn_sr", "dn_sc"):
+        keys = ("gu_q", "gu_sr", "gu_sc", "dn_q", "dn_sr", "dn_sc")
+        if ref_pack.get("gu_sgn") is not None and ref_pack.get("dn_sgn") is not None:
+            keys = (*keys, "gu_sgn", "dn_sgn")
+        for k in keys:
             src = ref_pack[k]
             assert src is not None
             want_shape = (count, *src.shape[1:])
@@ -1002,17 +1018,21 @@ class StreamingMagi2Wrapper:
     ) -> dict[str, Tensor]:
         count = e1 - e0
         if pack is not None:
+            pkeys = ("gu_q", "gu_sr", "gu_sc", "dn_q", "dn_sr", "dn_sc")
+            if pack.get("gu_sgn") is not None and pack.get("dn_sgn") is not None:
+                pkeys = (*pkeys, "gu_sgn", "dn_sgn")
             if self.prefetch:
                 with torch.inference_mode():
                     stage = self._ensure_pinned_stage(slot, pack, count)
-                    for k in ("gu_q", "gu_sr", "gu_sc", "dn_q", "dn_sr", "dn_sc"):
+                    for k in pkeys:
                         stage[k].copy_(pack[k][e0:e1])
                 return stage
-            return {k: pack[k][e0:e1] for k in ("gu_q", "gu_sr", "gu_sc", "dn_q", "dn_sr", "dn_sc")}
+            return {k: pack[k][e0:e1] for k in pkeys}
 
         # Zero-cache streaming directly from disk into reusable pinned buffers (minimal host RAM!)
-        is_prog = f"{gu_prefix}.weight_b2" in self.reader and f"{dn_prefix}.weight_b2" in self.reader
-        w_sfx = "weight_b2" if is_prog else "weight"
+        is_e8p = f"{gu_prefix}.weight_idx" in self.reader and f"{dn_prefix}.weight_idx" in self.reader
+        is_prog = (not is_e8p) and f"{gu_prefix}.weight_b2" in self.reader and f"{dn_prefix}.weight_b2" in self.reader
+        w_sfx = "weight_idx" if is_e8p else ("weight_b2" if is_prog else "weight")
         keys = {
             "gu_q": f"{gu_prefix}.{w_sfx}",
             "gu_sr": f"{gu_prefix}.weight_s_rel",
@@ -1021,6 +1041,9 @@ class StreamingMagi2Wrapper:
             "dn_sr": f"{dn_prefix}.weight_s_rel",
             "dn_sc": f"{dn_prefix}.weight_s_channel",
         }
+        if is_e8p:
+            keys["gu_sgn"] = f"{gu_prefix}.weight_signs"
+            keys["dn_sgn"] = f"{dn_prefix}.weight_signs"
         if self.reader.has_direct_io:
             while len(self._direct_stage) <= slot:
                 self._direct_stage.append({})
@@ -1067,8 +1090,9 @@ class StreamingMagi2Wrapper:
             return p, gu_cb, dn_cb
 
         # Check if layer fits in VRAM cache or RAM cache; otherwise stream per-head directly from disk!
-        is_prog = f"{gu_prefix}.weight_b2" in self.reader and f"{dn_prefix}.weight_b2" in self.reader
-        cb_sfx = "weight_codebook_b2" if is_prog else "weight_codebook"
+        is_e8p = f"{gu_prefix}.weight_idx" in self.reader and f"{dn_prefix}.weight_idx" in self.reader
+        is_prog = (not is_e8p) and f"{gu_prefix}.weight_b2" in self.reader and f"{dn_prefix}.weight_b2" in self.reader
+        cb_sfx = "weight_codebook_e8p" if is_e8p else ("weight_codebook_b2" if is_prog else "weight_codebook")
         gu_cb_cpu = self.reader.read_tensor(f"{gu_prefix}.{cb_sfx}", "cpu") if f"{gu_prefix}.{cb_sfx}" in self.reader else None
         dn_cb_cpu = self.reader.read_tensor(f"{dn_prefix}.{cb_sfx}", "cpu") if f"{dn_prefix}.{cb_sfx}" in self.reader else None
         gu_cb = gu_cb_cpu.to(self.device, dtype=torch.float32) if gu_cb_cpu is not None else None
@@ -1081,9 +1105,9 @@ class StreamingMagi2Wrapper:
 
         # Estimate packed layer byte size from safetensors header without reading it!
         est_bytes = 0
-        w_sfx = "weight_b2" if is_prog else "weight"
+        w_sfxs = ("weight_idx", "weight_signs") if is_e8p else (("weight_b2",) if is_prog else ("weight",))
         for pfx in (gu_prefix, dn_prefix):
-            for sfx in (w_sfx, "weight_s_rel", "weight_s_channel", "weight_codebook", "weight_codebook_b2"):
+            for sfx in (*w_sfxs, "weight_s_rel", "weight_s_channel", "weight_codebook", "weight_codebook_b2", "weight_codebook_e8p"):
                 k = f"{pfx}.{sfx}"
                 if k in self.reader:
                     b0, b1 = self.reader.tensor_info(k)["data_offsets"]
@@ -1094,7 +1118,7 @@ class StreamingMagi2Wrapper:
         if not can_vram and not can_ram:
             return None, gu_cb, dn_cb
 
-        pack = self._read_moe_pack(gu_prefix, dn_prefix, is_prog=is_prog)
+        pack = self._read_moe_pack(gu_prefix, dn_prefix, is_prog=is_prog, is_e8p=is_e8p)
         item_bytes = sum(_tensor_bytes(v) for v in pack.values())
         if can_vram and self._layer_moe_vram_bytes + item_bytes <= self.vram_cache_bytes:
             gpu_pack = {
@@ -1117,10 +1141,12 @@ class StreamingMagi2Wrapper:
 
         return None, gu_cb, dn_cb
 
-    def _to_gpu_async(self, batch: dict[str, Tensor], slot: int = 0) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor]:
+    def _to_gpu_async(self, batch: dict[str, Tensor], slot: int = 0):
         dev = self.device
+        gs_b = batch.get("gu_sgn")
+        ds_b = batch.get("dn_sgn")
         if batch["gu_q"].is_cuda:
-            return batch["gu_q"], batch["gu_sr"], batch["gu_sc"], batch["dn_q"], batch["dn_sr"], batch["dn_sc"]
+            return batch["gu_q"], batch["gu_sr"], batch["gu_sc"], batch["dn_q"], batch["dn_sr"], batch["dn_sc"], gs_b, ds_b
         if self._copy_stream is not None:
             with torch.cuda.stream(self._copy_stream):
                 out = (
@@ -1130,6 +1156,8 @@ class StreamingMagi2Wrapper:
                     batch["dn_q"].to(dev, non_blocking=True),
                     batch["dn_sr"].to(dev, non_blocking=True),
                     batch["dn_sc"].to(dev, non_blocking=True),
+                    gs_b.to(dev, non_blocking=True) if gs_b is not None else None,
+                    ds_b.to(dev, non_blocking=True) if ds_b is not None else None,
                 )
             ev = self._slot_events[slot]
             if ev is not None:
@@ -1143,6 +1171,8 @@ class StreamingMagi2Wrapper:
             batch["dn_q"].to(dev),
             batch["dn_sr"].to(dev),
             batch["dn_sc"].to(dev),
+            gs_b.to(dev) if gs_b is not None else None,
+            ds_b.to(dev) if ds_b is not None else None,
         )
 
     def _wait_slot(self, slot: int) -> None:
@@ -1165,7 +1195,10 @@ class StreamingMagi2Wrapper:
         e_abs1: int,
         active_indices: list[int] | None,
         cb16: Tensor | None,
+        sgn: Tensor | None = None,
     ) -> Tensor:
+        if sgn is not None:
+            return _unpack_quip_e8p_rotated_triton(q, sgn, sr, sc, cb, group_size=gs)
         if not is_prog:
             return _unpack_w4a8_rotated_triton(q, sr, sc, cb, group_size=gs)
         if self._want_prog_full() and cb16 is not None:
@@ -1185,7 +1218,11 @@ class StreamingMagi2Wrapper:
         for prefix in markers:
             local_prefix = prefix.split(f"block.layers.{layer_idx}.", 1)[1]
             if local_prefix.endswith(("moe_mlp.W_gate_up", "moe_mlp.W_down")):
-                for sfx in ("weight", "weight_b2", "weight_r2", "weight_s_rel", "weight_s_channel", "weight_codebook", "weight_codebook_b2", "comfy_quant"):
+                for sfx in (
+                    "weight", "weight_b2", "weight_r2", "weight_idx", "weight_signs",
+                    "weight_s_rel", "weight_s_channel", "weight_codebook",
+                    "weight_codebook_b2", "weight_codebook_e8p", "comfy_quant",
+                ):
                     skip.add(f"{prefix}.{sfx}")
             else:
                 skip.add(f"{prefix}.comfy_quant")
@@ -1438,7 +1475,10 @@ class StreamingMagi2Wrapper:
             copy_stream = self._copy_stream
             io_pool = self._io_pool
             epb = self.experts_per_batch
-            use_4bit_cuda = use_cuda_w4a8 and gu_bits == 4 and dn_bits == 4
+            use_4bit_cuda = use_cuda_w4a8 and (
+                (gu_bits == 4 and dn_bits == 4)
+                or (gu_marker.get("format") == "quip_e8p_2bit" and dn_marker.get("format") == "quip_e8p_2bit")
+            )
             want_triton = self.fast_grouped_mm and use_4bit_cuda and gu_cb is not None and dn_cb is not None and _can_use_triton(dev)
 
             def _batched_experts(x: Tensor, probs: Tensor, ids: Tensor) -> Tensor:
@@ -1540,10 +1580,12 @@ class StreamingMagi2Wrapper:
                         dn_q = pack["dn_q"][e0:e1]
                         dn_sr = pack["dn_sr"][e0:e1]
                         dn_sc = pack["dn_sc"][e0:e1]
+                        gu_sgn = pack["gu_sgn"][e0:e1] if pack.get("gu_sgn") is not None else None
+                        dn_sgn = pack["dn_sgn"][e0:e1] if pack.get("dn_sgn") is not None else None
                     else:
                         if copy_stream is not None:
                             torch.cuda.current_stream(dev).wait_stream(copy_stream)
-                        gu_q, gu_sr, gu_sc, dn_q, dn_sr, dn_sc = cur_gpu
+                        gu_q, gu_sr, gu_sc, dn_q, dn_sr, dn_sc, gu_sgn, dn_sgn = cur_gpu
                         if t_idx + 1 < len(tasks):
                             next_slot = (t_idx + 1) % 2
                             if pending_fut is not None:
@@ -1585,15 +1627,19 @@ class StreamingMagi2Wrapper:
                                 if len(active_local) == len(c_slice):
                                     gq, gsr, gsc = gu_q[lo:hi], gu_sr[lo:hi], gu_sc[lo:hi]
                                     dq, dsr, dsc = dn_q[lo:hi], dn_sr[lo:hi], dn_sc[lo:hi]
+                                    gsn = gu_sgn[lo:hi] if gu_sgn is not None else None
+                                    dsn = dn_sgn[lo:hi] if dn_sgn is not None else None
                                     act_rel = None
                                 else:
                                     idx_t = torch.tensor([lo + a for a in active_local], dtype=torch.long, device=dev)
                                     gq, gsr, gsc = gu_q.index_select(0, idx_t), gu_sr.index_select(0, idx_t), gu_sc.index_select(0, idx_t)
                                     dq, dsr, dsc = dn_q.index_select(0, idx_t), dn_sr.index_select(0, idx_t), dn_sc.index_select(0, idx_t)
+                                    gsn = gu_sgn.index_select(0, idx_t) if gu_sgn is not None else None
+                                    dsn = dn_sgn.index_select(0, idx_t) if dn_sgn is not None else None
                                     act_rel = active_local
 
-                                w_gu_rot = self._unpack_moe_slice(gq, gsr, gsc, gu_cb, gu_gs, is_prog, gu_prefix, e0 + lo, e0 + hi, act_rel, gu_cb16)
-                                w_dn_rot = self._unpack_moe_slice(dq, dsr, dsc, dn_cb, dn_gs, is_prog, dn_prefix, e0 + lo, e0 + hi, act_rel, dn_cb16)
+                                w_gu_rot = self._unpack_moe_slice(gq, gsr, gsc, gu_cb, gu_gs, is_prog, gu_prefix, e0 + lo, e0 + hi, act_rel, gu_cb16, sgn=gsn)
+                                w_dn_rot = self._unpack_moe_slice(dq, dsr, dsc, dn_cb, dn_gs, is_prog, dn_prefix, e0 + lo, e0 + hi, act_rel, dn_cb16, sgn=dsn)
 
                                 # Bound FP32/BF16 SwiGLU intermediates when a hot expert attracts many tokens
                                 for s_off in range(0, n_tok, hot_limit):
@@ -1990,7 +2036,10 @@ class StreamingMagi2Wrapper:
         io_pool = self._io_pool
         epb = self.experts_per_batch
         use_cuda_w4a8 = dev.type == "cuda"
-        use_4bit_cuda = use_cuda_w4a8 and gu_bits == 4 and dn_bits == 4
+        use_4bit_cuda = use_cuda_w4a8 and (
+            (gu_bits == 4 and dn_bits == 4)
+            or (gu_marker.get("format") == "quip_e8p_2bit" and dn_marker.get("format") == "quip_e8p_2bit")
+        )
         want_triton = self.fast_grouped_mm and use_4bit_cuda and gu_cb is not None and dn_cb is not None and _can_use_triton(dev)
         use_triton_now = want_triton and _can_use_triton(dev) and dtype == torch.bfloat16
         is_vram_pack = pack is not None and pack["gu_q"].is_cuda
@@ -2056,10 +2105,12 @@ class StreamingMagi2Wrapper:
             if is_vram_pack:
                 gu_q, gu_sr, gu_sc = pack["gu_q"][e0:e1], pack["gu_sr"][e0:e1], pack["gu_sc"][e0:e1]
                 dn_q, dn_sr, dn_sc = pack["dn_q"][e0:e1], pack["dn_sr"][e0:e1], pack["dn_sc"][e0:e1]
+                gu_sgn = pack["gu_sgn"][e0:e1] if pack.get("gu_sgn") is not None else None
+                dn_sgn = pack["dn_sgn"][e0:e1] if pack.get("dn_sgn") is not None else None
             else:
                 if copy_stream is not None:
                     torch.cuda.current_stream(dev).wait_stream(copy_stream)
-                gu_q, gu_sr, gu_sc, dn_q, dn_sr, dn_sc = cur_gpu
+                gu_q, gu_sr, gu_sc, dn_q, dn_sr, dn_sc, gu_sgn, dn_sgn = cur_gpu
                 if t_idx + 1 < len(tasks):
                     next_slot = (t_idx + 1) % 2
                     if pending_fut is not None:
@@ -2113,16 +2164,20 @@ class StreamingMagi2Wrapper:
                         if len(union_active) == (hi - lo):
                             gq, gsr, gsc = gu_q[lo:hi], gu_sr[lo:hi], gu_sc[lo:hi]
                             dq, dsr, dsc = dn_q[lo:hi], dn_sr[lo:hi], dn_sc[lo:hi]
+                            gsn = gu_sgn[lo:hi] if gu_sgn is not None else None
+                            dsn = dn_sgn[lo:hi] if dn_sgn is not None else None
                             act_rel = None
                         else:
                             idx_t = torch.tensor([lo + a for a in union_active], dtype=torch.long, device=dev)
                             gq, gsr, gsc = gu_q.index_select(0, idx_t), gu_sr.index_select(0, idx_t), gu_sc.index_select(0, idx_t)
                             dq, dsr, dsc = dn_q.index_select(0, idx_t), dn_sr.index_select(0, idx_t), dn_sc.index_select(0, idx_t)
+                            gsn = gu_sgn.index_select(0, idx_t) if gu_sgn is not None else None
+                            dsn = dn_sgn.index_select(0, idx_t) if dn_sgn is not None else None
                             act_rel = union_active
 
                         # Unpack ONCE and reuse across all B clips!
-                        w_gu_rot = self._unpack_moe_slice(gq, gsr, gsc, gu_cb, gu_gs, is_prog, gu_prefix, e0 + lo, e0 + hi, act_rel, gu_cb16)
-                        w_dn_rot = self._unpack_moe_slice(dq, dsr, dsc, dn_cb, dn_gs, is_prog, dn_prefix, e0 + lo, e0 + hi, act_rel, dn_cb16)
+                        w_gu_rot = self._unpack_moe_slice(gq, gsr, gsc, gu_cb, gu_gs, is_prog, gu_prefix, e0 + lo, e0 + hi, act_rel, gu_cb16, sgn=gsn)
+                        w_dn_rot = self._unpack_moe_slice(dq, dsr, dsc, dn_cb, dn_gs, is_prog, dn_prefix, e0 + lo, e0 + hi, act_rel, dn_cb16, sgn=dsn)
                         union_pos = {a: p for p, a in enumerate(union_active)}
 
                         for b in range(B):
