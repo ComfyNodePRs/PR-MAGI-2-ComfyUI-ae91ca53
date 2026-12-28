@@ -145,6 +145,79 @@ if triton is not None:
         tl.store(out_base + byte_idx * 2 + 1, v_hi.to(tl.bfloat16), mask=mask)
 
     @triton.jit
+    def _unpack_prog_w2_rotated_kernel(
+        B2_ptr, SR_ptr, SC_ptr, CB2_ptr, Out_ptr,
+        N: tl.constexpr, K_QUARTER: tl.constexpr, N_GROUPS: tl.constexpr,
+        GROUP_QUARTER: tl.constexpr, BLOCK_B: tl.constexpr,
+    ):
+        """Unpack 2-bit coarse bitplane (4 codes/byte, 2x smaller SSD read) directly to BF16 rotated."""
+        pid_e = tl.program_id(0)
+        pid_row = tl.program_id(1)
+        pid_blk = tl.program_id(2)
+
+        row_idx = (pid_e.to(tl.int64) * N) + pid_row
+        sc = tl.load(SC_ptr + row_idx).to(tl.float32)
+
+        byte_idx = pid_blk * BLOCK_B + tl.arange(0, BLOCK_B)
+        mask = byte_idx < K_QUARTER
+        b = tl.load(B2_ptr + row_idx * K_QUARTER + byte_idx, mask=mask, other=0).to(tl.uint8)
+        g_idx = byte_idx // GROUP_QUARTER
+        sr = tl.load(SR_ptr + row_idx * N_GROUPS + g_idx, mask=mask, other=0.0).to(tl.float32)
+
+        out_base = Out_ptr + row_idx * (K_QUARTER * 4)
+        c0 = (b & 3).to(tl.int32)
+        c1 = ((b >> 2) & 3).to(tl.int32)
+        c2 = ((b >> 4) & 3).to(tl.int32)
+        c3 = ((b >> 6) & 3).to(tl.int32)
+
+        v0 = tl.clamp(tl.extra.cuda.libdevice.rint(tl.load(CB2_ptr + c0, mask=mask, other=0.0).to(tl.float32) * sr), -127.0, 127.0) * sc
+        v1 = tl.clamp(tl.extra.cuda.libdevice.rint(tl.load(CB2_ptr + c1, mask=mask, other=0.0).to(tl.float32) * sr), -127.0, 127.0) * sc
+        v2 = tl.clamp(tl.extra.cuda.libdevice.rint(tl.load(CB2_ptr + c2, mask=mask, other=0.0).to(tl.float32) * sr), -127.0, 127.0) * sc
+        v3 = tl.clamp(tl.extra.cuda.libdevice.rint(tl.load(CB2_ptr + c3, mask=mask, other=0.0).to(tl.float32) * sr), -127.0, 127.0) * sc
+
+        tl.store(out_base + byte_idx * 4, v0.to(tl.bfloat16), mask=mask)
+        tl.store(out_base + byte_idx * 4 + 1, v1.to(tl.bfloat16), mask=mask)
+        tl.store(out_base + byte_idx * 4 + 2, v2.to(tl.bfloat16), mask=mask)
+        tl.store(out_base + byte_idx * 4 + 3, v3.to(tl.bfloat16), mask=mask)
+
+    @triton.jit
+    def _unpack_prog_w24_full_kernel(
+        B2_ptr, R2_ptr, SR_ptr, SC_ptr, CB16_ptr, Out_ptr,
+        N: tl.constexpr, K_QUARTER: tl.constexpr, N_GROUPS: tl.constexpr,
+        GROUP_QUARTER: tl.constexpr, BLOCK_B: tl.constexpr,
+    ):
+        """Recombine 2-bit base + 2-bit residual planes into bit-exact 4-bit BF16 rotated weights."""
+        pid_e = tl.program_id(0)
+        pid_row = tl.program_id(1)
+        pid_blk = tl.program_id(2)
+
+        row_idx = (pid_e.to(tl.int64) * N) + pid_row
+        sc = tl.load(SC_ptr + row_idx).to(tl.float32)
+
+        byte_idx = pid_blk * BLOCK_B + tl.arange(0, BLOCK_B)
+        mask = byte_idx < K_QUARTER
+        b2 = tl.load(B2_ptr + row_idx * K_QUARTER + byte_idx, mask=mask, other=0).to(tl.uint8)
+        r2 = tl.load(R2_ptr + row_idx * K_QUARTER + byte_idx, mask=mask, other=0).to(tl.uint8)
+        g_idx = byte_idx // GROUP_QUARTER
+        sr = tl.load(SR_ptr + row_idx * N_GROUPS + g_idx, mask=mask, other=0.0).to(tl.float32)
+
+        c0 = (((b2 & 3) << 2) | (r2 & 3)).to(tl.int32)
+        c1 = ((((b2 >> 2) & 3) << 2) | ((r2 >> 2) & 3)).to(tl.int32)
+        c2 = ((((b2 >> 4) & 3) << 2) | ((r2 >> 4) & 3)).to(tl.int32)
+        c3 = ((((b2 >> 6) & 3) << 2) | ((r2 >> 6) & 3)).to(tl.int32)
+
+        v0 = tl.clamp(tl.extra.cuda.libdevice.rint(tl.load(CB16_ptr + c0, mask=mask, other=0.0).to(tl.float32) * sr), -127.0, 127.0) * sc
+        v1 = tl.clamp(tl.extra.cuda.libdevice.rint(tl.load(CB16_ptr + c1, mask=mask, other=0.0).to(tl.float32) * sr), -127.0, 127.0) * sc
+        v2 = tl.clamp(tl.extra.cuda.libdevice.rint(tl.load(CB16_ptr + c2, mask=mask, other=0.0).to(tl.float32) * sr), -127.0, 127.0) * sc
+        v3 = tl.clamp(tl.extra.cuda.libdevice.rint(tl.load(CB16_ptr + c3, mask=mask, other=0.0).to(tl.float32) * sr), -127.0, 127.0) * sc
+
+        out_base = Out_ptr + row_idx * (K_QUARTER * 4)
+        tl.store(out_base + byte_idx * 4, v0.to(tl.bfloat16), mask=mask)
+        tl.store(out_base + byte_idx * 4 + 1, v1.to(tl.bfloat16), mask=mask)
+        tl.store(out_base + byte_idx * 4 + 2, v2.to(tl.bfloat16), mask=mask)
+        tl.store(out_base + byte_idx * 4 + 3, v3.to(tl.bfloat16), mask=mask)
+
+    @triton.jit
     def _grouped_gemm_kernel(
         X, W, Y, Tiles,
         N: tl.constexpr, K: tl.constexpr,
@@ -230,19 +303,84 @@ def _swiglu7_fast(pair: Tensor) -> Tensor:
     return swiglu7(pair).to(pair.dtype)
 
 
+def pack_w4_to_prog_w24(q_w4: Tensor) -> tuple[Tensor, Tensor]:
+    """Losslessly split packed W4A8 bytes ``[..., N, K//2]`` into ``(b2, r2)`` each ``[..., N, K//4]`` uint8."""
+    u8 = q_w4.view(torch.uint8)
+    b0 = u8[..., 0::2]
+    b1 = u8[..., 1::2]
+    c0, c1 = b0 & 15, b0 >> 4
+    c2, c3 = b1 & 15, b1 >> 4
+    b2 = ((c0 >> 2) | ((c1 >> 2) << 2) | ((c2 >> 2) << 4) | ((c3 >> 2) << 6)).to(torch.uint8).contiguous()
+    r2 = ((c0 & 3) | ((c1 & 3) << 2) | ((c2 & 3) << 4) | ((c3 & 3) << 6)).to(torch.uint8).contiguous()
+    return b2, r2
+
+
+def compute_coarse_codebook_b2(cb16: Tensor) -> Tensor:
+    """Compute 4-entry optimal coarse codebook from a 16-entry codebook (exact 4-level bucket means)."""
+    cb_f = cb16.detach().float().reshape(4, 4)
+    return cb_f.mean(dim=-1).to(dtype=torch.float32, device=cb16.device).contiguous()
+
+
+def _unpack_prog_w2_rotated_triton(
+    b2: Tensor, sr: Tensor, sc: Tensor, cb2: Tensor, group_size: int = 16, out: Tensor | None = None
+) -> Tensor:
+    """Unpack ``[B, N, K//4]`` uint8 coarse 2-bit plane into ``[B, N, K]`` bf16 in the rotated basis."""
+    b_dim, n_dim, k_q = b2.shape
+    n_groups = sr.shape[-1]
+    k_dim = k_q * 4
+    if out is None or out.shape != (b_dim, n_dim, k_dim):
+        out = torch.empty(b_dim, n_dim, k_dim, dtype=torch.bfloat16, device=b2.device)
+    group_q = group_size // 4
+    block_b = 128 if k_q >= 128 else 64
+    grid = (b_dim, n_dim, triton.cdiv(k_q, block_b))
+    _unpack_prog_w2_rotated_kernel[grid](
+        b2.view(torch.uint8).contiguous(), sr.contiguous(), sc.contiguous(), cb2.contiguous(), out,
+        N=n_dim, K_QUARTER=k_q, N_GROUPS=n_groups, GROUP_QUARTER=group_q, BLOCK_B=block_b,
+        num_warps=4,
+    )
+    return out
+
+
+def _unpack_prog_w24_full_triton(
+    b2: Tensor, r2: Tensor, sr: Tensor, sc: Tensor, cb16: Tensor, group_size: int = 16, out: Tensor | None = None
+) -> Tensor:
+    """Recombine ``(b2, r2)`` ``[B, N, K//4]`` uint8 planes into bit-exact ``[B, N, K]`` bf16 rotated."""
+    b_dim, n_dim, k_q = b2.shape
+    n_groups = sr.shape[-1]
+    k_dim = k_q * 4
+    if out is None or out.shape != (b_dim, n_dim, k_dim):
+        out = torch.empty(b_dim, n_dim, k_dim, dtype=torch.bfloat16, device=b2.device)
+    group_q = group_size // 4
+    block_b = 128 if k_q >= 128 else 64
+    grid = (b_dim, n_dim, triton.cdiv(k_q, block_b))
+    _unpack_prog_w24_full_kernel[grid](
+        b2.view(torch.uint8).contiguous(), r2.view(torch.uint8).contiguous(),
+        sr.contiguous(), sc.contiguous(), cb16.contiguous(), out,
+        N=n_dim, K_QUARTER=k_q, N_GROUPS=n_groups, GROUP_QUARTER=group_q, BLOCK_B=block_b,
+        num_warps=4,
+    )
+    return out
+
+
 def _grouped_mm_triton(x: Tensor, w: Tensor, tile_table: Tensor, bm: int) -> Tensor:
     """Compute grouped matmul using Triton. ``x`` is ``[rows, K]``, ``w`` is ``[B, N, K]`` bf16."""
     rows, k = x.shape
     _, n, _ = w.shape
     num_tiles = tile_table.shape[0]
-    bn = 64 if n >= 64 else 32
-    bk = 64 if k >= 64 else 32
+    cc_major = torch.cuda.get_device_capability(x.device)[0] if x.is_cuda else 0
+    if cc_major >= 10 and n >= 128 and (n % 128 == 0) and (k % 64 == 0):
+        # Verified fastest Blackwell SM120 config (RTX 5090 / RTX PRO 4500 / RTX PRO 6000)
+        bn, bk, num_warps, num_stages = 128, 64, 8, 3
+    else:
+        bn = 64 if n >= 64 else 32
+        bk = 64 if k >= 64 else 32
+        num_warps, num_stages = 4, 2
     out = torch.empty(rows, n, dtype=torch.bfloat16, device=x.device)
     grid = (num_tiles * (n // bn),)
     _grouped_gemm_kernel[grid](
         x, w, out, tile_table,
         N=n, K=k, BM=bm, BN=bn, BK=bk,
-        num_warps=4, num_stages=2,
+        num_warps=num_warps, num_stages=num_stages,
     )
     return out
 
@@ -543,7 +681,7 @@ _CACHE_PRESETS: dict[str, tuple[int, int, int, float]] = {
 class StreamingMagi2Wrapper:
     """Streams MAGI-2 W4A8 layers using Triton grouped GEMM + activation-side Hadamard (with ck CUDA fallback)."""
 
-    _BITS_BY_FORMAT = {"w3a8_int8": 3, "asym_w4a8_int8": 4, "w5a8_int8": 5, "w6a8_int8": 6}
+    _BITS_BY_FORMAT = {"w3a8_int8": 3, "asym_w4a8_int8": 4, "prog_w24_int8": 4, "w5a8_int8": 5, "w6a8_int8": 6}
 
     def __init__(
         self,
@@ -566,6 +704,7 @@ class StreamingMagi2Wrapper:
         cache_threshold: float | None = None,
         batch_size: int = 1,
         loras: list[dict] | None = None,
+        prog_full_tail_steps: int = 4,
     ) -> None:
         self.model = model
         self.direct_io = bool(direct_io)
@@ -596,6 +735,7 @@ class StreamingMagi2Wrapper:
         self.cache_alpha = float(cache_alpha)
         self.cache_threshold_override = cache_threshold
         self.batch_size = max(1, int(batch_size))
+        self.prog_full_tail_steps = max(0, int(prog_full_tail_steps))
 
         # Auto-cap RAM cache so consumer machines always retain >= 8 GiB free RAM
         # (plus headroom for multi-clip CPU hidden states and First-Block Cache residuals)
@@ -730,8 +870,24 @@ class StreamingMagi2Wrapper:
             self._batch_head_bufs.clear()
         self.reader.close()
 
-    def _read_moe_pack(self, gu_prefix: str, dn_prefix: str) -> dict[str, Tensor | None]:
+    def _want_prog_full(self) -> bool:
+        return self._step_idx >= max(0, self.total_steps - self.prog_full_tail_steps)
+
+    def _read_moe_pack(self, gu_prefix: str, dn_prefix: str, is_prog: bool = False) -> dict[str, Tensor | None]:
         read_big = self.reader.read_tensor_direct if self.reader.has_direct_io else (lambda n: self.reader.read_tensor(n, "cpu"))
+        if is_prog:
+            return {
+                "gu_q": read_big(f"{gu_prefix}.weight_b2"),
+                "gu_sr": read_big(f"{gu_prefix}.weight_s_rel"),
+                "gu_sc": self.reader.read_tensor(f"{gu_prefix}.weight_s_channel", "cpu"),
+                "gu_cb": self.reader.read_tensor(f"{gu_prefix}.weight_codebook_b2", "cpu"),
+                "gu_cb16": self.reader.read_tensor(f"{gu_prefix}.weight_codebook", "cpu"),
+                "dn_q": read_big(f"{dn_prefix}.weight_b2"),
+                "dn_sr": read_big(f"{dn_prefix}.weight_s_rel"),
+                "dn_sc": self.reader.read_tensor(f"{dn_prefix}.weight_s_channel", "cpu"),
+                "dn_cb": self.reader.read_tensor(f"{dn_prefix}.weight_codebook_b2", "cpu"),
+                "dn_cb16": self.reader.read_tensor(f"{dn_prefix}.weight_codebook", "cpu"),
+            }
         return {
             "gu_q": read_big(f"{gu_prefix}.weight"),
             "gu_sr": read_big(f"{gu_prefix}.weight_s_rel"),
@@ -776,11 +932,13 @@ class StreamingMagi2Wrapper:
             return {k: pack[k][e0:e1] for k in ("gu_q", "gu_sr", "gu_sc", "dn_q", "dn_sr", "dn_sc")}
 
         # Zero-cache streaming directly from disk into reusable pinned buffers (minimal host RAM!)
+        is_prog = f"{gu_prefix}.weight_b2" in self.reader and f"{dn_prefix}.weight_b2" in self.reader
+        w_sfx = "weight_b2" if is_prog else "weight"
         keys = {
-            "gu_q": f"{gu_prefix}.weight",
+            "gu_q": f"{gu_prefix}.{w_sfx}",
             "gu_sr": f"{gu_prefix}.weight_s_rel",
             "gu_sc": f"{gu_prefix}.weight_s_channel",
-            "dn_q": f"{dn_prefix}.weight",
+            "dn_q": f"{dn_prefix}.{w_sfx}",
             "dn_sr": f"{dn_prefix}.weight_s_rel",
             "dn_sc": f"{dn_prefix}.weight_s_channel",
         }
@@ -830,8 +988,10 @@ class StreamingMagi2Wrapper:
             return p, gu_cb, dn_cb
 
         # Check if layer fits in VRAM cache or RAM cache; otherwise stream per-head directly from disk!
-        gu_cb_cpu = self.reader.read_tensor(f"{gu_prefix}.weight_codebook", "cpu") if f"{gu_prefix}.weight_codebook" in self.reader else None
-        dn_cb_cpu = self.reader.read_tensor(f"{dn_prefix}.weight_codebook", "cpu") if f"{dn_prefix}.weight_codebook" in self.reader else None
+        is_prog = f"{gu_prefix}.weight_b2" in self.reader and f"{dn_prefix}.weight_b2" in self.reader
+        cb_sfx = "weight_codebook_b2" if is_prog else "weight_codebook"
+        gu_cb_cpu = self.reader.read_tensor(f"{gu_prefix}.{cb_sfx}", "cpu") if f"{gu_prefix}.{cb_sfx}" in self.reader else None
+        dn_cb_cpu = self.reader.read_tensor(f"{dn_prefix}.{cb_sfx}", "cpu") if f"{dn_prefix}.{cb_sfx}" in self.reader else None
         gu_cb = gu_cb_cpu.to(self.device, dtype=torch.float32) if gu_cb_cpu is not None else None
         dn_cb = dn_cb_cpu.to(self.device, dtype=torch.float32) if dn_cb_cpu is not None else None
 
@@ -842,8 +1002,9 @@ class StreamingMagi2Wrapper:
 
         # Estimate packed layer byte size from safetensors header without reading it!
         est_bytes = 0
+        w_sfx = "weight_b2" if is_prog else "weight"
         for pfx in (gu_prefix, dn_prefix):
-            for sfx in ("weight", "weight_s_rel", "weight_s_channel", "weight_codebook"):
+            for sfx in (w_sfx, "weight_s_rel", "weight_s_channel", "weight_codebook", "weight_codebook_b2"):
                 k = f"{pfx}.{sfx}"
                 if k in self.reader:
                     b0, b1 = self.reader.tensor_info(k)["data_offsets"]
@@ -854,7 +1015,7 @@ class StreamingMagi2Wrapper:
         if not can_vram and not can_ram:
             return None, gu_cb, dn_cb
 
-        pack = self._read_moe_pack(gu_prefix, dn_prefix)
+        pack = self._read_moe_pack(gu_prefix, dn_prefix, is_prog=is_prog)
         item_bytes = sum(_tensor_bytes(v) for v in pack.values())
         if can_vram and self._layer_moe_vram_bytes + item_bytes <= self.vram_cache_bytes:
             gpu_pack = {
@@ -912,13 +1073,40 @@ class StreamingMagi2Wrapper:
                 ev.synchronize()
             self._slot_pending[slot] = False
 
+    def _unpack_moe_slice(
+        self,
+        q: Tensor,
+        sr: Tensor,
+        sc: Tensor,
+        cb: Tensor,
+        gs: int,
+        is_prog: bool,
+        prefix: str,
+        e_abs0: int,
+        e_abs1: int,
+        active_indices: list[int] | None,
+        cb16: Tensor | None,
+    ) -> Tensor:
+        if not is_prog:
+            return _unpack_w4a8_rotated_triton(q, sr, sc, cb, group_size=gs)
+        if self._want_prog_full() and cb16 is not None:
+            r2_cpu = self.reader.read_slice0_range(f"{prefix}.weight_r2", e_abs0, e_abs1, device="cpu")
+            r2_gpu = r2_cpu.to(q.device)
+            if active_indices is not None:
+                idx_t = torch.tensor(active_indices, dtype=torch.long, device=q.device)
+                r2_gpu = r2_gpu.index_select(0, idx_t)
+            out = _unpack_prog_w24_full_triton(q, r2_gpu, sr, sc, cb16, group_size=gs)
+            del r2_gpu, r2_cpu
+            return out
+        return _unpack_prog_w2_rotated_triton(q, sr, sc, cb, group_size=gs)
+
     def _read_non_moe_dict(self, layer_idx: int) -> dict[str, Tensor]:
         markers = self._layer_markers.get(layer_idx, {})
         skip: set[str] = set()
         for prefix in markers:
             local_prefix = prefix.split(f"block.layers.{layer_idx}.", 1)[1]
             if local_prefix.endswith(("moe_mlp.W_gate_up", "moe_mlp.W_down")):
-                for sfx in ("weight", "weight_s_rel", "weight_s_channel", "weight_codebook", "comfy_quant"):
+                for sfx in ("weight", "weight_b2", "weight_r2", "weight_s_rel", "weight_s_channel", "weight_codebook", "weight_codebook_b2", "comfy_quant"):
                     skip.add(f"{prefix}.{sfx}")
             else:
                 skip.add(f"{prefix}.comfy_quant")
@@ -1156,7 +1344,16 @@ class StreamingMagi2Wrapper:
             dn_gs = int(dn_marker.get("group_size", 16))
             gu_rot = int(gu_marker.get("convrot_groupsize", 256))
             dn_rot = int(dn_marker.get("convrot_groupsize", 256))
+            is_prog = gu_marker.get("format") == "prog_w24_int8" and dn_marker.get("format") == "prog_w24_int8"
             pack, gu_cb, dn_cb = self._get_layer_moe_source(layer_idx, gu_prefix, dn_prefix)
+            gu_cb16 = (
+                pack["gu_cb16"] if (is_prog and pack is not None and "gu_cb16" in pack and pack["gu_cb16"] is not None)
+                else (self.reader.read_tensor(f"{gu_prefix}.weight_codebook", dev).float() if is_prog else None)
+            )
+            dn_cb16 = (
+                pack["dn_cb16"] if (is_prog and pack is not None and "dn_cb16" in pack and pack["dn_cb16"] is not None)
+                else (self.reader.read_tensor(f"{dn_prefix}.weight_codebook", dev).float() if is_prog else None)
+            )
             f_dim = moe.d_expert
             dev = self.device
             copy_stream = self._copy_stream
@@ -1309,13 +1506,15 @@ class StreamingMagi2Wrapper:
                                 if len(active_local) == len(c_slice):
                                     gq, gsr, gsc = gu_q[lo:hi], gu_sr[lo:hi], gu_sc[lo:hi]
                                     dq, dsr, dsc = dn_q[lo:hi], dn_sr[lo:hi], dn_sc[lo:hi]
+                                    act_rel = None
                                 else:
                                     idx_t = torch.tensor([lo + a for a in active_local], dtype=torch.long, device=dev)
                                     gq, gsr, gsc = gu_q.index_select(0, idx_t), gu_sr.index_select(0, idx_t), gu_sc.index_select(0, idx_t)
                                     dq, dsr, dsc = dn_q.index_select(0, idx_t), dn_sr.index_select(0, idx_t), dn_sc.index_select(0, idx_t)
+                                    act_rel = active_local
 
-                                w_gu_rot = _unpack_w4a8_rotated_triton(gq, gsr, gsc, gu_cb, group_size=gu_gs)
-                                w_dn_rot = _unpack_w4a8_rotated_triton(dq, dsr, dsc, dn_cb, group_size=dn_gs)
+                                w_gu_rot = self._unpack_moe_slice(gq, gsr, gsc, gu_cb, gu_gs, is_prog, gu_prefix, e0 + lo, e0 + hi, act_rel, gu_cb16)
+                                w_dn_rot = self._unpack_moe_slice(dq, dsr, dsc, dn_cb, dn_gs, is_prog, dn_prefix, e0 + lo, e0 + hi, act_rel, dn_cb16)
 
                                 # Bound FP32/BF16 SwiGLU intermediates when a hot expert attracts many tokens
                                 for s_off in range(0, n_tok, hot_limit):
@@ -1697,7 +1896,16 @@ class StreamingMagi2Wrapper:
         dn_gs = int(dn_marker.get("group_size", 16))
         gu_rot = int(gu_marker.get("convrot_groupsize", 256))
         dn_rot = int(dn_marker.get("convrot_groupsize", 256))
+        is_prog = gu_marker.get("format") == "prog_w24_int8" and dn_marker.get("format") == "prog_w24_int8"
         pack, gu_cb, dn_cb = self._get_layer_moe_source(layer_idx, gu_prefix, dn_prefix)
+        gu_cb16 = (
+            pack["gu_cb16"] if (is_prog and pack is not None and "gu_cb16" in pack and pack["gu_cb16"] is not None)
+            else (self.reader.read_tensor(f"{gu_prefix}.weight_codebook", self.device).float() if is_prog else None)
+        )
+        dn_cb16 = (
+            pack["dn_cb16"] if (is_prog and pack is not None and "dn_cb16" in pack and pack["dn_cb16"] is not None)
+            else (self.reader.read_tensor(f"{dn_prefix}.weight_codebook", self.device).float() if is_prog else None)
+        )
         f_dim = moe.d_expert
         copy_stream = self._copy_stream
         io_pool = self._io_pool
@@ -1826,14 +2034,16 @@ class StreamingMagi2Wrapper:
                         if len(union_active) == (hi - lo):
                             gq, gsr, gsc = gu_q[lo:hi], gu_sr[lo:hi], gu_sc[lo:hi]
                             dq, dsr, dsc = dn_q[lo:hi], dn_sr[lo:hi], dn_sc[lo:hi]
+                            act_rel = None
                         else:
                             idx_t = torch.tensor([lo + a for a in union_active], dtype=torch.long, device=dev)
                             gq, gsr, gsc = gu_q.index_select(0, idx_t), gu_sr.index_select(0, idx_t), gu_sc.index_select(0, idx_t)
                             dq, dsr, dsc = dn_q.index_select(0, idx_t), dn_sr.index_select(0, idx_t), dn_sc.index_select(0, idx_t)
+                            act_rel = union_active
 
                         # Unpack ONCE and reuse across all B clips!
-                        w_gu_rot = _unpack_w4a8_rotated_triton(gq, gsr, gsc, gu_cb, group_size=gu_gs)
-                        w_dn_rot = _unpack_w4a8_rotated_triton(dq, dsr, dsc, dn_cb, group_size=dn_gs)
+                        w_gu_rot = self._unpack_moe_slice(gq, gsr, gsc, gu_cb, gu_gs, is_prog, gu_prefix, e0 + lo, e0 + hi, act_rel, gu_cb16)
+                        w_dn_rot = self._unpack_moe_slice(dq, dsr, dsc, dn_cb, dn_gs, is_prog, dn_prefix, e0 + lo, e0 + hi, act_rel, dn_cb16)
                         union_pos = {a: p for p, a in enumerate(union_active)}
 
                         for b in range(B):
