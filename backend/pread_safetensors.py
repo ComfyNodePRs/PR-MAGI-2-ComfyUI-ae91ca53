@@ -19,11 +19,14 @@ import math
 import mmap
 import os
 import struct
+import sys
 import threading
 import warnings
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import numpy as np
 import torch
 
 _WIN_GENERIC_READ = 0x80000000
@@ -87,6 +90,146 @@ _DIRECT_MIN_BYTES = 1 << 20  # Use O_DIRECT for single-tensor reads >= 1 MiB
 _DIRECT_BATCH_MIN_BYTES = 64 << 10  # Use O_DIRECT for batched reads >= 64 KiB
 _DIRECT_THREADS = 12  # Sweet spot on NVMe (16+ threads can contend and regress)
 
+_EXACT_PIN_MIN_BYTES = 16 << 20  # Use exact mmap+MADV_HUGEPAGE+cudaHostRegister >= 16 MiB
+_MMAP_PROT_READ = 0x1
+_MMAP_PROT_WRITE = 0x2
+_MMAP_MAP_PRIVATE = 0x02
+_MMAP_MAP_ANONYMOUS = 0x20
+_MMAP_MADV_HUGEPAGE = 14
+_MMAP_MAP_FAILED = ctypes.c_void_p(-1).value
+_LINUX_PIN_LIBS: tuple | None | bool = None
+_LINUX_PIN_LOCK = threading.Lock()
+_EXACT_PIN_WARNED = False
+
+
+def _load_linux_pin_libs():
+    """Lazily resolve (libc, cudart) on Linux using the already-loaded CUDA runtime."""
+    global _LINUX_PIN_LIBS
+    if _LINUX_PIN_LIBS is not None:
+        return None if _LINUX_PIN_LIBS is False else _LINUX_PIN_LIBS
+    if sys.platform != "linux":
+        _LINUX_PIN_LIBS = False
+        return None
+    with _LINUX_PIN_LOCK:
+        if _LINUX_PIN_LIBS is not None:
+            return None if _LINUX_PIN_LIBS is False else _LINUX_PIN_LIBS
+        try:
+            libc = ctypes.CDLL("libc.so.6", use_last_error=True)
+            libc.mmap.argtypes = [
+                ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long,
+            ]
+            libc.mmap.restype = ctypes.c_void_p
+            libc.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+            libc.munmap.restype = ctypes.c_int
+            libc.madvise.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+            libc.madvise.restype = ctypes.c_int
+
+            cudart = None
+            candidates: list = [ctypes.CDLL(None)]
+            torch_root = Path(torch.__file__).resolve().parent
+            for lib_dir in (torch_root / "lib", torch_root.parent / "nvidia" / "cuda_runtime" / "lib"):
+                if lib_dir.is_dir():
+                    for so_path in sorted(lib_dir.glob("libcudart*.so*")):
+                        candidates.append(so_path)
+            for cand in candidates:
+                try:
+                    lib = cand if not isinstance(cand, Path) else ctypes.CDLL(str(cand))
+                    if hasattr(lib, "cudaHostRegister") and hasattr(lib, "cudaHostUnregister"):
+                        lib.cudaHostRegister.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint]
+                        lib.cudaHostRegister.restype = ctypes.c_int
+                        lib.cudaHostUnregister.argtypes = [ctypes.c_void_p]
+                        lib.cudaHostUnregister.restype = ctypes.c_int
+                        cudart = lib
+                        break
+                except OSError:
+                    continue
+            if cudart is None:
+                _LINUX_PIN_LIBS = False
+                return None
+            _LINUX_PIN_LIBS = (libc, cudart)
+            return _LINUX_PIN_LIBS
+        except Exception:
+            _LINUX_PIN_LIBS = False
+            return None
+
+
+def _release_exact_mmap(libc, cudart, ptr: int, alloc_bytes: int, registered: bool) -> None:
+    if registered:
+        try:
+            cudart.cudaHostUnregister(ctypes.c_void_p(ptr))
+        except Exception:
+            pass
+    try:
+        libc.munmap(ctypes.c_void_p(ptr), ctypes.c_size_t(alloc_bytes))
+    except Exception:
+        pass
+
+
+class _MmapPinnedOwner:
+    """Slice-safe owner for an exact-size mmap + MADV_HUGEPAGE + cudaHostRegister region."""
+
+    def __init__(self, libc, cudart, ptr: int, alloc_bytes: int, registered: bool) -> None:
+        self.__array_interface__ = {
+            "version": 3,
+            "shape": (alloc_bytes,),
+            "typestr": "|u1",
+            "data": (ptr, False),
+        }
+        self._finalizer = weakref.finalize(
+            self, _release_exact_mmap, libc, cudart, ptr, alloc_bytes, registered
+        )
+
+
+def _alloc_exact_pinned_u8(nbytes: int, pin_memory: bool = True) -> torch.Tensor:
+    """Allocate exact-size page-aligned pinned uint8 buffer without PyTorch 2.x power-of-2 bloat."""
+    global _EXACT_PIN_WARNED
+    need = int(nbytes)
+    if pin_memory and need >= _EXACT_PIN_MIN_BYTES and sys.platform == "linux" and torch.cuda.is_available():
+        libs = _load_linux_pin_libs()
+        if libs is not None:
+            libc, cudart = libs
+            alloc_bytes = (need + _ALIGN - 1) & ~(_ALIGN - 1)
+            ptr = libc.mmap(
+                None,
+                ctypes.c_size_t(alloc_bytes),
+                _MMAP_PROT_READ | _MMAP_PROT_WRITE,
+                _MMAP_MAP_PRIVATE | _MMAP_MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+            if ptr and ptr != _MMAP_MAP_FAILED:
+                ptr_int = int(ptr)
+                try:
+                    libc.madvise(ctypes.c_void_p(ptr_int), ctypes.c_size_t(alloc_bytes), _MMAP_MADV_HUGEPAGE)
+                except Exception:
+                    pass
+                torch.cuda.current_device()
+                err = int(cudart.cudaHostRegister(ctypes.c_void_p(ptr_int), ctypes.c_size_t(alloc_bytes), 0))
+                if err == 0:
+                    owner = _MmapPinnedOwner(libc, cudart, ptr_int, alloc_bytes, registered=True)
+                    arr = np.asarray(owner)
+                    return torch.from_numpy(arr)[:need]
+                libc.munmap(ctypes.c_void_p(ptr_int), ctypes.c_size_t(alloc_bytes))
+                if not _EXACT_PIN_WARNED:
+                    _EXACT_PIN_WARNED = True
+                    warnings.warn(
+                        f"cudaHostRegister failed (err={err}) for {alloc_bytes} bytes; falling back to torch pin_memory.",
+                        RuntimeWarning,
+                    )
+    return torch.empty(need, dtype=torch.uint8, device="cpu", pin_memory=pin_memory)
+
+
+def alloc_exact_pinned(shape, dtype: torch.dtype, pin_memory: bool = True) -> torch.Tensor:
+    """Allocate a pinned CPU tensor avoiding PyTorch's power-of-2 pinned-RAM over-allocation (>= 16 MiB)."""
+    numel = math.prod(shape) if shape else 1
+    if numel <= 0:
+        return torch.empty(shape, dtype=dtype, device="cpu", pin_memory=False)
+    nbytes = numel * torch.empty((), dtype=dtype).element_size()
+    if pin_memory and nbytes >= _EXACT_PIN_MIN_BYTES and sys.platform == "linux" and torch.cuda.is_available():
+        u8 = _alloc_exact_pinned_u8(nbytes, pin_memory=True)
+        return u8.view(dtype).reshape(shape)
+    return torch.empty(shape, dtype=dtype, device="cpu", pin_memory=pin_memory)
+
 _DIRECT_POOL: ThreadPoolExecutor | None = None
 _DIRECT_POOL_LOCK = threading.Lock()
 
@@ -115,6 +258,13 @@ class AlignedPinnedBuffer:
         need = (int(nbytes) + _ALIGN - 1) & ~(_ALIGN - 1)
         if self.aligned is not None and self.capacity >= need:
             return self.aligned
+        if self._pin and sys.platform == "linux" and need >= _EXACT_PIN_MIN_BYTES:
+            raw = _alloc_exact_pinned_u8(need, pin_memory=True)
+            if raw.data_ptr() % _ALIGN == 0:
+                self._raw = raw
+                self.aligned = raw[:need]
+                self.capacity = need
+                return self.aligned
         raw = torch.empty(need + _ALIGN, dtype=torch.uint8, pin_memory=self._pin)
         pad = (_ALIGN - (raw.data_ptr() % _ALIGN)) % _ALIGN
         self._raw = raw

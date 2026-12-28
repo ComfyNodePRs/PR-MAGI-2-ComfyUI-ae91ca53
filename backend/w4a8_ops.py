@@ -11,7 +11,7 @@ from typing import Callable
 import torch
 from torch import Tensor
 
-from .pread_safetensors import AlignedPinnedBuffer, PreadSafetensors
+from .pread_safetensors import AlignedPinnedBuffer, PreadSafetensors, alloc_exact_pinned
 
 try:
     import triton
@@ -23,6 +23,57 @@ except (ImportError, OSError, RuntimeError):
 _H4 = ((1.0, 1.0, 1.0, -1.0), (1.0, 1.0, -1.0, 1.0), (1.0, -1.0, 1.0, 1.0), (-1.0, 1.0, 1.0, 1.0))
 _HADAMARD_CACHE: dict[tuple[int, str], Tensor] = {}
 _TRITON_FAILED_DEVICES: set[str] = set()
+_SWIGLU_FALLBACK_WARNED = False
+
+
+def chunked_hyper_post(
+    s: Tensor, out: Tensor, h_post: Tensor, h_res: Tensor, chunk: int = 4096
+) -> Tensor:
+    """Bit-exact FP32 HyperConnection.post chunked along T to cut transient activation VRAM."""
+    t_len = s.shape[0]
+    if t_len <= chunk:
+        spread = torch.einsum("tn,tc->tnc", h_post.float(), out.float())
+        return (torch.einsum("tij,tjc->tic", h_res.float(), s.float()) + spread).to(s.dtype)
+    res = torch.empty_like(s)
+    for c0 in range(0, t_len, chunk):
+        c1 = min(c0 + chunk, t_len)
+        spread = torch.einsum("tn,tc->tnc", h_post[c0:c1].float(), out[c0:c1].float())
+        res[c0:c1] = (torch.einsum("tij,tjc->tic", h_res[c0:c1].float(), s[c0:c1].float()) + spread).to(s.dtype)
+    return res
+
+
+def chunked_hyper_pre(self, s: Tensor, ctx, chunk: int = 4096) -> tuple[Tensor, Tensor, Tensor]:
+    """Bit-exact FP32 HyperConnection.pre chunked along T to avoid full [T, n*c] FP32 spikes."""
+    from inference.model.magi2 import rms_norm  # type: ignore
+
+    t_len, n, c = s.shape[0], self.n, s.shape[-1]
+    sizes = list(ctx.sizes)
+    num_mod = len(sizes)
+    h_post = s.new_empty(t_len, n)
+    h_res = s.new_empty(t_len, n, n)
+    mixed = s.new_empty(t_len, c)
+    offset = 0
+    for j, sz in enumerate(sizes):
+        if sz <= 0:
+            continue
+        for c0 in range(0, sz, chunk):
+            c1 = min(c0 + chunk, sz)
+            cnt = c1 - c0
+            st, en = offset + c0, offset + c1
+            sc = s[st:en]
+            sub_sizes = [cnt if k == j else 0 for k in range(num_mod)]
+            x = rms_norm(sc.flatten(1), None, [], 1e-6, torch.float32)
+            h = self.proj(x, sub_sizes) + self.bias
+            pre, post, res_l = h.split([n, n, n * n], dim=-1)
+            m = torch.softmax(res_l.view(cnt, n, n), dim=-1) + self.EPS
+            for _ in range(self.SINKHORN_ITERS):
+                m = m / (m.sum(dim=-2, keepdim=True) + self.EPS)
+                m = m / (m.sum(dim=-1, keepdim=True) + self.EPS)
+            h_post[st:en] = (2 * torch.sigmoid(post)).to(s.dtype)
+            h_res[st:en] = m.to(s.dtype)
+            mixed[st:en] = torch.einsum("tn,tnc->tc", torch.sigmoid(pre).to(s.dtype).float(), sc.float()).to(s.dtype)
+        offset += sz
+    return h_post, h_res, mixed
 
 
 if triton is not None:
@@ -117,6 +168,7 @@ def _unpack_w4a8_rotated_triton(
 
 
 def _swiglu7_fast(pair: Tensor) -> Tensor:
+    global _SWIGLU_FALLBACK_WARNED
     if (
         triton is not None
         and pair.is_cuda
@@ -128,8 +180,17 @@ def _swiglu7_fast(pair: Tensor) -> Tensor:
         d = pair.shape[-1] // 2
         out = pair.new_empty((*pair.shape[:-1], d))
         count = out.numel()
-        _swiglu7_kernel[(triton.cdiv(count, 1024),)](pair, out, count, D=d, BLOCK=1024, num_warps=4)
-        return out
+        try:
+            _swiglu7_kernel[(triton.cdiv(count, 1024),)](pair, out, count, D=d, BLOCK=1024, num_warps=4)
+            return out
+        except Exception as exc:
+            _TRITON_FAILED_DEVICES.add(str(pair.device))
+            if not _SWIGLU_FALLBACK_WARNED:
+                _SWIGLU_FALLBACK_WARNED = True
+                print(
+                    f"[MAGI2-W4A8] Triton SwiGLU7 kernel failed ({exc}); falling back to pure PyTorch.",
+                    flush=True,
+                )
     from inference.model.magi2 import swiglu7  # type: ignore
 
     return swiglu7(pair).to(pair.dtype)
@@ -629,7 +690,7 @@ class StreamingMagi2Wrapper:
             want_shape = (count, *src.shape[1:])
             cur = buf.get(k)
             if cur is None or cur.shape != want_shape or cur.dtype != src.dtype:
-                buf[k] = torch.empty(want_shape, dtype=src.dtype, device="cpu", pin_memory=True)
+                buf[k] = alloc_exact_pinned(want_shape, src.dtype, pin_memory=True)
         return buf
 
     def _load_moe_batch_cpu(
@@ -686,7 +747,7 @@ class StreamingMagi2Wrapper:
                 dtype_map = {"I8": torch.int8, "U8": torch.uint8, "F8_E4M3": torch.float8_e4m3fn, "F32": torch.float32, "BF16": torch.bfloat16}
                 dt = dtype_map[info["dtype"]]
                 if cur is None or cur.shape != want_shape or cur.dtype != dt:
-                    cur = torch.empty(want_shape, dtype=dt, device="cpu", pin_memory=True)
+                    cur = alloc_exact_pinned(want_shape, dt, pin_memory=True)
                     stage[k] = cur
                 self.reader.read_slice0_range(tname, e0, e1, device="cpu", out=cur)
             return stage
@@ -1844,8 +1905,6 @@ class StreamingMagi2Wrapper:
     @torch.inference_mode()
     def run_batched_step(self, hiddens_cpu: list[Tensor], rope, ctx) -> list[Tensor]:
         """Run all B clips (shared or per-clip variable-length rope/ctx) loading each layer/head ONCE per step (~0 extra VRAM)."""
-        from inference.model.magi2 import HyperConnection  # type: ignore
-
         B = len(hiddens_cpu)
         ropes = rope if isinstance(rope, list) else [rope] * B
         ctxs = ctx if isinstance(ctx, list) else [ctx] * B
@@ -1902,7 +1961,7 @@ class StreamingMagi2Wrapper:
                         self._cur_total_s = S
                         s = h_gpu.view(S, layer.n, -1)
                         h_post_a, h_res_a, inp_a = layer.mhc_attn.pre(s, ctx_b)
-                        s = HyperConnection.post(s, layer.attention(inp_a, rope_b, ctx_b), h_post_a, h_res_a)
+                        s = chunked_hyper_post(s, layer.attention(inp_a, rope_b, ctx_b), h_post_a, h_res_a)
                         hiddens_cpu[b].copy_(s.reshape(S, -1), non_blocking=pin_ok)
                         _, _, inp_m = layer.mhc_mlp.pre(s, ctx_b)
                         x_norm = layer.mlp.pre_norm(inp_m, sizes_b)
@@ -1911,7 +1970,7 @@ class StreamingMagi2Wrapper:
                         # Store contiguous head-major [H, S, d] in reusable pinned CPU buffer
                         want_shape = (moe.num_heads, S, moe.d_head)
                         if len(self._batch_head_bufs) <= b or self._batch_head_bufs[b].shape != want_shape or self._batch_head_bufs[b].dtype != heads.dtype:
-                            buf_b = torch.empty(want_shape, dtype=heads.dtype, device="cpu", pin_memory=pin_ok)
+                            buf_b = alloc_exact_pinned(want_shape, heads.dtype, pin_memory=pin_ok)
                             if len(self._batch_head_bufs) <= b:
                                 self._batch_head_bufs.append(buf_b)
                             else:
@@ -1943,7 +2002,7 @@ class StreamingMagi2Wrapper:
                         moe_flat = moe_hsd.permute(1, 0, 2).contiguous().reshape(S, -1)
                         del moe_hsd
                         routed = self._run_chunked_moe_mlp_tail(layer.mlp, x_norm, moe_flat, sizes_b)
-                        s = HyperConnection.post(s, routed, h_post_m, h_res_m)
+                        s = chunked_hyper_post(s, routed, h_post_m, h_res_m)
                         hiddens_cpu[b].copy_(s.reshape(S, -1), non_blocking=pin_ok)
                         del h_gpu, s, h_post_m, h_res_m, inp_m, x_norm, moe_flat, routed
                     if pin_ok:

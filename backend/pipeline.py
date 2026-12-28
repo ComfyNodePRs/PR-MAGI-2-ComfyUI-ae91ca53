@@ -27,7 +27,7 @@ from PIL import Image
 
 from .paths import find_audio_stats, find_tokenizer_dir
 from .qwen_w4a8 import W4A8JointTextEncoder
-from .w4a8_ops import StreamingMagi2Wrapper, attention_with_sinks_sdpa
+from .w4a8_ops import StreamingMagi2Wrapper, attention_with_sinks_sdpa, chunked_hyper_post, chunked_hyper_pre
 
 VRAM_PRESETS = [
     "Auto (Detect GPU)",
@@ -87,12 +87,16 @@ def ensure_magi2_imports(magi2_code_dir: Path | str) -> None:
         if injected_stub:
             sys.modules.pop("flash_attn", None)
 
-    if getattr(magi2_mod, "_magi2_w4a8_sinks_patched", False):
-        return
-    if injected_stub or getattr(sys.modules.get("flash_attn"), "flash_attn_func", None) is None:
-        magi2_mod.attention_with_sinks = attention_with_sinks_sdpa
-        ear_vae_mod.flash_attn_func = _sdpa_flash_attn_func
-    magi2_mod._magi2_w4a8_sinks_patched = True
+    if not getattr(magi2_mod, "_magi2_w4a8_sinks_patched", False):
+        if injected_stub or getattr(sys.modules.get("flash_attn"), "flash_attn_func", None) is None:
+            magi2_mod.attention_with_sinks = attention_with_sinks_sdpa
+            ear_vae_mod.flash_attn_func = _sdpa_flash_attn_func
+        magi2_mod._magi2_w4a8_sinks_patched = True
+
+    if not getattr(magi2_mod, "_magi2_w4a8_mhc_patched", False):
+        magi2_mod.HyperConnection.post = staticmethod(chunked_hyper_post)
+        magi2_mod.HyperConnection.pre = chunked_hyper_pre
+        magi2_mod._magi2_w4a8_mhc_patched = True
 
 
 def _get_comfy_mm():
@@ -615,6 +619,21 @@ def encode_references(
     }
 
 
+_R2V_TAG_RE = (
+    (re.compile(r"(?<![\w.@])@image(\d+)\b", re.IGNORECASE), r"figure_\1"),
+    (re.compile(r"(?<![\w.@])@video(\d+)\b", re.IGNORECASE), r"video_\1"),
+    (re.compile(r"(?<![\w.@])@audio(\d+)\b", re.IGNORECASE), r"audio_\1"),
+)
+
+
+def normalize_r2v_prompt(prompt: str) -> str:
+    """Normalize Sand AI Prompt Guide tags (@ImageN/@VideoN/@AudioN) to MAGI-2 slot labels (figure_N/video_N/audio_N)."""
+    out = prompt
+    for pattern, repl in _R2V_TAG_RE:
+        out = pattern.sub(repl, out)
+    return out
+
+
 def encode_text(
     text_encoder_path: Path,
     prompt: str,
@@ -631,6 +650,10 @@ def encode_text(
         from inference.pipeline.references import parse_groups  # type: ignore
 
         groups = parse_groups(reference_groups)
+        norm_prompt = normalize_r2v_prompt(prompt)
+        if norm_prompt != prompt:
+            print("[MAGI2-W4A8] Normalized R2V prompt tags (@Image/@Video/@Audio -> figure_/video_/audio_).", flush=True)
+            prompt = norm_prompt
 
     device = get_device()
     free_memory(device, unload_models=True)
