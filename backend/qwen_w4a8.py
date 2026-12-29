@@ -125,7 +125,9 @@ class W4A8JointTextEncoder:
 
         # Recompute non-persistent rotary buffers directly on device (not stored in safetensors)
         self.model.language_model.rotary_emb = Qwen3_5TextRotaryEmbedding(cfg.text_config).to(self.device)
-        self.model.visual.rotary_pos_emb = Qwen3_5VisionRotaryEmbedding(cfg.vision_config).to(self.device)
+        # transformers renamed this module between 5.17 and 5.27
+        rotary_name = "rotary_emb" if hasattr(self.model.visual, "rotary_emb") else "rotary_pos_emb"
+        setattr(self.model.visual, rotary_name, Qwen3_5VisionRotaryEmbedding(cfg.vision_config).to(self.device))
 
         # Index keys by prefix: "model.language_model.layers.<i>.*", "model.visual.blocks.<i>.*", etc.
         self._all_keys = self.reader.keys()

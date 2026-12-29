@@ -12,7 +12,8 @@ import torch
 from torch import Tensor
 
 from .attention import last_layer
-from .pread_safetensors import AlignedPinnedBuffer, PreadSafetensors, alloc_exact_pinned
+from .head_stream import HeadStream
+from .pread_safetensors import _DTYPE_MAP, AlignedPinnedBuffer, PreadSafetensors, alloc_exact_pinned
 
 try:
     import triton
@@ -1309,6 +1310,17 @@ class StreamingMagi2Wrapper:
         self._triton_warned = False
         self._first_step_t0: float | None = None
         self._first_step_done = False
+        # From the second step on it is known which layers stay in memory: a thread then loads the others ahead.
+        self._heads: HeadStream | None = None
+        if (
+            self.prefetch
+            and self._prog_reader is None
+            and self.batch_size == 1
+            and self.cache_mode == "Off (Exact)"
+            and os.environ.get("MAGI2_HEAD_STREAM", "1") != "0"
+        ):
+            small_card = torch.cuda.get_device_properties(device).total_memory < 20 * 1024**3
+            self._heads = HeadStream(device, self._copy_stream, self._describe_head, self._fill_head, slots=3 if small_card else 5)
 
         # First-Block Residual Caching state (kept on CPU -> 0.00 GiB extra VRAM!)
         moe_indices = [i for i, lyr in enumerate(self.model.block.layers) if hasattr(lyr.mlp, "moe_mlp")]
@@ -1349,6 +1361,9 @@ class StreamingMagi2Wrapper:
         self._install_layer_wrappers()
 
     def close(self) -> None:
+        if self._heads is not None:
+            self._heads.close()
+            self._heads = None
         if self._next_non_moe_fut is not None:
             try:
                 self._next_non_moe_fut.result()
@@ -1564,6 +1579,9 @@ class StreamingMagi2Wrapper:
         gu_cb = gu_cb_cpu.to(self.device, dtype=torch.float32) if gu_cb_cpu is not None else None
         dn_cb = dn_cb_cpu.to(self.device, dtype=torch.float32) if dn_cb_cpu is not None else None
 
+        if self._heads is not None and self._heads.active:  # the thread is already reading this layer
+            return None, gu_cb, dn_cb
+
         want_vram = self.vram_cache_bytes > 0
         want_ram = self.ram_cache_bytes > 0
         if not want_vram and not want_ram:
@@ -1739,6 +1757,57 @@ class StreamingMagi2Wrapper:
                     self._layer_non_moe_cache_bytes += item_bytes
                     return self._layer_non_moe_cache[layer_idx]
         return data
+
+    _HEAD_TENSORS = (
+        ("gu_q", "W_gate_up", "weight"), ("gu_sr", "W_gate_up", "weight_s_rel"), ("gu_sc", "W_gate_up", "weight_s_channel"),
+        ("dn_q", "W_down", "weight"), ("dn_sr", "W_down", "weight_s_rel"), ("dn_sc", "W_down", "weight_s_channel"),
+    )
+
+    def _describe_head(self, task: tuple[int, int]) -> list[tuple[str, tuple[int, ...], torch.dtype]]:
+        experts = self.model.block.layers[task[0]].mlp.moe_mlp.num_experts
+        out = []
+        for name, bank, part in self._HEAD_TENSORS:
+            info = self.reader.tensor_info(f"block.layers.{task[0]}.mlp.moe_mlp.{bank}.{part}")
+            out.append((name, (experts, *info["shape"][1:]), _DTYPE_MAP[info["dtype"]][0]))
+        return out
+
+    def _fill_head(self, task: tuple[int, int], buffers: dict[str, AlignedPinnedBuffer]) -> dict[str, Tensor]:
+        """One head of one layer into pinned memory, from the RAM cache or from the SSD."""
+        layer_idx, head = task
+        described = self._describe_head(task)
+        first, last = head * described[0][1][0], (head + 1) * described[0][1][0]
+        pack = self._layer_moe_ram.get(layer_idx)
+        names = [f"block.layers.{layer_idx}.mlp.moe_mlp.{bank}.{part}" for _, bank, part in self._HEAD_TENSORS]
+        if pack is None and self.reader.has_direct_io:
+            read = self.reader.read_slice0_batch_direct([(n, first, last, buffers[d[0]]) for n, d in zip(names, described)])
+            return {d[0]: t for d, t in zip(described, read)}
+        out = {}
+        for n, (name, shape, dtype) in zip(names, described):
+            size = torch.Size(shape).numel() * torch.empty(0, dtype=dtype).element_size()
+            dst = buffers[name].ensure(size)[:size].view(dtype).view(shape)
+            if pack is not None:
+                dst.copy_(pack[name][first:last])
+            else:
+                self.reader.read_slice0_range(n, first, last, device="cpu", out=dst)
+            out[name] = dst
+        return out
+
+    def _start_heads(self) -> None:
+        """Start loading for one pass through the model, when every expert bank has the plain layout."""
+        if self._heads is None or not self._first_step_done:
+            return
+        tasks = []
+        for i, layer in enumerate(self.model.block.layers):
+            if not hasattr(layer.mlp, "moe_mlp") or i in self._layer_moe_vram:
+                continue
+            base = f"block.layers.{i}.mlp.moe_mlp"
+            markers = [self.reader.read_quant_marker(f"{base}.{bank}") or {} for bank in ("W_gate_up", "W_down")]
+            if any(m.get("format") not in ("qtip_tcq_2bit", "qtip_tcq_15bit", "asym_w4a8_int8") for m in markers):
+                self._heads = None
+                return
+            moe = layer.mlp.moe_mlp
+            tasks += [(i, h) for h in range(moe.local_heads) if moe.head_start + h < moe.num_heads]
+        self._heads.start(tasks)
 
     def _prefetch_next_non_moe(self, next_idx: int) -> None:
         if (
@@ -2043,6 +2112,7 @@ class StreamingMagi2Wrapper:
                     return out.to(x.dtype)
 
                 is_vram_pack = pack is not None and pack["gu_q"].is_cuda
+                heads = self._heads if self._heads is not None and self._heads.active and not is_vram_pack else None
                 use_triton_now = want_triton and _can_use_triton(dev) and x.dtype == torch.bfloat16
 
                 # Build list of (head_idx, e_start, e_end) batches
@@ -2067,7 +2137,7 @@ class StreamingMagi2Wrapper:
                 # Prime pipeline (reuse cross-layer head-0 prefetch when available!)
                 pending_fut = None
                 cur_gpu = None
-                if is_vram_pack:
+                if is_vram_pack or heads is not None:
                     self._prefetch_next_non_moe(layer_idx + 1)
                 elif io_pool is not None:
                     if (
@@ -2104,12 +2174,14 @@ class StreamingMagi2Wrapper:
                 # When Triton grouped MoE is active, rotate x[:, h] ONCE per head BEFORE index_select
                 # (top_k=8x less Hadamard work than rotating routed rows!)
                 head_routing: dict[int, tuple[Tensor, Tensor, Tensor, Tensor | None, list[int]]] = {}
+                shifted = (ids[:lH] + torch.arange(lH, device=ids.device, dtype=ids.dtype).view(-1, 1, 1) * E).flatten()
+                all_head_counts = torch.bincount(shifted, minlength=lH * E).view(lH, E).tolist()
                 for h in active_heads:
                     flat = ids[h].flatten()
                     order = torch.argsort(flat, stable=True)
                     tokens = order // moe.top_k
                     weights = probs[h].flatten()[order]
-                    counts = torch.bincount(flat, minlength=E).tolist()
+                    counts = all_head_counts[h]
                     head_x = x[:, h]
                     head_x_rot = rotate_groups(head_x, gu_rot).contiguous() if use_triton_now else None
                     head_routing[h] = (tokens, weights, head_x, head_x_rot, counts)
@@ -2135,6 +2207,11 @@ class StreamingMagi2Wrapper:
                         dn_sc = pack["dn_sc"][e0:e1]
                         gu_sgn = pack["gu_sgn"][e0:e1] if pack.get("gu_sgn") is not None else None
                         dn_sgn = pack["dn_sgn"][e0:e1] if pack.get("dn_sgn") is not None else None
+                    elif heads is not None:
+                        got = heads.get((layer_idx, h))
+                        gu_q, gu_sr, gu_sc = got["gu_q"], got["gu_sr"], got["gu_sc"]
+                        dn_q, dn_sr, dn_sc = got["dn_q"], got["dn_sr"], got["dn_sc"]
+                        gu_sgn = dn_sgn = None
                     else:
                         if copy_stream is not None:
                             torch.cuda.current_stream(dev).wait_stream(copy_stream)
@@ -2283,7 +2360,9 @@ class StreamingMagi2Wrapper:
                     out[:, h].index_add_(0, sub_toks, sub_outputs.float() * sub_wts[:, None])
                     del sub_outputs
 
-                if copy_stream is not None:
+                if heads is not None:
+                    heads.done()
+                elif copy_stream is not None:
                     copy_stream.wait_stream(torch.cuda.current_stream(dev))  # same for the last head
                 return out.to(x.dtype)
 
@@ -2475,9 +2554,15 @@ class StreamingMagi2Wrapper:
                     if ctx_arg is not None and getattr(ctx_arg, "sizes", None):
                         self._cur_v_len = int(ctx_arg.sizes[0])
                         self._cur_total_s = int(args[0].shape[0])
-                    self._load_layer(idx)
                     try:
+                        if idx == 0:
+                            self._start_heads()
+                        self._load_layer(idx)
                         res = fn(*args, **kwargs)
+                    except BaseException:
+                        if self._heads is not None:
+                            self._heads.stop()
+                        raise
                     finally:
                         self._unload_layer(idx)
                         self._cur_v_len, self._cur_total_s = prev_v, prev_s
@@ -2490,6 +2575,8 @@ class StreamingMagi2Wrapper:
                         self._prev_r_cpu = r_new
 
                     if idx == total_layers - 1:
+                        if self._heads is not None:
+                            self._heads.stop()
                         self._skip_moe_this_step = False
                         self._reuse_moe_this_step = False
                         self._capture_moe_this_step = False
