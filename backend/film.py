@@ -1,7 +1,8 @@
 """A small moving picture of the clip after every step.
 
-Sharp with taew2_2 by madebyollin (https://github.com/madebyollin/taehv), which reads the same latents as MAGI-2.
-Without that file: rough colours, computed directly from the latents."""
+Sharp with a small decoder for Wan 2.2, whose latents MAGI-2 shares: lighttaew2_2 by LightX2V
+(https://huggingface.co/lightx2v/Autoencoders) or taew2_2 by madebyollin (https://github.com/madebyollin/taehv).
+Without such a file: rough colours, computed directly from the latents."""
 
 from __future__ import annotations
 
@@ -14,6 +15,23 @@ from PIL import Image
 from .paths import find_tiny_decoder
 
 _WIDTH = 448
+# Mean and spread of the Wan 2.2 latents, as in native/vae2_2.py
+_MEAN = (
+    -0.2289, -0.0052, -0.1323, -0.2339, -0.2799, 0.0174, 0.1838, 0.1557,
+    -0.1382, 0.0542, 0.2813, 0.0891, 0.1570, -0.0098, 0.0375, -0.1825,
+    -0.2246, -0.1207, -0.0698, 0.5109, 0.2665, -0.2108, -0.2158, 0.2502,
+    -0.2055, -0.0322, 0.1109, 0.1567, -0.0729, 0.0899, -0.2799, -0.1230,
+    -0.0313, -0.1649, 0.0117, 0.0723, -0.2839, -0.2083, -0.0520, 0.3748,
+    0.0152, 0.1957, 0.1433, -0.2944, 0.3573, -0.0548, -0.1681, -0.0667,
+)
+_STD = (
+    0.4765, 1.0364, 0.4514, 1.1677, 0.5313, 0.4990, 0.4818, 0.5013,
+    0.8158, 1.0344, 0.5894, 1.0901, 0.6885, 0.6165, 0.8454, 0.4978,
+    0.5759, 0.3523, 0.7135, 0.6804, 0.5833, 1.4146, 0.8986, 0.5659,
+    0.7069, 0.5338, 0.4889, 0.4917, 0.4069, 0.4999, 0.6866, 0.4093,
+    0.5709, 0.6065, 0.6415, 0.4944, 0.5726, 1.2042, 0.5458, 1.6887,
+    0.3971, 1.0600, 0.3943, 0.5537, 0.5444, 0.4089, 0.7468, 0.7744,
+)
 _MAX_FRAMES = 96
 _CHUNK = 8
 _WARM_UP = 3
@@ -82,7 +100,7 @@ def _colours(x0: torch.Tensor) -> torch.Tensor:
 
 
 def _tiny_decoder(device: torch.device):
-    """ComfyUI's small decoder with the taew2_2 weights, or None when the file is not there."""
+    """ComfyUI's small decoder for Wan 2.2, or None when there is no file for it."""
     global _TINY
     path = find_tiny_decoder()
     if path is None:
@@ -109,7 +127,11 @@ def _sharp(x0: torch.Tensor) -> torch.Tensor | None:
     if model is None:
         return None
     try:
-        x = x0.detach().to(next(model.parameters()).dtype)
+        x = x0.detach().float()
+        if _TINY is not None and _TINY[0].name.startswith("light"):  # these read latents before normalisation
+            mean, std = (torch.tensor(t).view(-1, 1, 1, 1).to(x) for t in (_MEAN, _STD))
+            x = x * std + mean
+        x = x.to(next(model.parameters()).dtype)
         total, size, parts = x.shape[1], _size(*x.shape[2:]), []
         for start in range(0, total, _CHUNK):
             first = max(0, start - _WARM_UP)  # the decoder looks back in time
@@ -138,5 +160,5 @@ def film(x0: torch.Tensor, fps: float) -> tuple[str, bool]:
     pictures = [Image.fromarray(f) for f in frames]
     out = io.BytesIO()
     pictures[0].save(out, "WEBP", save_all=len(pictures) > 1, append_images=pictures[1:],
-                     duration=max(20, round(1000 * skip / float(fps))), loop=0, quality=70, method=0)
+                     duration=max(20, round(1000 * skip / float(fps))), loop=0, quality=60, method=0)
     return "data:image/webp;base64," + base64.b64encode(out.getvalue()).decode(), sharp

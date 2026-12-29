@@ -112,7 +112,7 @@ def _is_asset(kind: str, child: Path) -> bool:
     elif kind == "lora":
         low = child.name.lower()
         excluded = (
-            low in ("audio_latent_stats.safetensors", "taew2_2.safetensors")
+            low in ("audio_latent_stats.safetensors", *TINY_DECODERS)
             or low.startswith(("qwen", "magi2_qtip", "magi2_w4a8", "magi2_lf_non_moe"))
         )
         ok = child.is_file() and child.suffix.lower() == ".safetensors" and not excluded
@@ -330,12 +330,15 @@ def find_audio_stats(model_path: Path, code_dir: Path, override: str = "") -> Pa
     )
 
 
+TINY_DECODERS = ("lighttaew2_2_v2.safetensors", "lighttaew2_2.safetensors", "taew2_2.safetensors")
+
+
 def find_tiny_decoder() -> Path | None:
     """The small decoder for the moving preview, if it is there."""
     for root in _folder_roots(("vae_approx", "magi2", "vae")):
-        path = root / "taew2_2.safetensors"
-        if path.is_file():
-            return path
+        for name in TINY_DECODERS:
+            if (root / name).is_file():
+                return root / name
     return None
 
 

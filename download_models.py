@@ -25,9 +25,9 @@ def _default_models_root() -> Path:
 def _preview_decoder(base: Path, standard_layout: bool) -> dict:
     return {
         "kind": "file",
-        "label": "taew2_2 (for the moving preview, 22 MB)",
+        "label": "lighttaew2_2_v2 (for the moving preview, 44 MB)",
         "repo_id": "lightx2v/Autoencoders",
-        "filename": "taew2_2.safetensors",
+        "filename": "lighttaew2_2_v2.safetensors",
         "local_dir": base / "vae_approx" if standard_layout else base,
     }
 
@@ -266,7 +266,7 @@ def main() -> int:
     )
     ap.add_argument("--skip-text-encoder", action="store_true", help="Skip qwen3.5_27b_w4a8_int.safetensors.")
     ap.add_argument("--skip-aux", action="store_true", help="Skip tokenizer JSONs, TurboVAED, EAR_VAE, and Wan2.2_VAE.pth.")
-    ap.add_argument("--preview", action="store_true", help="Only download the small decoder for the moving preview (22 MB).")
+    ap.add_argument("--preview", action="store_true", help="Only download the small decoder for the moving preview (44 MB).")
     ap.add_argument("--dry-run", action="store_true", help="Show what would be downloaded without touching the network.")
     args = ap.parse_args()
     if args.quant == "qtip":
