@@ -19,6 +19,7 @@ _HERE = Path(__file__).resolve().parent
 if str(_HERE.parent) not in sys.path:
     sys.path.insert(0, str(_HERE.parent))
 pkg = importlib.import_module(_HERE.name)
+paths = importlib.import_module(f"{_HERE.name}.backend.paths")
 pipeline = importlib.import_module(f"{_HERE.name}.backend.pipeline")
 
 
@@ -47,9 +48,11 @@ def save_mp4(images: torch.Tensor, audio: dict, fps: float, out_path: Path) -> N
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--unet", required=True, help="Path to magi2_w4a8_int.safetensors or w4a8_sharded/ directory.")
-    ap.add_argument("--magi2-dir", required=True, help="Path to cloned SandAI-org/MAGI-2 repository.")
-    ap.add_argument("--qwen-w4a8", default="", help="Path to qwen3.5_27b_w4a8_int.safetensors (0.90 GiB VRAM).")
+    ap.add_argument("--unet", required=True, help="Path to a MAGI-2 .safetensors file or a sharded folder (qtip_2bit_sharded/, w4a8_sharded/).")
+    ap.add_argument("--qwen-w4a8", default="", help="Path to qwen3.5_27b_w4a8_int.safetensors. Empty: search the ComfyUI models folders.")
+    ap.add_argument("--video-decoder", default="", help="Path to turbo_vae/. Empty: search the ComfyUI models folders.")
+    ap.add_argument("--audio-decoder", default="", help="Path to ear_vae/. Empty: search the ComfyUI models folders.")
+    ap.add_argument("--vae", default="", help="Path to Wan2.2_VAE.pth, used with --image. Empty: search the ComfyUI models folders.")
     ap.add_argument("--prompt-file", default="")
     ap.add_argument("--prompt", default="")
     ap.add_argument("--image", default="")
@@ -90,9 +93,11 @@ def main() -> int:
         width, height = _PRESETS[args.resolution][args.aspect_ratio]
 
     prompt = Path(args.prompt_file).read_text().strip() if args.prompt_file else args.prompt
-    code_dir = Path(args.magi2_dir).expanduser().resolve()
+    code_dir = paths.find_magi2_code_dir()
     unet_path = Path(args.unet).expanduser().resolve()
-    te_path = Path(args.qwen_w4a8).expanduser().resolve() if args.qwen_w4a8 else code_dir / "ckpt" / "text_encoder"
+    te_path = paths.resolve_asset("text_encoder", "auto", args.qwen_w4a8)
+    video_decoder = paths.resolve_asset("video_decoder", paths.DEFAULTS["video_decoder"], args.video_decoder)
+    audio_decoder = paths.resolve_asset("audio_decoder", paths.DEFAULTS["audio_decoder"], args.audio_decoder)
 
     swap = pipeline.SwapConfig(
         vram_preset="Manual",
@@ -113,7 +118,7 @@ def main() -> int:
         from PIL import Image
 
         first_frame = pipeline.encode_first_frame(
-            code_dir / "ckpt" / "vae" / "Wan2.2_VAE.pth",
+            paths.resolve_asset("vae", paths.DEFAULTS["vae"], args.vae),
             Image.open(args.image),
             width, height, code_dir,
         )
@@ -130,8 +135,8 @@ def main() -> int:
     for ci in range(n_clips):
         images, audio, out_fps = pipeline.decode_samples(
             samples,
-            code_dir / "ckpt" / "turbo_vae",
-            code_dir / "ckpt" / "ear_vae",
+            video_decoder,
+            audio_decoder,
             tile_size=args.tile_size,
             clip_index=ci,
         )

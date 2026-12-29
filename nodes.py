@@ -121,14 +121,14 @@ class MAGI2W4A8ModelLoader:
     RETURN_TYPES = ("MAGI2_MODEL",)
     RETURN_NAMES = ("model",)
     FUNCTION = "load"
-    DESCRIPTION = "Load a MAGI-2 W4A8 checkpoint (single .safetensors file or w4a8_sharded/ directory) without loading the whole model into RAM."
+    DESCRIPTION = "Load a MAGI-2 checkpoint (QTIP 2-bit or W4A8, single .safetensors file or sharded folder) without loading the whole model into RAM."
 
     @classmethod
     def INPUT_TYPES(cls):
         return {
             "required": {
                 "model": (choices_for("model"), {
-                    "tooltip": "Select magi2_w4a8_int.safetensors or w4a8_sharded/ inside models/diffusion_models/ (models/magi2/ also supported).",
+                    "tooltip": "Select qtip_2bit_sharded/ (recommended), w4a8_sharded/ or a single .safetensors file inside models/diffusion_models/ (models/magi2/ also supported).",
                 }),
             },
             "optional": {
@@ -138,7 +138,7 @@ class MAGI2W4A8ModelLoader:
                 "model_path_override": ("STRING", {
                     "default": "",
                     "advanced": True,
-                    "tooltip": "Optional direct path to a single .safetensors file, a w4a8_sharded/ folder, or model.safetensors.index.json on an external NVMe SSD.",
+                    "tooltip": "Optional direct path to a single .safetensors file, a sharded folder, or model.safetensors.index.json on an external NVMe SSD.",
                 }),
             },
         }
@@ -147,7 +147,7 @@ class MAGI2W4A8ModelLoader:
     def VALIDATE_INPUTS(cls, model=None, model_path_override=""):
         model_path_override = drop_old_code_dir(model_path_override)
         if model is None and not model_path_override:
-            return "Select a MAGI-2 W4A8 model or provide model_path_override."
+            return "Select a MAGI-2 model or provide model_path_override."
         try:
             p = resolve_asset("model", model or "", model_path_override)
             if not is_valid_magi2_checkpoint(p):

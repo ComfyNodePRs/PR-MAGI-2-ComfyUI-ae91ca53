@@ -40,6 +40,7 @@ Clean, low-VRAM ComfyUI custom nodes for running **Sand AI's 482B [MAGI-2](https
 | --- | --- | --- |
 | **`MAGI-2 · Memory & Swap`** | `MAGI-2/loading` | GPU preset (`Auto (Detect GPU)`, `8-12 GB`, `16 GB`, `24 GB`, `32 GB`, `Manual`), expert batching, token chunk, prefetch, `O_DIRECT` toggle, RAM/VRAM cache |
 | **`MAGI-2 · Load Model`** | `MAGI-2/loading` | Auto-discovers single `.safetensors` files, `qtip_2bit_sharded/` or `w4a8_sharded/` under `models/diffusion_models` (or legacy `models/magi2`, plus optional external NVMe override) |
+| **`MAGI-2 · Load LoRA`** | `MAGI-2/loading` | Optional LoRA from `models/loras`, connected between `Load Model` and `Sampler`; chain several to combine them |
 | **`MAGI-2 · Text Encode`** | `MAGI-2` | Prompt encoding via built-in W4A8 `Qwen3.5-27B` (`0.90 GiB` VRAM, also supports R2V `references`) OR optional native ComfyUI **`Load CLIP`** wire (`clip`); auto-converts `@ImageN/@VideoN/@AudioN` tags (when `references` is connected) and official Enhancer JSON → Markdown |
 | **`MAGI-2 · Prompt Formatter`** | `MAGI-2` | Optional helper node (pure Python, zero VRAM): converts Prompt Guide `@tags` to MAGI-2 slot labels, renders official Enhancer JSON captions to exact MAGI-2 Markdown, or combines 3-part prose blocks into a `STRING` |
 | **`MAGI-2 · Prompt Batch`** | `MAGI-2` | Stack **1..16 distinct prompts** (split by `---`, blank line, or newline) into one `MAGI2_COND` (supports chaining via `cond_append` and optional native `CLIP`) — generates all prompts in **1 SSD pass!** |
@@ -285,7 +286,7 @@ hf download Wan-AI/Wan2.2-TI2V-5B Wan2.2_VAE.pth --local-dir ComfyUI/models/vae
 MAGI-2-ComfyUI/
 ├── __init__.py
 ├── ATTENTION.md                # Optional attention_backend guide & RTX 5090 benchmarks
-├── nodes.py                    # 11 focused ComfyUI nodes (lazy imports, tooltips, VALIDATE_INPUTS)
+├── nodes.py                    # 12 focused ComfyUI nodes (lazy imports, tooltips, VALIDATE_INPUTS)
 ├── SAMPLES.md                  # 10-video batch showcase + exact prompt & verified metrics
 ├── cli_test.py                 # Standalone runner sharing backend/pipeline.py
 ├── download_models.py          # One-command HF downloader (sharded/single + aux codecs)
@@ -307,7 +308,8 @@ MAGI-2-ComfyUI/
 │   ├── test_attention.py       # Numerical GQA + attention sinks tests
 │   ├── test_checkpoint_preview_and_pin.py
 │   ├── test_example_workflows.py
-│   └── test_native_code.py     # Bundled code, package versions and old workflows
+│   ├── test_native_code.py     # Bundled code, package versions and old workflows
+│   └── test_paths.py           # Automatic text encoder choice
 └── examples/
     ├── t2v_low_vram.json             # Drag-and-drop ComfyUI UI workflow
     ├── t2v_low_vram_api.json

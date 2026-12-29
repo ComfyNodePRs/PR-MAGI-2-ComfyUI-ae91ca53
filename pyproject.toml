@@ -1,7 +1,7 @@
 [project]
 name = "magi-2-comfyui"
 version = "0.1.0"
-description = "Low-VRAM ComfyUI custom nodes for 482B MAGI-2 W4A8 ConvRot + Qwen3.5-27B W4A8 (<=32 GB VRAM, single-file & sharded NVMe streaming, Triton grouped MoE)."
+description = "Low-VRAM ComfyUI custom nodes for 482B MAGI-2 (QTIP 2-bit and W4A8) + Qwen3.5-27B W4A8 (<=32 GB VRAM, single-file & sharded NVMe streaming, Triton grouped MoE)."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MAGI Model Community License (Non-Commercial)" }
@@ -25,5 +25,5 @@ LatentFlow = "https://github.com/alisson-anjos/LatentFlow"
 
 [tool.comfy]
 PublisherId = "alisson-anjos"
-DisplayName = "MAGI-2 W4A8 ComfyUI (Low-VRAM <=32GB)"
+DisplayName = "MAGI-2 ComfyUI (Low-VRAM <=32GB)"
 Icon = ""

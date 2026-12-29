@@ -53,6 +53,50 @@ def magi2_roots() -> list[Path]:
     return _folder_roots(("magi2",))
 
 
+def _is_asset(kind: str, child: Path) -> bool:
+    """Return whether ``child`` looks like a MAGI-2 asset of ``kind``."""
+    ok = False
+    if kind == "model":
+        if child.is_file() and child.suffix.lower() == ".safetensors" and "magi" in child.name.lower():
+            ok = True
+        elif child.is_dir() and (child / "model.safetensors.index.json").is_file():
+            ok = True
+    elif kind == "text_encoder":
+        if child.is_file() and child.suffix.lower() == ".safetensors" and "qwen" in child.name.lower():
+            ok = True
+        elif child.is_dir() and (child / "config.json").is_file() and (
+            (child / "tokenizer.json").is_file() or (child / "tokenizer_config.json").is_file()
+        ):
+            ok = True
+    elif kind == "video_decoder":
+        ok = child.is_dir() and (child / "config.json").is_file() and (child / "model.safetensors").is_file()
+    elif kind == "audio_decoder":
+        ok = (child.is_file() and child.suffix.lower() == ".pyt") or (
+            child.is_dir() and (child / "pretrained_weight" / "ear_vae_44k.pyt").is_file()
+        )
+    elif kind == "vae":
+        ok = child.is_file() and child.suffix.lower() == ".pth"
+    elif kind == "lora":
+        ok = child.is_file() and child.suffix.lower() == ".safetensors"
+    return ok
+
+
+def _auto_text_encoder(options: dict[str, Path]) -> Path | None:
+    """Pick the Qwen3.5-27B encoder; other Qwen sizes do not match MAGI-2."""
+    preferred = options.get(DEFAULTS["text_encoder"])
+    if preferred is not None:
+        return preferred
+    files = [p for name, p in options.items() if "27b" in name.lower() and p.is_file()]
+    files.sort(key=lambda p: "w4a8" not in p.name.lower())
+    if files:
+        return files[0]
+    for name, p in options.items():
+        # A folder with only tokenizer/config JSONs is not an encoder
+        if p.is_dir() and ("27b" in name.lower() or name == "text_encoder") and any(p.glob("*.safetensors")):
+            return p
+    return None
+
+
 def discover_models(kind: str) -> dict[str, Path]:
     """Scan configured ComfyUI model folders for MAGI-2 assets without opening weights."""
     result: dict[str, Path] = {}
@@ -69,34 +113,17 @@ def discover_models(kind: str) -> dict[str, Path]:
         raise KeyError(f"Unknown MAGI-2 asset kind: {kind}")
 
     for root in roots:
-        if not root.is_dir():
+        try:
+            children = sorted(root.iterdir(), key=lambda p: p.name.casefold()) if root.is_dir() else []
+        except OSError:
             continue
-        for child in sorted(root.iterdir(), key=lambda p: p.name.casefold()):
+        for child in children:
             if child.name.startswith("."):
                 continue
-            ok = False
-            if kind == "model":
-                if child.is_file() and child.suffix.lower() == ".safetensors" and "magi" in child.name.lower():
-                    ok = True
-                elif child.is_dir() and (child / "model.safetensors.index.json").is_file():
-                    ok = True
-            elif kind == "text_encoder":
-                if child.is_file() and child.suffix.lower() == ".safetensors" and "qwen" in child.name.lower():
-                    ok = True
-                elif child.is_dir() and (child / "config.json").is_file() and (
-                    (child / "tokenizer.json").is_file() or (child / "tokenizer_config.json").is_file()
-                ):
-                    ok = True
-            elif kind == "video_decoder":
-                ok = child.is_dir() and (child / "config.json").is_file() and (child / "model.safetensors").is_file()
-            elif kind == "audio_decoder":
-                ok = (child.is_file() and child.suffix.lower() == ".pyt") or (
-                    child.is_dir() and (child / "pretrained_weight" / "ear_vae_44k.pyt").is_file()
-                )
-            elif kind == "vae":
-                ok = child.is_file() and child.suffix.lower() == ".pth"
-            elif kind == "lora":
-                ok = child.is_file() and child.suffix.lower() == ".safetensors"
+            try:
+                ok = _is_asset(kind, child)
+            except OSError:  # unreadable entry, e.g. lost+found at the root of an ext4 disk
+                continue
             if ok:
                 result.setdefault(child.name, child)
     return result
@@ -122,11 +149,9 @@ def resolve_asset(kind: str, name: str, override: str = "") -> Path:
     options = discover_models(kind)
     if kind == "text_encoder" and name == "auto":
         # Prefer quantized W4A8 Qwen3.5-27B file if present (0.90 GiB VRAM vs 49.3 GiB BF16)
-        w4 = [p for k, p in options.items() if p.is_file() and "w4a8" in k.lower()]
-        if w4:
-            return w4[0]
-        if options:
-            return next(iter(options.values()))
+        found = _auto_text_encoder(options)
+        if found is not None:
+            return found
         raise FileNotFoundError(
             "No Qwen3.5-27B text encoder found in models/text_encoders (or models/magi2)."
         )

@@ -53,3 +53,8 @@ def test_newer_packages_are_accepted():
         check_transformers("4.57.1")
     for name in ("requirements.txt", "pyproject.toml"):
         assert not re.search(r"[a-z\]]==\d", (ROOT / name).read_text(encoding="utf-8")), name
+
+
+def test_native_code_does_not_compile():
+    for path in (ROOT / "backend" / "native").glob("*.py"):
+        assert "@torch.compile" not in path.read_text(encoding="utf-8"), path

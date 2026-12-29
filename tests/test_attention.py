@@ -4,7 +4,15 @@ import unittest
 
 import torch
 
-from backend.attention import backend, dispatch, grouped
+from backend.attention import _sol_attn_available, backend, dispatch, grouped
+
+
+def sol_sparse_available(q):
+    try:
+        import comfy_kitchen as ck
+    except ImportError:
+        return False
+    return _sol_attn_available(ck, q.device, q.shape[-1])
 
 
 class AttentionTests(unittest.TestCase):
@@ -28,6 +36,8 @@ class AttentionTests(unittest.TestCase):
                 with self.subTest(n=n, mode=mode):
                     if mode == "SageAttention" and importlib.util.find_spec("sageattention") is None:
                         self.skipTest("sageattention not installed")
+                    if mode == "Sol Sparse" and not sol_sparse_available(q):
+                        self.skipTest("this comfy_kitchen or GPU has no Sol Sparse kernel")
                     y = grouped(q, k, v, sinks, n, mode)
                     self.assertFalse(y[n:].any())
                     self.assertLess(float((y[:n].float() - ref).norm() / ref.norm()), tol)

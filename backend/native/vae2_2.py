@@ -17,7 +17,8 @@
 # are compiled with torch.compile, encode / decode take one tensor, some names are changed and the training-only
 # code is removed.
 #
-# Modified for MAGI-2-ComfyUI: bundled in backend/native with package-relative imports.
+# Modified for MAGI-2-ComfyUI: bundled in backend/native with package-relative imports, and the
+# torch.compile decorators are removed (they fail while encoding on PyTorch 2.14).
 
 import gc
 
@@ -49,7 +50,6 @@ class CausalConv3d(nn.Conv3d):
         )
         self.padding = (0, 0, 0)
 
-    @torch.compile
     def forward(self, x, cache_x=None):
         padding = list(self._padding)
         if cache_x is not None and self._padding[4] > 0:
@@ -72,14 +72,12 @@ class RMSNorm(nn.Module):
         self.gamma = nn.Parameter(torch.ones(shape))
         self.bias = nn.Parameter(torch.zeros(shape)) if bias else 0.0
 
-    @torch.compile
     def forward(self, x):
         dim = 1 if self.channel_first else -1
         return F.normalize(x, dim=dim) * self.scale * self.gamma + self.bias
 
 
 class Upsample(nn.Upsample):
-    @torch.compile
     def forward(self, x):
         """
         Fix bfloat16 support for nearest neighbor interpolation.
@@ -127,7 +125,6 @@ class Resample(nn.Module):
         else:
             self.resample = nn.Identity()
 
-    @torch.compile
     def forward(
         self,
         x,
@@ -218,7 +215,6 @@ class ResidualBlock(nn.Module):
             CausalConv3d(in_dim, out_dim, 1) if in_dim != out_dim else nn.Identity()
         )
 
-    @torch.compile
     def forward(
         self,
         x,
@@ -267,7 +263,6 @@ class AttentionBlock(nn.Module):
         # zero out the last layer params
         nn.init.zeros_(self.proj.weight)
 
-    @torch.compile
     def forward(self, x):
         identity = x
         b, c, t, h, w = x.size()
@@ -333,7 +328,6 @@ class AvgDown3D(nn.Module):
         assert in_channels * self.factor % out_channels == 0
         self.group_size = in_channels * self.factor // out_channels
 
-    @torch.compile
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         pad_t = (self.factor_t - x.shape[2] % self.factor_t) % self.factor_t
         pad = (0, 0, 0, 0, pad_t, 0)
@@ -382,7 +376,6 @@ class DupUp3D(nn.Module):
         assert out_channels * self.factor % in_channels == 0
         self.repeats = out_channels * self.factor // in_channels
 
-    @torch.compile
     def forward(self, x: torch.Tensor, first_chunk=False) -> torch.Tensor:
         x = x.repeat_interleave(self.repeats, dim=1)
         x = x.view(
@@ -435,7 +428,6 @@ class DownResidualBlock(nn.Module):
 
         self.downsamples = nn.Sequential(*downsamples)
 
-    @torch.compile
     def forward(self, x, feat_cache=None, feat_idx=[0]):
         x_copy = x.clone()
         for module in self.downsamples:
@@ -473,7 +465,6 @@ class UpResidualBlock(nn.Module):
 
         self.upsamples = nn.Sequential(*upsamples)
 
-    @torch.compile
     def forward(
         self,
         x,
@@ -550,7 +541,6 @@ class Encoder3d(nn.Module):
             CausalConv3d(out_dim, z_dim, 3, padding=1),
         )
 
-    @torch.compile
     def forward(self, x, feat_cache=None, feat_idx=[0]):
         if feat_cache is not None:
             idx = feat_idx[0]
