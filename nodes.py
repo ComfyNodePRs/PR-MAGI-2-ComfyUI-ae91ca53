@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from .backend.paths import (
     choices_for,
+    drop_old_code_dir,
     find_magi2_code_dir,
     is_valid_magi2_checkpoint,
     register_comfy_folders,
@@ -134,10 +135,6 @@ class MAGI2W4A8ModelLoader:
                 "swap": ("MAGI2_SWAP", {
                     "tooltip": "Optional memory settings node. When unconnected, Auto (Detect GPU) is used.",
                 }),
-                "magi2_code_dir": ("STRING", {
-                    "default": "",
-                    "tooltip": "Optional path to cloned SandAI-org/MAGI-2 repo. Leave empty to auto-detect.",
-                }),
                 "model_path_override": ("STRING", {
                     "default": "",
                     "tooltip": "Optional direct path to a single .safetensors file, a w4a8_sharded/ folder, or model.safetensors.index.json on an external NVMe SSD.",
@@ -147,6 +144,7 @@ class MAGI2W4A8ModelLoader:
 
     @classmethod
     def VALIDATE_INPUTS(cls, model=None, model_path_override=""):
+        model_path_override = drop_old_code_dir(model_path_override)
         if model is None and not model_path_override:
             return "Select a MAGI-2 W4A8 model or provide model_path_override."
         try:
@@ -161,15 +159,14 @@ class MAGI2W4A8ModelLoader:
         self,
         model: str,
         swap=None,
-        magi2_code_dir: str = "",
         model_path_override: str = "",
     ):
         from .backend.pipeline import SwapConfig
 
-        model_path = resolve_asset("model", model, model_path_override)
+        model_path = resolve_asset("model", model, drop_old_code_dir(model_path_override))
         if not is_valid_magi2_checkpoint(model_path):
             raise FileNotFoundError(f"Invalid MAGI-2 checkpoint: {model_path}")
-        code_dir = find_magi2_code_dir(magi2_code_dir)
+        code_dir = find_magi2_code_dir()
         return ({
             "model_path": model_path,
             "code_dir": code_dir,
@@ -208,10 +205,6 @@ class MAGI2W4A8TextEncode:
                     "default": "",
                     "tooltip": "Optional path to Qwen3.5-27B config/tokenizer JSON folder. Leave empty to auto-detect.",
                 }),
-                "magi2_code_dir": ("STRING", {
-                    "default": "",
-                    "tooltip": "Optional path to SandAI-org/MAGI-2 repo. Leave empty to auto-detect.",
-                }),
             },
         }
 
@@ -222,7 +215,6 @@ class MAGI2W4A8TextEncode:
         clip=None,
         references=None,
         tokenizer_dir: str = "",
-        magi2_code_dir: str = "",
     ):
         from .backend.pipeline import encode_text, encode_text_native_clip
 
@@ -234,7 +226,7 @@ class MAGI2W4A8TextEncode:
                 )
             return (encode_text_native_clip(clip, prompt),)
         te_path = resolve_asset("text_encoder", text_encoder)
-        code_dir = find_magi2_code_dir(magi2_code_dir)
+        code_dir = find_magi2_code_dir()
         ref_groups = references["groups"] if references is not None else None
         return (encode_text(te_path, prompt, code_dir, tokenizer_override=tokenizer_dir, reference_groups=ref_groups),)
 
@@ -256,23 +248,17 @@ class MAGI2W4A8EncodeFrame:
                 "image": ("IMAGE",),
                 **_dimension_inputs(),
             },
-            "optional": {
-                "magi2_code_dir": ("STRING", {
-                    "default": "",
-                    "tooltip": "Optional path to SandAI-org/MAGI-2 repo. Leave empty to auto-detect.",
-                }),
-            },
         }
 
     @classmethod
     def VALIDATE_INPUTS(cls, width=None, height=None):
         return _check_dimensions(width, height)
 
-    def encode(self, vae: str, image, width: int, height: int, magi2_code_dir: str = ""):
+    def encode(self, vae: str, image, width: int, height: int):
         from .backend.pipeline import encode_first_frame
 
         vae_path = resolve_asset("vae", vae)
-        code_dir = find_magi2_code_dir(magi2_code_dir)
+        code_dir = find_magi2_code_dir()
         return (encode_first_frame(vae_path, image, int(width), int(height), code_dir),)
 
 
@@ -542,10 +528,6 @@ class MAGI2W4A8PromptBatch:
                     "default": "",
                     "tooltip": "Optional path to Qwen3.5-27B config/tokenizer JSON folder. Leave empty to auto-detect.",
                 }),
-                "magi2_code_dir": ("STRING", {
-                    "default": "",
-                    "tooltip": "Optional path to SandAI-org/MAGI-2 repo. Leave empty to auto-detect.",
-                }),
             },
         }
 
@@ -557,7 +539,6 @@ class MAGI2W4A8PromptBatch:
         clip=None,
         cond_append=None,
         tokenizer_dir: str = "",
-        magi2_code_dir: str = "",
     ):
         from .backend.pipeline import encode_text_batch, merge_conds, parse_prompt_batch
 
@@ -566,7 +547,7 @@ class MAGI2W4A8PromptBatch:
             res = encode_text_batch(None, prompt_list, None, clip=clip)
         else:
             te_path = resolve_asset("text_encoder", text_encoder)
-            code_dir = find_magi2_code_dir(magi2_code_dir)
+            code_dir = find_magi2_code_dir()
             res = encode_text_batch(te_path, prompt_list, code_dir, tokenizer_override=tokenizer_dir)
         if cond_append is not None:
             res = merge_conds(cond_append, res)
@@ -731,10 +712,6 @@ class MAGI2W4A8EncodeReferences:
                     "default": "",
                     "tooltip": "Optional path to audio_latent_stats.safetensors. Leave empty to auto-detect.",
                 }),
-                "magi2_code_dir": ("STRING", {
-                    "default": "",
-                    "tooltip": "Optional path to SandAI-org/MAGI-2 repo. Leave empty to auto-detect.",
-                }),
             },
         }
 
@@ -744,13 +721,12 @@ class MAGI2W4A8EncodeReferences:
         vae: str,
         audio_decoder: str,
         audio_stats_override: str = "",
-        magi2_code_dir: str = "",
     ):
         from .backend.pipeline import encode_references
 
         vae_path = resolve_asset("vae", vae)
         aud_path = resolve_asset("audio_decoder", audio_decoder)
-        code_dir = find_magi2_code_dir(magi2_code_dir)
+        code_dir = find_magi2_code_dir()
         return (
             encode_references(
                 references,

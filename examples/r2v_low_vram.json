@@ -82,7 +82,6 @@
       },
       "widgets_values": [
         "magi2_w4a8_int.safetensors",
-        "",
         ""
       ],
       "color": "#22384c",
@@ -254,7 +253,6 @@
       "widgets_values": [
         "auto",
         "ref_1 walks slowly through a misty pine forest at sunrise, looks toward the camera, and speaks calmly in a warm clear voice. Natural stereo wind and gentle footsteps. No music.",
-        "",
         ""
       ],
       "color": "#2c3f2f",
@@ -298,7 +296,6 @@
       "widgets_values": [
         "Wan2.2_VAE.pth",
         "ear_vae",
-        "",
         ""
       ],
       "color": "#2c3f2f",

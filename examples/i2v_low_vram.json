@@ -82,7 +82,6 @@
       },
       "widgets_values": [
         "magi2_w4a8_int.safetensors",
-        "",
         ""
       ],
       "color": "#22384c",
@@ -133,7 +132,6 @@
       "widgets_values": [
         "auto",
         "Natural cinematic motion continuing from the opening frame with realistic stereo ambient sound.",
-        "",
         ""
       ],
       "color": "#2c3f2f",
@@ -216,8 +214,7 @@
       "widgets_values": [
         "Wan2.2_VAE.pth",
         640,
-        352,
-        ""
+        352
       ],
       "color": "#2c3f2f",
       "bgcolor": "#1e2c21"

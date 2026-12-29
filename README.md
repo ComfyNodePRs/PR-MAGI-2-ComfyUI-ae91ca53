@@ -189,7 +189,7 @@ ComfyUI/models/
     └── Wan2.2_VAE.pth                    # Wan-AI/Wan2.2-TI2V-5B (for I2V)
 ```
 
-Clone [`SandAI-org/MAGI-2`](https://github.com/SandAI-org/MAGI-2) next to `ComfyUI/` (or pass `magi2_code_dir` / set `MAGI2_CODE_DIR`).
+The MAGI-2 model code is included in this node. You do not need to clone any other repository.
 
 ---
 
@@ -317,4 +317,4 @@ MAGI-2-ComfyUI/
 
 ## License
 
-Model weights are governed by the **MAGI Model Community License** (non-commercial use) — see [`sand-ai/MAGI-2`](https://huggingface.co/sand-ai/MAGI-2).
+The model weights and the bundled MAGI-2 model code (`backend/native`) are released under the [MAGI Model Community License](LICENSE): **non-commercial use only**; commercial use needs written permission from Sand AI. Copyright © 2026 SANDAI PTE. LIMITED. All rights reserved. See also [`NOTICE`](NOTICE) and [`backend/native/licenses`](backend/native/licenses) for the Apache-2.0 components.

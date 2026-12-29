@@ -20,7 +20,6 @@
         "1",
         0
       ],
-      "magi2_code_dir": "",
       "model_path_override": ""
     }
   },
@@ -53,8 +52,7 @@
         "9",
         0
       ],
-      "tokenizer_dir": "",
-      "magi2_code_dir": ""
+      "tokenizer_dir": ""
     }
   },
   "10": {
@@ -66,8 +64,7 @@
       ],
       "vae": "Wan2.2_VAE.pth",
       "audio_decoder": "ear_vae",
-      "audio_stats_override": "",
-      "magi2_code_dir": ""
+      "audio_stats_override": ""
     }
   },
   "4": {

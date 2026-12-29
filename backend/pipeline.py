@@ -64,6 +64,9 @@ class SwapConfig:
     direct_io: bool = True
 
 
+NATIVE_CONFIG = Path(__file__).resolve().parent / "native" / "magi2.json"
+
+
 def _sdpa_flash_attn_func(
     q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, softmax_scale=None, **kwargs
 ) -> torch.Tensor:
@@ -74,13 +77,9 @@ def _sdpa_flash_attn_func(
     return out.transpose(1, 2)
 
 
-def ensure_magi2_imports(magi2_code_dir: Path | str) -> None:
-    """Add ``SandAI-org/MAGI-2`` to sys.path and shim flash_attn with exact SDPA LSE sinks."""
+def ensure_magi2_imports(_code_dir: Path | str | None = None) -> None:
+    """Prepare the bundled MAGI-2 model code: exact SDPA attention without flash_attn, chunked low-VRAM layers."""
     os.environ.setdefault("TORCH_COMPILE_DISABLE", "1")
-    code_dir = str(Path(magi2_code_dir).expanduser().resolve())
-    if code_dir not in sys.path:
-        sys.path.insert(0, code_dir)
-
     injected_stub = False
     if "flash_attn" not in sys.modules:
         try:
@@ -92,8 +91,8 @@ def ensure_magi2_imports(magi2_code_dir: Path | str) -> None:
             sys.modules["flash_attn"] = stub
             injected_stub = True
     try:
-        import inference.model.magi2 as magi2_mod  # type: ignore
-        import inference.model.ear_vae as ear_vae_mod  # type: ignore
+        from .native import transformer as magi2_mod
+        from .native import ear_vae as ear_vae_mod
     finally:
         if injected_stub:
             sys.modules.pop("flash_attn", None)
@@ -374,7 +373,7 @@ def encode_text_batch(
         raise ValueError("text_encoder_path and code_dir are required when no native CLIP wire is connected.")
 
     ensure_magi2_imports(code_dir)
-    from inference.model.text_encoder import JointTextEncoder  # type: ignore
+    from .native.text_encoder import JointTextEncoder
 
     free_memory(device, unload_models=True)
     if device.type == "cuda":
@@ -578,8 +577,8 @@ def encode_references(
 ) -> dict:
     """Encode R2V image/video references with Wan2.2 VAE and audio references with EAR_VAE."""
     ensure_magi2_imports(code_dir)
-    from inference.pipeline.pipeline import _vae_input  # type: ignore
-    from inference.pipeline.references import (  # type: ignore
+    from .native.sampling import _vae_input
+    from .native.references import (
         load_reference_audio,
         parse_groups,
         prepare_reference_image,
@@ -603,7 +602,7 @@ def encode_references(
     if images or videos:
         if vae_path is None:
             raise ValueError("vae_path is required to encode reference images or videos.")
-        from inference.model.vae2_2 import get_vae2_2  # type: ignore
+        from .native.vae2_2 import get_vae2_2
 
         vae = get_vae2_2(str(vae_path), device, weight_dtype=torch.float32)
         try:
@@ -621,7 +620,7 @@ def encode_references(
     if audios:
         if audio_decoder_path is None:
             raise ValueError("audio_decoder_path is required to encode reference audio.")
-        from inference.model.ear_vae import AudioVAE  # type: ignore
+        from .native.ear_vae import AudioVAE
 
         audio_dir = audio_decoder_path.parent.parent if audio_decoder_path.is_file() else audio_decoder_path
         stats_path = find_audio_stats(audio_dir, code_dir, audio_stats_override)
@@ -658,7 +657,7 @@ def encode_text(
 ) -> dict:
     """Encode prompt (+ optional R2V reference media) with W4A8 Qwen3.5-27B (0.90 GiB VRAM) or BF16 fallback."""
     ensure_magi2_imports(code_dir)
-    from inference.model.text_encoder import JointTextEncoder  # type: ignore
+    from .native.text_encoder import JointTextEncoder
 
     prompt, was_json = maybe_render_enhancer_json(prompt)
     if was_json:
@@ -666,7 +665,7 @@ def encode_text(
 
     groups: list[dict] = []
     if reference_groups:
-        from inference.pipeline.references import parse_groups  # type: ignore
+        from .native.references import parse_groups
 
         groups = parse_groups(reference_groups)
         norm_prompt = normalize_r2v_tags(prompt)
@@ -717,8 +716,8 @@ def encode_first_frame(
 ) -> torch.Tensor:
     """Encode an opening frame to a CPU Wan2.2 VAE latent ``[C, 1, H//16, W//16]``."""
     ensure_magi2_imports(code_dir)
-    from inference.model.vae2_2 import get_vae2_2  # type: ignore
-    from inference.pipeline.pipeline import resizecrop  # type: ignore
+    from .native.vae2_2 import get_vae2_2
+    from .native.sampling import resizecrop
 
     device = get_device()
     free_memory(device, unload_models=True)
@@ -904,7 +903,7 @@ def _render_step_preview(
                 from .paths import resolve_asset
 
                 ensure_magi2_imports(code_dir)
-                from inference.model.turbo_vaed import get_turbo_vaed  # type: ignore
+                from .native.turbo_vaed import get_turbo_vaed
 
                 vid_dec = resolve_asset("video_decoder", "auto")
                 turbo = None
@@ -958,7 +957,7 @@ def _render_batch_preview(
                     from .paths import resolve_asset
 
                     ensure_magi2_imports(code_dir)
-                    from inference.model.turbo_vaed import get_turbo_vaed  # type: ignore
+                    from .native.turbo_vaed import get_turbo_vaed
 
                     vid_dec = resolve_asset("video_decoder", "auto")
                     turbo = get_turbo_vaed(str(vid_dec), device, torch.bfloat16)
@@ -1063,10 +1062,10 @@ def sample_latents(
     """Run joint video + stereo audio denoising with layer-streamed W4A8 MAGI-2."""
     code_dir: Path = model_bundle["code_dir"]
     ensure_magi2_imports(code_dir)
-    from inference.common.magi2_config import load_config  # type: ignore
-    from inference.model.magi2 import Magi2Transformer  # type: ignore
-    from inference.pipeline.data_proxy import References, Sequence  # type: ignore
-    from inference.pipeline.pipeline import denoise, latent_lengths, sample_noise  # type: ignore
+    from .native.config import load_config
+    from .native.transformer import Magi2Transformer
+    from .native.sequence import References, Sequence
+    from .native.sampling import denoise, latent_lengths, sample_noise
 
     device = get_device()
     free_memory(device, unload_models=True)
@@ -1076,7 +1075,7 @@ def sample_latents(
     swap: SwapConfig = model_bundle["swap"]
     vram_cache_gb, epb, tchunk, rec_tile = resolve_swap(swap, device)
     model_path: Path = model_bundle["model_path"]
-    cfg = load_config(str(code_dir / "configs" / "magi2.json"))
+    cfg = load_config(str(NATIVE_CONFIG))
     ec = cfg.evaluation_config
 
     T, A = latent_lengths(float(seconds), float(fps), ec.vae_stride[0])
@@ -1212,7 +1211,7 @@ def sample_latents(
     try:
         print(f"[MAGI2-W4A8] Attention: {attention_backend}", flush=True)
         if use_official_euler and batch_n == 1:
-            from inference.pipeline.pipeline import _shift  # type: ignore
+            from .native.sampling import _shift
 
             schedule = torch.linspace(1.0, 0.0, eff_steps + 1, dtype=torch.float32)
             video_ts, audio_ts = _shift(schedule, float(video_shift)), _shift(schedule, float(audio_shift))
@@ -1270,8 +1269,8 @@ def sample_latents(
             audio_cpus = [audio_lat.detach().cpu()]
         elif not use_official_euler:
             # Native ComfyUI SAMPLER & SIGMAS path (supports batch_size=1..16 + multi-prompt + all samplers!)
-            from inference.model.magi2 import ForwardContext, TEXT  # type: ignore
-            from inference.pipeline.data_proxy import sinusoidal_embedding_1d, tokens  # type: ignore
+            from .native.transformer import ForwardContext, TEXT
+            from .native.sequence import sinusoidal_embedding_1d, tokens
 
             ff_dev = None if first_frame is None else first_frame.to(device)
             videos = [
@@ -1372,9 +1371,9 @@ def sample_latents(
             audio_cpus = [a.detach().cpu() for a in out_auds]
             del videos, audios, out_vids, out_auds, ropes_u, ctxs_u, trows_u, ropes, ctxs, text_rows_list
         else:
-            from inference.model.magi2 import ForwardContext, TEXT  # type: ignore
-            from inference.pipeline.data_proxy import sinusoidal_embedding_1d, tokens  # type: ignore
-            from inference.pipeline.pipeline import _shift  # type: ignore
+            from .native.transformer import ForwardContext, TEXT
+            from .native.sequence import sinusoidal_embedding_1d, tokens
+            from .native.sampling import _shift
 
             schedule = torch.linspace(1.0, 0.0, int(steps) + 1, dtype=torch.float32)
             video_ts, audio_ts = _shift(schedule, ec.shift), _shift(schedule, ec.audio_shift)
@@ -1618,17 +1617,17 @@ def decode_samples(
     """Decode MAGI-2 latents into ComfyUI ``(IMAGE, AUDIO, FLOAT fps)`` with frame-accurate audio."""
     code_dir: Path = samples["code_dir"]
     ensure_magi2_imports(code_dir)
-    from inference.common.magi2_config import load_config  # type: ignore
-    from inference.model.ear_vae import AudioVAE  # type: ignore
-    from inference.model.turbo_vaed import get_turbo_vaed  # type: ignore
-    from inference.pipeline.pipeline import tail_frames  # type: ignore
+    from .native.config import load_config
+    from .native.ear_vae import AudioVAE
+    from .native.turbo_vaed import get_turbo_vaed
+    from .native.sampling import tail_frames
 
     device = get_device()
     free_memory(device, unload_models=True)
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
 
-    cfg = load_config(str(code_dir / "configs" / "magi2.json"))
+    cfg = load_config(str(NATIVE_CONFIG))
     ec = cfg.evaluation_config
     stats_path = find_audio_stats(samples["model_path"], code_dir, audio_stats_override)
 
@@ -1682,17 +1681,17 @@ def decode_samples_batch(
     """Decode ALL clips in a MAGI-2 batch loading TurboVAED and AudioVAE once each."""
     code_dir: Path = samples["code_dir"]
     ensure_magi2_imports(code_dir)
-    from inference.common.magi2_config import load_config  # type: ignore
-    from inference.model.ear_vae import AudioVAE  # type: ignore
-    from inference.model.turbo_vaed import get_turbo_vaed  # type: ignore
-    from inference.pipeline.pipeline import tail_frames  # type: ignore
+    from .native.config import load_config
+    from .native.ear_vae import AudioVAE
+    from .native.turbo_vaed import get_turbo_vaed
+    from .native.sampling import tail_frames
 
     device = get_device()
     free_memory(device, unload_models=True)
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
 
-    cfg = load_config(str(code_dir / "configs" / "magi2.json"))
+    cfg = load_config(str(NATIVE_CONFIG))
     ec = cfg.evaluation_config
     stats_path = find_audio_stats(samples["model_path"], code_dir, audio_stats_override)
     audio_dir = audio_decoder_path.parent.parent if audio_decoder_path.is_file() else audio_decoder_path

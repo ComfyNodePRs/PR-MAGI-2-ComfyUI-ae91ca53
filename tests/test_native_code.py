@@ -1,0 +1,42 @@
+"""The nodes must work without a clone of the official repository."""
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+
+def test_no_external_imports():
+    for path in [ROOT / "nodes.py", ROOT / "cli_test.py", *(ROOT / "backend").rglob("*.py")]:
+        assert not re.search(r"^\s*(from|import) inference\b", path.read_text(encoding="utf-8"), re.M), path
+
+
+def test_bundled_code_loads():
+    from backend import paths, pipeline
+    from backend.native import config, ear_vae, sampling, transformer, turbo_vaed, vae2_2  # noqa: F401
+
+    pipeline.ensure_magi2_imports()
+    assert config.load_config(str(pipeline.NATIVE_CONFIG))
+    assert paths.find_magi2_code_dir() == ROOT / "backend" / "native"
+    assert "inference" not in sys.modules
+    assert sampling.latent_lengths(5.0, 25.0, 4)[0] == 32
+
+
+def test_license_files_are_included():
+    for name in ("LICENSE", "NOTICE", "backend/native/licenses/Apache-2.0.txt"):
+        assert (ROOT / name).stat().st_size > 1000
+
+
+def test_no_code_folder_field():
+    assert "magi2_code_dir\"" not in (ROOT / "nodes.py").read_text(encoding="utf-8")
+
+
+def test_old_code_folder_is_not_used_as_model(tmp_path):
+    from backend.paths import drop_old_code_dir
+
+    old = tmp_path / "MAGI-2" / "inference" / "model"
+    old.mkdir(parents=True)
+    (old / "magi2.py").write_text("")
+    assert drop_old_code_dir(str(tmp_path / "MAGI-2")) == ""
+    assert drop_old_code_dir("/models/magi2.safetensors") == "/models/magi2.safetensors"

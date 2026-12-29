@@ -20,7 +20,6 @@
         "1",
         0
       ],
-      "magi2_code_dir": "",
       "model_path_override": ""
     }
   },
@@ -30,8 +29,7 @@
       "text_encoder": "auto",
       "prompts": "A red fox walks across fresh snow beside a quiet pine forest at sunrise. Low golden sunlight illuminates the fur and falling snow. Soft wind and gentle crunching footsteps. No music or speech.\n---\nA cyberpunk street vendor flips steaming noodles under glowing neon signs in steady evening rain. Sizzling wok, splashing rain, and distant city traffic hum. No music.\n---\nA fierce medieval warrior woman shouts in close-up during a rainy night canyon battle against a colossal obsidian dragon with glowing molten veins: 'Stand your ground! It ends tonight!' Clear spoken English voice, thunderous creature roar, clashing steel, and pouring rain. No music.\n---\nAn astronaut stands on a windy rust-red Mars ridge watching a huge dust storm roll across the horizon at dusk. Realistic radio breathing and howling wind. No music.",
       "separator": "---",
-      "tokenizer_dir": "",
-      "magi2_code_dir": ""
+      "tokenizer_dir": ""
     }
   },
   "4": {

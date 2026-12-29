@@ -74,15 +74,10 @@ def test_exact_pinned_linux_and_win_structure() -> None:
 def test_euler_parity_and_checkpoint_resume_and_preview() -> None:
     from backend import pipeline as pl
 
-    magi2_dir = Path("/home/alissonerdx/MAGI-2")
-    if magi2_dir.is_dir():
-        pl.ensure_magi2_imports(magi2_dir)
-        from inference.pipeline.pipeline import _shift, denoise  # type: ignore
-    else:
-        def _shift(t: torch.Tensor, shift: float) -> torch.Tensor:
-            return shift * t / (1 + (shift - 1) * t)
+    pl.ensure_magi2_imports()
+    from backend.native.sampling import _shift, denoise
 
-        denoise = None
+    magi2_dir = Path(pl.__file__).resolve().parent / "native"
 
     class _MockSeq:
         def forward(self, model, video, video_t, audio, audio_t):
@@ -227,7 +222,7 @@ def test_batch_preview_grid() -> None:
     xs = [torch.randn(48, 3, 8, 12, dtype=torch.float32) for _ in range(4)]
     with tempfile.TemporaryDirectory() as td:
         grid = pl._render_batch_preview(
-            xs, [42, 43, 44, 45], Path("/home/alissonerdx/MAGI-2"),
+            xs, [42, 43, 44, 45], Path(__file__).resolve().parents[1] / "backend" / "native",
             torch.device("cpu"), 5, out_dir=td,
         )
         tile = pl._latent_preview_rgb(xs[0][:, 1])

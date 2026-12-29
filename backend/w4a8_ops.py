@@ -44,7 +44,7 @@ def chunked_hyper_post(
 
 def chunked_hyper_pre(self, s: Tensor, ctx, chunk: int = 4096) -> tuple[Tensor, Tensor, Tensor]:
     """Bit-exact FP32 HyperConnection.pre chunked along T to avoid full [T, n*c] FP32 spikes."""
-    from inference.model.magi2 import rms_norm  # type: ignore
+    from .native.transformer import rms_norm
 
     t_len, n, c = s.shape[0], self.n, s.shape[-1]
     sizes = list(ctx.sizes)
@@ -78,7 +78,7 @@ def chunked_hyper_pre(self, s: Tensor, ctx, chunk: int = 4096) -> tuple[Tensor, 
 
 def chunked_pre_adapter_forward(self, x: Tensor, text: Tensor, modality: Tensor, chunk: int = 4096) -> Tensor:
     """Bit-exact FP32 PreAdapter.forward chunked along sequence rows to eliminate 720p spikes."""
-    from inference.model.magi2 import AUDIO, TEXT, VIDEO  # type: ignore
+    from .native.transformer import AUDIO, TEXT, VIDEO
 
     out = torch.zeros(x.shape[0], self.width, dtype=torch.bfloat16, device=x.device)
     text_rows = (modality == TEXT).nonzero().flatten()
@@ -96,7 +96,7 @@ def chunked_pre_adapter_forward(self, x: Tensor, text: Tensor, modality: Tensor,
 
 def chunked_post_adapter_forward(self, x: Tensor, modality: Tensor, chunk: int = 4096) -> Tensor:
     """Bit-exact FP32 PostAdapter.forward chunked along sequence rows to eliminate 720p spikes."""
-    from inference.model.magi2 import AUDIO, VIDEO, rms_norm  # type: ignore
+    from .native.transformer import AUDIO, VIDEO, rms_norm
 
     out = torch.zeros(x.shape[0], self.out_dim, dtype=torch.float32, device=x.device)
     for m, linear in ((VIDEO, self.final_linear_video), (AUDIO, self.final_linear_audio)):
@@ -460,7 +460,7 @@ def _swiglu7_fast(pair: Tensor) -> Tensor:
                     f"[MAGI2-W4A8] Triton SwiGLU7 kernel failed ({exc}); falling back to pure PyTorch.",
                     flush=True,
                 )
-    from inference.model.magi2 import swiglu7  # type: ignore
+    from .native.transformer import swiglu7
 
     return swiglu7(pair).to(pair.dtype)
 
@@ -1737,7 +1737,7 @@ class StreamingMagi2Wrapper:
                 self._prefetch_next_non_moe(layer_idx + 1)
                 return
 
-            from inference.model.magi2 import swiglu7, swiglu7_pair  # type: ignore
+            from .native.transformer import swiglu7, swiglu7_pair
 
             moe = layer.mlp.moe_mlp
             if self.top_k_override is not None:
@@ -2071,7 +2071,7 @@ class StreamingMagi2Wrapper:
 
                 mlp_mod.forward = _make_chunked_moe_mlp(mlp_mod, layer_idx)
         elif hasattr(layer.mlp, "gate_up_proj") and hasattr(layer.mlp, "down_proj"):
-            from inference.model.magi2 import swiglu7  # type: ignore
+            from .native.transformer import swiglu7
 
             mlp_mod = layer.mlp
             self._orig_mlp_forwards[layer_idx] = mlp_mod.forward
@@ -2405,7 +2405,7 @@ class StreamingMagi2Wrapper:
     def _install_dyn124_experts(
         self, layer_idx: int, moe: torch.nn.Module, gu_prefix: str, dn_prefix: str, gu_marker: dict, dn_marker: dict
     ) -> None:
-        from inference.model.magi2 import swiglu7  # type: ignore
+        from .native.transformer import swiglu7
 
         dev = self.device
         epb = self.experts_per_batch
@@ -2508,7 +2508,7 @@ class StreamingMagi2Wrapper:
         clip_probs: list[Tensor],
         clip_ids: list[Tensor],
     ) -> None:
-        from inference.model.magi2 import swiglu7  # type: ignore
+        from .native.transformer import swiglu7
 
         B = len(clip_heads)
         dev = self.device
@@ -2616,7 +2616,7 @@ class StreamingMagi2Wrapper:
     ) -> None:
         """Stream each MoE head ONCE from SSD/cache and apply to all B clips (in-place into contiguous ``[lH, S, d]`` ``clip_heads``)."""
         import comfy_kitchen as ck
-        from inference.model.magi2 import swiglu7, swiglu7_pair  # type: ignore
+        from .native.transformer import swiglu7, swiglu7_pair
 
         B = len(clip_heads)
         lH, S, d = clip_heads[0].shape

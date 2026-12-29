@@ -20,7 +20,6 @@
         "1",
         0
       ],
-      "magi2_code_dir": "",
       "model_path_override": ""
     }
   },
@@ -29,8 +28,7 @@
     "inputs": {
       "text_encoder": "auto",
       "prompt": "A red fox walks across fresh snow beside a quiet pine forest at sunrise. Low golden sunlight illuminates the fur and falling snow. Soft wind moves through the pines with gentle crunching footsteps. No music or speech.",
-      "tokenizer_dir": "",
-      "magi2_code_dir": ""
+      "tokenizer_dir": ""
     }
   },
   "4": {

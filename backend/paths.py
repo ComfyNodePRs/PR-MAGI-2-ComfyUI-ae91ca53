@@ -144,28 +144,17 @@ def resolve_asset(kind: str, name: str, override: str = "") -> Path:
     )
 
 
-def find_magi2_code_dir(override: str = "") -> Path:
-    """Auto-locate the cloned ``SandAI-org/MAGI-2`` repository."""
-    candidates: list[Path] = []
-    if override and override.strip():
-        candidates.append(Path(override.strip()).expanduser())
-    env_dir = os.environ.get("MAGI2_CODE_DIR", "").strip()
-    if env_dir:
-        candidates.append(Path(env_dir).expanduser())
-    repo_root = Path(__file__).resolve().parent.parent
-    candidates.extend([
-        repo_root / "MAGI-2",
-        repo_root.parent / "MAGI-2",
-        repo_root.parent.parent / "MAGI-2",
-        Path("/app/workspace/MAGI-2"),
-    ])
-    for cand in candidates:
-        if (cand / "configs" / "magi2.json").is_file() and (cand / "inference" / "model" / "magi2.py").is_file():
-            return cand.resolve()
-    raise FileNotFoundError(
-        "Could not locate SandAI-org/MAGI-2 repo (configs/magi2.json). "
-        "Clone it next to ComfyUI or set magi2_code_dir / MAGI2_CODE_DIR."
-    )
+def find_magi2_code_dir() -> Path:
+    """The MAGI-2 model code bundled with the nodes."""
+    return Path(__file__).resolve().parent / "native"
+
+
+def drop_old_code_dir(value: str | None) -> str:
+    """Workflows saved before the code was bundled may carry its folder in the model path field. Ignore it."""
+    value = (value or "").strip()
+    if value and (Path(value).expanduser() / "inference" / "model" / "magi2.py").is_file():
+        return ""
+    return value
 
 
 def find_tokenizer_dir(text_encoder_path: Path, code_dir: Path, override: str = "") -> Path:

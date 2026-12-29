@@ -89,7 +89,7 @@ class W4A8JointTextEncoder:
             Qwen3_5TextRotaryEmbedding,
             Qwen3_5VisionRotaryEmbedding,
         )
-        from inference.model.text_encoder import (  # type: ignore
+        from .native.text_encoder import (
             FEATURE_DIM,
             FEATURE_LAYER,
             TRANSFORMERS_VERSION,
