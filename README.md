@@ -8,11 +8,32 @@ Clean, low-VRAM ComfyUI custom nodes for running **Sand AI's 482B [MAGI-2](https
 
 > **Active Optimization in Progress:** Run `git pull` inside `ComfyUI/custom_nodes/MAGI-2-ComfyUI` regularly (and restart ComfyUI) to pick up the latest speedups, nodes, and workflows.
 
-> **Coming Soon — Exclusive [LatentFlow](https://github.com/alisson-anjos/LatentFlow) Progressive `1 / 2 / 4-bit` Quantization (`lf_prog_124`):**
-> We are actively quantizing a brand-new, **100% self-produced progressive `1 / 2 / 4-bit`** release directly from `sand-ai/MAGI-2` using **per-expert Empirical Bayes Hessian GPTQ**, **pure-register Triton GPU unpack kernels**, and a **high-precision 4% non-MoE backbone (`BF16` & `W6A8`)**:
-> - **Ultra-light `1-bit` (~65 GiB)** for fast consumer-PC runs (fits comfortably in 64–128 GB RAM).
-> - **Dynamic router-weighted `1.0 / 1.40 / 1.58 / 2.25 bpw`** combining `1-bit`, `2-bit`, and `+2-bit → 4-bit` planes at runtime (cutting Layer-02 2-bit output error nearly in half vs our earlier uniform 2-bit QTIP: `32.5% → 19.6%`, and down to `7.85%` on 4-bit experts).
-> - Full weights, updated ComfyUI nodes, and side-by-side audio-video comparisons coming shortly! If you haven't started downloading the larger checkpoints yet — especially on slower connections — it may be worth waiting for this release!
+> **NEW — Exclusive [LatentFlow](https://github.com/alisson-anjos/LatentFlow) Progressive Ternary / 2-bit / 4-bit (`lf_prog_t24`) — NOW LIVE!**
+> **100% self-produced** directly from `sand-ai/MAGI-2` with exact **`swiglu7` Empirical Bayes Hessian GPTQ**, **pure-register Triton GPU unpack kernels** (zero LUT loads), and a **high-precision non-MoE backbone (`BF16` & `W6A8`)** under [`Alissonerdx/MAGI-2-ComfyUI/lf_progressive/`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/tree/main/lf_progressive):
+>
+> - **`lf-ternary` (`1.60 bpw`, `~94 GiB` MoE + `18.8 GiB` W6A8 non-MoE = `112.8 GiB` total)** — `{-1, 0, +1}`, 5 weights/byte. Download with `python download_models.py --quant lf-ternary`.
+> - **`lf-2bit` (`2.00 bpw`, `~115 GiB` MoE)** — Lloyd-Max 2-bit (`--quant lf-2bit`).
+> - **`lf-24bit` (`2.25 bpw`, `~230 GiB` MoE)** — 2-bit + `+2-bit → 4-bit` residual (`--quant lf-24bit`).
+>
+> *To run in ComfyUI:* set `model_path_override` to `.../lf_progressive/magi2_lf_non_moe_<w6a8|bf16>.safetensors`, `progressive_experts_dir` to `.../lf_progressive`, and choose `progressive_bpw` in `MAGI-2 · Load Model` (advanced inputs). `qtip_2bit_sharded` remains the default model.
+>
+> **Verified `896×512 @ 12.5 fps` (`5.0s`, `16 steps`, `seed=42`, `Flash H8`, `Off (Exact)`, BF16 non-MoE):**
+>
+> | Preset | MoE Size | Steady s/step | Denoise | Peak VRAM* | Peak RAM* | Sharpness | Audio (RMS / Peak) | Clip |
+> | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+> | **`1.60 bpw` Ternary** | `94 GB` | **`27.0s`** | **`9.6 min`** | `72.98 GiB` | `117.89 GiB` | **`261.01`** | `-28.1 / -9.2 dB` | [MP4](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/station_896x512_lf_t24_160_ternary.mp4) |
+> | **`2.00 bpw` 2-bit Pure** | `118 GB` | `29.2s` | `10.1 min` | `70.84 GiB` | `117.89 GiB` | `233.09` | `-26.8 / -7.4 dB` | [MP4](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/station_896x512_lf_t24_200_2bit.mp4) |
+> | **`2.25 bpw` 2+4-bit** | `236 GB` | `39.4s` | `15.4 min` | `70.84 GiB` | `117.89 GiB` | `220.80` | `-26.7 / -7.1 dB` | [MP4](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/station_896x512_lf_t24_225_24bit.mp4) |
+>
+> **\*Consumer PC VRAM & RAM note:** The `70.8–73.0 GiB VRAM / 117.9 GiB RAM` shown in the benchmark HUD came from forcing `vram_cache_gb=65, ram_cache_gb=110` on a 96 GB RTX PRO 6000 for speed — it is **NOT** a minimum requirement. `lf_prog_t24` streams layer-by-layer with `Auto (Detect GPU)`:
+> - **Minimum (`vram_cache_gb=0`):** **~8–10 GiB peak VRAM** — works on **12 / 16 / 24 / 32 GB** GPUs via `O_DIRECT` / Windows `FILE_FLAG_NO_BUFFERING`.
+> - **32 GB VRAM (RTX 5090) + 128 GB RAM:** **Ternary `1.60 bpw` (`94 GB`) + `W6A8` non-MoE (`18.8 GB`) = `112.8 GB` total** → **100% resident in VRAM+RAM (~25–28 GiB peak VRAM, zero SSD reads after step 1)**.
+> - **24–32 GB VRAM + 64 GB RAM:** ~69 GB cached (~73% of Ternary), streaming only ~25 GB from NVMe per step.
+>
+> <p align="center">
+>   <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/station_896x512_lf_t24_compare.mp4"><img src="assets/samples/lf_t24_compare.jpg" width="95%" alt="LatentFlow Progressive Ternary 1.60 vs 2-bit 2.00 vs 2+4-bit 2.25 Side-by-Side" /></a><br />
+>   <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/station_896x512_lf_t24_compare.mp4"><strong>Play 3-Way Comparison with Audio (HF)</strong></a>
+> </p>
 
 ---
 
@@ -221,6 +242,15 @@ python ComfyUI/custom_nodes/MAGI-2-ComfyUI/download_models.py
 # W4A8, highest fidelity (256.09 GiB):
 python ComfyUI/custom_nodes/MAGI-2-ComfyUI/download_models.py --quant w4a8
 
+# LatentFlow Progressive Ternary 1.60 bpw (~94 GiB MoE + 18.8 GiB W6A8 non-MoE):
+python ComfyUI/custom_nodes/MAGI-2-ComfyUI/download_models.py --quant lf-ternary
+
+# LatentFlow Progressive 2-bit Pure (~115 GiB MoE + 34.8 GiB BF16 non-MoE):
+python ComfyUI/custom_nodes/MAGI-2-ComfyUI/download_models.py --quant lf-2bit
+
+# LatentFlow Progressive 2+4-bit (~230 GiB MoE + 34.8 GiB BF16 non-MoE):
+python ComfyUI/custom_nodes/MAGI-2-ComfyUI/download_models.py --quant lf-24bit
+
 # One single file instead of shards:
 python ComfyUI/custom_nodes/MAGI-2-ComfyUI/download_models.py --format single
 
@@ -300,6 +330,7 @@ MAGI-2-ComfyUI/
 │   ├── pipeline.py             # SwapConfig, native CLIP wire, auto VRAM preset, batching, tiled decode
 │   ├── prompt_format.py        # Pure-Python @tag normalizer + official enhancer JSON->Markdown renderer
 │   ├── pread_safetensors.py    # Single-file & sharded reader + 12-thread batch O_DIRECT (Linux & Windows)
+│   ├── progressive_experts.py  # LatentFlow lf_prog_t24 ternary/2/4-bit loader & pure-register Triton kernels
 │   ├── qwen_w4a8.py            # 0.90 GiB VRAM streaming W4A8 Qwen3.5-27B text encoder
 │   ├── samplers.py             # 17 native ComfyUI samplers, 9 schedulers, SAMPLER/SIGMAS bridge
 │   └── w4a8_ops.py             # Triton grouped MoE (18.72x) + ck fallback + pinned prefetch + cgroup cap
@@ -309,7 +340,8 @@ MAGI-2-ComfyUI/
 │   ├── test_checkpoint_preview_and_pin.py
 │   ├── test_example_workflows.py
 │   ├── test_native_code.py     # Bundled code, package versions and old workflows
-│   └── test_paths.py           # Automatic text encoder choice
+│   ├── test_paths.py           # Automatic text encoder choice
+│   └── test_progressive_experts.py  # LatentFlow ternary/2/4-bit unpack & grouped MM parity
 └── examples/
     ├── t2v_low_vram.json             # Drag-and-drop ComfyUI UI workflow
     ├── t2v_low_vram_api.json

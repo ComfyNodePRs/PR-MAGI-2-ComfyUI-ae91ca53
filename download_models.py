@@ -21,7 +21,15 @@ def _default_models_root() -> Path:
     return Path.cwd() / "models"
 
 
-def _build_plan(base: Path, standard_layout: bool, quant: str, fmt: str, skip_te: bool, skip_aux: bool) -> list[dict]:
+def _build_plan(
+    base: Path,
+    standard_layout: bool,
+    quant: str,
+    fmt: str,
+    non_moe: str,
+    skip_te: bool,
+    skip_aux: bool,
+) -> list[dict]:
     if standard_layout:
         diff_dir = base / "diffusion_models"
         te_dir = base / "text_encoders"
@@ -50,6 +58,44 @@ def _build_plan(base: Path, standard_layout: bool, quant: str, fmt: str, skip_te
                 "label": "MAGI-2 QTIP TCQ 2-bit single file (127.84 GiB)",
                 "repo_id": MAIN_REPO,
                 "filename": "magi2_qtip_2bit.safetensors",
+                "local_dir": diff_dir,
+            })
+    elif quant in ("lf-ternary", "lf-2bit", "lf-24bit"):
+        nm = ("w6a8" if quant == "lf-ternary" else "bf16") if non_moe == "auto" else non_moe
+        nm_file = f"lf_progressive/magi2_lf_non_moe_{nm}.safetensors"
+        nm_size = "18.79 GiB" if nm == "w6a8" else "34.81 GiB"
+        plan.append({
+            "kind": "file",
+            "label": f"LatentFlow non-MoE backbone ({nm.upper()}, {nm_size})",
+            "repo_id": MAIN_REPO,
+            "filename": nm_file,
+            "local_dir": diff_dir,
+        })
+        if quant == "lf-ternary":
+            plan.append({
+                "kind": "snapshot",
+                "label": "LatentFlow Ternary 1.60 bpw MoE experts (36 shards + index, ~94 GiB)",
+                "repo_id": MAIN_REPO,
+                "allow_patterns": ["lf_progressive/lf_experts_ternary_sharded/**"],
+                "local_dir": diff_dir,
+            })
+        elif quant == "lf-2bit":
+            plan.append({
+                "kind": "snapshot",
+                "label": "LatentFlow 2-bit Pure 2.00 bpw MoE experts (36 shards + index, ~115 GiB)",
+                "repo_id": MAIN_REPO,
+                "allow_patterns": ["lf_progressive/lf_experts_2bit_sharded/**"],
+                "local_dir": diff_dir,
+            })
+        else:
+            plan.append({
+                "kind": "snapshot",
+                "label": "LatentFlow 2-bit + 2->4-bit MoE experts (72 shards + indexes, ~230 GiB)",
+                "repo_id": MAIN_REPO,
+                "allow_patterns": [
+                    "lf_progressive/lf_experts_2bit_sharded/**",
+                    "lf_progressive/lf_experts_2bit_to_4bit_sharded/**",
+                ],
                 "local_dir": diff_dir,
             })
     elif fmt == "sharded":
@@ -126,9 +172,19 @@ def main() -> int:
     )
     ap.add_argument(
         "--quant",
-        choices=["qtip2", "w4a8"],
+        choices=["qtip2", "w4a8", "lf-ternary", "lf-2bit", "lf-24bit"],
         default="qtip2",
-        help="Quantization variant: 'qtip2' (127.84 GiB, 3x faster, recommended for <=32 GB VRAM, default) or 'w4a8' (256.09 GiB, highest fidelity).",
+        help=(
+            "Quantization variant: 'qtip2' (default, 127.84 GiB), 'w4a8' (256.09 GiB), "
+            "'lf-ternary' (LatentFlow 1.60 bpw, ~94 GiB MoE), 'lf-2bit' (2.00 bpw, ~115 GiB MoE), "
+            "or 'lf-24bit' (2+4-bit, ~230 GiB MoE)."
+        ),
+    )
+    ap.add_argument(
+        "--non-moe",
+        choices=["auto", "bf16", "w6a8"],
+        default="auto",
+        help="Non-MoE backbone for lf-ternary/lf-2bit/lf-24bit ('auto' picks w6a8 for lf-ternary, bf16 otherwise).",
     )
     ap.add_argument(
         "--format",
@@ -149,7 +205,7 @@ def main() -> int:
 
     standard_layout = args.dir is None
     base = _default_models_root().resolve() if standard_layout else args.dir.expanduser().resolve()
-    plan = _build_plan(base, standard_layout, args.quant, args.format, args.skip_text_encoder, args.skip_aux)
+    plan = _build_plan(base, standard_layout, args.quant, args.format, args.non_moe, args.skip_text_encoder, args.skip_aux)
 
     layout_label = "standard ComfyUI folders" if standard_layout else "custom flat folder"
     print(f"MAGI-2 ({args.quant}/{args.format}) download plan ({layout_label}) -> {base}")
@@ -187,6 +243,19 @@ def main() -> int:
                 kwargs["ignore_patterns"] = item["ignore_patterns"]
             snapshot_download(**kwargs)
 
+    if args.quant in ("lf-ternary", "lf-2bit", "lf-24bit"):
+        nm = ("w6a8" if args.quant == "lf-ternary" else "bf16") if args.non_moe == "auto" else args.non_moe
+        diff_dir = (base / "diffusion_models") if standard_layout else base
+        bpw_map = {
+            "lf-ternary": "1.60 bpw (Ternary 94GB, Fast)",
+            "lf-2bit": "2.0 bpw (2-bit Pure, 118GB)",
+            "lf-24bit": "2.25 bpw (2+4-bit Max Quality)",
+        }
+        print("\n[DONE] Ready! In ComfyUI -> 'MAGI-2 · Load Model' (open advanced inputs):")
+        print(f"  - model_path_override: {diff_dir / 'lf_progressive' / f'magi2_lf_non_moe_{nm}.safetensors'}")
+        print(f"  - progressive_experts_dir: {diff_dir / 'lf_progressive'}")
+        print(f"  - progressive_bpw: {bpw_map[args.quant]}")
+        return 0
     if args.quant == "qtip2":
         selected = "qtip_2bit_sharded" if args.format == "sharded" else "magi2_qtip_2bit.safetensors"
     else:
