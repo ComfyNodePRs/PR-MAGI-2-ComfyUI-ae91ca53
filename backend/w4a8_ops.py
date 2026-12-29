@@ -37,14 +37,15 @@ def chunked_hyper_post(
 
     ``reuse``: write the result over ``s``. Each row depends only on itself, and a long video saves a block of GBs."""
     t_len = s.shape[0]
-    if t_len <= chunk:
+    if t_len <= chunk and s.device == out.device:
         spread = torch.einsum("tn,tc->tnc", h_post.float(), out.float())
         return (torch.einsum("tij,tjc->tic", h_res.float(), s.float()) + spread).to(s.dtype)
     res = s if reuse and not torch.is_grad_enabled() else torch.empty_like(s)
     for c0 in range(0, t_len, chunk):
         c1 = min(c0 + chunk, t_len)
         spread = torch.einsum("tn,tc->tnc", h_post[c0:c1].float(), out[c0:c1].float())
-        res[c0:c1] = (torch.einsum("tij,tjc->tic", h_res[c0:c1].float(), s[c0:c1].float()) + spread).to(s.dtype)
+        part = s[c0:c1].to(out.device, non_blocking=True)  # the state of a long video waits in RAM
+        res[c0:c1].copy_((torch.einsum("tij,tjc->tic", h_res[c0:c1].float(), part.float()) + spread).to(s.dtype), non_blocking=True)
     return res
 
 
@@ -55,9 +56,10 @@ def chunked_hyper_pre(self, s: Tensor, ctx, chunk: int = 4096) -> tuple[Tensor, 
     t_len, n, c = s.shape[0], self.n, s.shape[-1]
     sizes = list(ctx.sizes)
     num_mod = len(sizes)
-    h_post = s.new_empty(t_len, n)
-    h_res = s.new_empty(t_len, n, n)
-    mixed = s.new_empty(t_len, c)
+    dev = self.bias.device
+    h_post = s.new_empty(t_len, n, device=dev)
+    h_res = s.new_empty(t_len, n, n, device=dev)
+    mixed = s.new_empty(t_len, c, device=dev)
     offset = 0
     for j, sz in enumerate(sizes):
         if sz <= 0:
@@ -66,7 +68,7 @@ def chunked_hyper_pre(self, s: Tensor, ctx, chunk: int = 4096) -> tuple[Tensor, 
             c1 = min(c0 + chunk, sz)
             cnt = c1 - c0
             st, en = offset + c0, offset + c1
-            sc = s[st:en]
+            sc = s[st:en].to(dev, non_blocking=True)
             sub_sizes = [cnt if k == j else 0 for k in range(num_mod)]
             x = rms_norm(sc.flatten(1), None, [], 1e-6, torch.float32)
             h = self.proj(x, sub_sizes) + self.bias
@@ -1371,6 +1373,20 @@ class StreamingMagi2Wrapper:
         if self._prog_reader is not None:
             self._prog_reader._gpu_budget = self.vram_cache_bytes
 
+    def free_card(self) -> None:
+        """After an out of memory error: no expert weights stay on the card any more."""
+        self._drain_prefetches()
+        self._layer_moe_vram.clear()
+        self._layer_moe_vram_bytes = 0
+        self.set_vram_cache_gb(0.0)
+
+    def keep_ram_free(self, extra_bytes: int) -> None:
+        """Before the first step only: RAM that the model may not fill, because a long video needs it."""
+        self._ram_reserve_bytes += int(extra_bytes)
+        avail = _mem_available_bytes()
+        if avail is not None:
+            self.ram_cache_bytes = min(self.ram_cache_bytes, max(0, avail - self._ram_reserve_bytes))
+
     def set_part_sizes(self, experts: int, tokens: int) -> None:
         """Before the first step only: how much is computed at a time. Changes memory and speed, not the video."""
         for part in (self, self._prog_reader):
@@ -1940,6 +1956,14 @@ class StreamingMagi2Wrapper:
                     del w_bf16
                     return res_w
 
+                def _w4a8_linear(rows: Tensor, q_: Tensor, sr_: Tensor, sc_: Tensor, cb_: Tensor | None, gs_: int, rot_: int) -> Tensor:
+                    if rows.shape[0] <= LARGE_VIDEO:
+                        return ck.w4a8_int8_linear(rows, q_, sr_, sc_, codebook=cb_, group_size=gs_, convrot_groupsize=rot_, out_dtype=rows.dtype)
+                    res = rows.new_empty(rows.shape[0], q_.shape[0])  # its INT32 copy of a long video would take GBs
+                    for lo in range(0, rows.shape[0], LARGE_VIDEO):
+                        res[lo : lo + LARGE_VIDEO] = _w4a8_linear(rows[lo : lo + LARGE_VIDEO], q_, sr_, sc_, cb_, gs_, rot_)
+                    return res
+
                 def _make_w4a8_linear(m, q_, sr_, sc_, cb_, gs_, rot_):
                     def _fwd(x: Tensor, sizes: list[int] | None = None) -> Tensor:
                         if m.num_modality == 1:
@@ -1948,26 +1972,19 @@ class StreamingMagi2Wrapper:
                             v_len = self._cur_v_len
                             if v_len is not None and self._cur_total_s == x.shape[0] and 0 < v_len < x.shape[0]:
                                 out = x.new_empty(x.shape[0], q_.shape[0])
-                                out[:v_len].copy_(ck.w4a8_int8_linear(
-                                    x[:v_len], q_, sr_, sc_, codebook=cb_,
-                                    group_size=gs_, convrot_groupsize=rot_, out_dtype=x.dtype,
-                                ))
+                                out[:v_len].copy_(_w4a8_linear(x[:v_len], q_, sr_, sc_, cb_, gs_, rot_))
                                 out[v_len:].copy_(_w4a16_linear(x[v_len:], q_, sr_, sc_, cb_, gs_, rot_))
                                 return out
-                            return ck.w4a8_int8_linear(
-                                x, q_, sr_, sc_, codebook=cb_,
-                                group_size=gs_, convrot_groupsize=rot_, out_dtype=x.dtype,
-                            )
+                            if sizes is not None and sizes[0] == 0 and sum(sizes) == x.shape[0]:  # a part with only audio or text
+                                return _w4a16_linear(x, q_, sr_, sc_, cb_, gs_, rot_)
+                            return _w4a8_linear(x, q_, sr_, sc_, cb_, gs_, rot_)
                         out = x.new_empty(x.shape[0], m.out_features)
                         for i, (rows, out_rows) in enumerate(zip(x.split(sizes), out.split(sizes))):
                             if rows.shape[0]:
                                 r0, r1 = i * m.out_features, (i + 1) * m.out_features
                                 # Modality 0 = VIDEO (fast W4A8 INT8); modalities > 0 = AUDIO & TEXT (~35x outliers -> exact W4A16/BF16!)
                                 if i == 0 and not self._force_w4a16:
-                                    out_rows.copy_(ck.w4a8_int8_linear(
-                                        rows, q_[r0:r1], sr_[r0:r1], sc_[r0:r1], codebook=cb_,
-                                        group_size=gs_, convrot_groupsize=rot_, out_dtype=x.dtype,
-                                    ))
+                                    out_rows.copy_(_w4a8_linear(rows, q_[r0:r1], sr_[r0:r1], sc_[r0:r1], cb_, gs_, rot_))
                                 else:
                                     out_rows.copy_(_w4a16_linear(rows, q_[r0:r1], sr_[r0:r1], sc_[r0:r1], cb_, gs_, rot_))
                         return out
@@ -2124,10 +2141,10 @@ class StreamingMagi2Wrapper:
             def _batched_experts(x: Tensor, probs: Tensor, ids: Tensor) -> Tensor:
                 S, lH, d = x.shape
                 E = moe.num_experts
-                out = torch.zeros(S, lH, d, dtype=torch.float32, device=x.device)
+                out = torch.zeros(S, lH, d, dtype=x.dtype, device=x.device)
                 active_heads = [h for h in range(lH) if moe.head_start + h < moe.num_heads]
                 if not active_heads:
-                    return out.to(x.dtype)
+                    return out
 
                 is_vram_pack = pack is not None and pack["gu_q"].is_cuda
                 heads = self._heads if self._heads is not None and self._heads.active and not is_vram_pack else None
@@ -2188,13 +2205,14 @@ class StreamingMagi2Wrapper:
                 else:
                     cur_gpu = self._to_gpu_async(_fetch_task_cpu(0, 0), slot=0)
 
-                # Precompute routed token lists per active head
+                # The routed token lists and the FP32 sum exist for one head at a time: for all heads of a long video
+                # they would take 10 GB.
                 # When Triton grouped MoE is active, rotate x[:, h] ONCE per head BEFORE index_select
                 # (top_k=8x less Hadamard work than rotating routed rows!)
-                head_routing: dict[int, tuple[Tensor, Tensor, Tensor, Tensor | None, list[int]]] = {}
                 shifted = (ids[:lH] + torch.arange(lH, device=ids.device, dtype=ids.dtype).view(-1, 1, 1) * E).flatten()
                 all_head_counts = torch.bincount(shifted, minlength=lH * E).view(lH, E).tolist()
-                for h in active_heads:
+
+                def _head_routing(h: int) -> tuple[Tensor, Tensor, Tensor, Tensor | None, list[int]]:
                     flat = ids[h].flatten()
                     order = torch.argsort(flat, stable=True)
                     tokens = order // moe.top_k
@@ -2202,16 +2220,24 @@ class StreamingMagi2Wrapper:
                     counts = all_head_counts[h]
                     head_x = x[:, h]
                     head_x_rot = rotate_groups(head_x, gu_rot).contiguous() if use_triton_now else None
-                    head_routing[h] = (tokens, weights, head_x, head_x_rot, counts)
+                    return tokens, weights, head_x, head_x_rot, counts
 
                 hot_limit = max(2048, self.token_chunk * (8 if self._small_card else 32))
 
+                head_now, head_out = -1, None
                 for t_idx, (h, e0, e1) in enumerate(tasks):
+                    if t_idx % 4 == 0:
+                        tidy(dev, wanted_gb=1.0)
                     if self.interrupt_cb is not None:
                         self.interrupt_cb()
                     local_e0 = e0 - h * E
                     local_e1 = e1 - h * E
-                    tokens, weights, head_x, head_x_rot, all_counts = head_routing[h]
+                    if h != head_now:
+                        if head_out is not None:
+                            out[:, head_now] = head_out
+                        tokens = weights = head_x = head_x_rot = head_out = None  # free the last head first
+                        tokens, weights, head_x, head_x_rot, all_counts = _head_routing(h)
+                        head_now, head_out = h, torch.zeros(S, d, dtype=torch.float32, device=x.device)
                     tok_offset = sum(all_counts[:local_e0])
                     sub_counts = all_counts[local_e0:local_e1]
                     sub_tokens_n = sum(sub_counts)
@@ -2375,14 +2401,18 @@ class StreamingMagi2Wrapper:
                                     start += n
                             del w_gu, w_dn
 
-                    out[:, h].index_add_(0, sub_toks, sub_outputs.float() * sub_wts[:, None])
+                    for lo in range(0, sub_tokens_n, 1 << 19):  # FP32 copies of a long video would take GBs
+                        part = slice(lo, lo + (1 << 19))
+                        head_out.index_add_(0, sub_toks[part], sub_outputs[part].float() * sub_wts[part, None])
                     del sub_outputs
 
                 if heads is not None:
                     heads.done()
                 elif copy_stream is not None:
                     copy_stream.wait_stream(torch.cuda.current_stream(dev))  # same for the last head
-                return out.to(x.dtype)
+                if head_out is not None:
+                    out[:, head_now] = head_out
+                return out
 
             moe._experts = _batched_experts
 
@@ -2575,8 +2605,7 @@ class StreamingMagi2Wrapper:
                     try:
                         if idx == 0:
                             self._start_heads()
-                        if args[0].shape[0] > LARGE_VIDEO:
-                            tidy(self.device, wanted_gb=0.2 * args[0].shape[0] / 1000)
+                        tidy(self.device, wanted_gb=max(2.0, 0.2 * args[0].shape[0] / 1000))
                         self._load_layer(idx)
                         res = fn(*args, **kwargs)
                     except BaseException:

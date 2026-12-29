@@ -35,7 +35,7 @@ def test_cache_leaves_room():
     assert fit(14, 23.3, 61_600) <= 6 and fit(14, 15.0, 61_600) == 0
     assert fit(21, 30.9, 61_600, clips=4) == 0
     longest = pipeline.longest_seconds
-    assert 8 <= longest(30.9, 1280, 720, 12.5) <= 12 and longest(30.9, 640, 352, 12.5) > 30
+    assert 20 <= longest(30.9, 1280, 720, 12.5) <= 32 and longest(30.9, 640, 352, 12.5) > 30
     assert pipeline.memory_needed(61_600) < 30.9 < pipeline.memory_needed(227_000)
 
 

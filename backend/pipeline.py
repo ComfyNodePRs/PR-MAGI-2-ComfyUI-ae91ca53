@@ -27,6 +27,7 @@ import numpy as np
 import torch
 from PIL import Image, ImageDraw
 
+from . import card_memory, long_video
 from .lora import for_size
 from .paths import find_audio_stats, find_tokenizer_dir
 from .prompt_format import maybe_render_enhancer_json, normalize_r2v_tags
@@ -207,6 +208,8 @@ def resolve_swap(swap: SwapConfig, device: torch.device) -> tuple[float, int, in
                 free_gb = torch.cuda.get_device_properties(device).total_memory / (1024**3)
             except Exception:
                 free_gb = 16.0
+    if device.type == "cuda":
+        free_gb = min(free_gb, card_memory.free_gb(device))
     if free_gb < 14.0:
         return 0.0, 16, 512, 256
     if free_gb < 20.0:
@@ -230,8 +233,12 @@ def memory_needed(tokens: int, clips: int = 1) -> float:
 
 
 def longest_seconds(free_gb: float, width: int, height: int, fps: float, clips: int = 1) -> float:
-    """About the longest video of this size that fits, rounded down to half a second."""
-    tokens = max(0.0, free_gb - 3.5) * 1000 / (0.21 + 0.1 * (max(1, clips) - 1))
+    """About the longest video of this size that fits, rounded down to half a second. One long video keeps a part of
+    its working memory in RAM (``long_video``) and needs less of the card."""
+    if clips <= 1:
+        tokens = max(0.0, free_gb - 2.5) * 1000 / long_video.GB_PER_1000_TOKENS
+    else:
+        tokens = max(0.0, free_gb - 3.5) * 1000 / (0.21 + 0.1 * (clips - 1))
     frames = int(tokens / ((width // 16) * (height // 16))) * 4 - 3
     return max(0.0, int(frames / fps * 2) / 2)
 
@@ -1217,12 +1224,36 @@ def sample_latents(
 
     step_counter = [0]
     step_t0 = [time.time()]
-    orig_forward = model.forward
+    run_model = [model.forward]
+
+    rescues = [0]
+
+    def _use_less_memory() -> bool:
+        """The card is full: keep the finished steps and prepare to repeat only this one."""
+        if swap.vram_preset == "Manual" or batch_n != 1 or rescues[0] == 2:
+            return False
+        rescues[0] += 1
+        wrapper.free_card()
+        if rescues[0] == 1 and cache_mode == "Off (Exact)":
+            run_model[0] = long_video.enable(model)  # nothing new if the video already works this way
+        else:
+            wrapper.set_part_sizes(16, 512)
+        gc.collect()
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+        print(f"[MAGI2-W4A8] The card is full. Step {step_counter[0] + 1} starts again with less memory; the finished steps are kept", flush=True)
+        return True
 
     def _timed_forward(*args, **kwargs):
         check_interrupted()
         t_s = time.time()
-        out = orig_forward(*args, **kwargs)
+        out = None
+        while out is None:
+            try:
+                out = run_model[0](*args, **kwargs)
+            except torch.cuda.OutOfMemoryError:
+                if not _use_less_memory():
+                    raise
         step_counter[0] += 1
         print(f"[MAGI2-W4A8] Step {step_counter[0]:02d}/{steps:02d} in {time.time() - t_s:.1f}s | {mem_str(device)}", flush=True)
         return out
@@ -1257,19 +1288,31 @@ def sample_latents(
     tok_desc = str(seq_lens[0]) if len(set(seq_lens)) == 1 else f"{min(seq_lens)}-{max(seq_lens)} (var)"
     print(f"[MAGI2-W4A8] Denoising {tok_desc} tokens (batch={batch_n}, prompts={len(seqs_unique)}) ...", flush=True)
     auto = swap.vram_preset != "Manual"
+    if device.type == "cuda":
+        free_gb = card_memory.free_gb(device)
+        card_memory.set_limit(device, free_gb - 0.7)
     if auto and device.type == "cuda":
-        free_gb = (torch.cuda.mem_get_info(device)[0] + torch.cuda.memory_reserved(device)) / 2**30
-        fitting = cache_that_fits(vram_cache_gb, free_gb, max(seq_lens), batch_n)
-        if memory_needed(max(seq_lens), batch_n) > free_gb:
+        tokens = max(seq_lens)
+        fitting = cache_that_fits(vram_cache_gb, free_gb, tokens, batch_n)
+        in_ram = batch_n == 1 and cache_mode == "Off (Exact)" and memory_needed(tokens) > free_gb
+        if in_ram:
+            run_model[0] = long_video.enable(model)
+            fitting = 0.0
+            wrapper.keep_ram_free(tokens * 24576 * 2)
+            epb, tchunk = min(epb, 64), 4096  # there is room now, and small parts would be slow
+            wrapper.set_part_sizes(epb, tchunk)
+            print(f"[MAGI2-W4A8] Long video: {tokens * 24576 * 2 / 2**30:.0f} GB of working memory go to RAM. It fits, but every step takes longer", flush=True)
+        needed = 2.5 + tokens / 1000 * long_video.GB_PER_1000_TOKENS if in_ram else memory_needed(tokens, batch_n)
+        if needed > free_gb:
             print(
-                f"[MAGI2-W4A8] WARNING: this video needs about {memory_needed(max(seq_lens), batch_n):.0f} GB on the card and "
+                f"[MAGI2-W4A8] WARNING: this video needs about {needed:.0f} GB on the card and "
                 f"{free_gb:.0f} GB are free. At {width}x{height}, about {longest_seconds(free_gb, width, height, fps, batch_n):g} "
                 "seconds fit. If it stops with an out of memory error, choose a shorter or smaller video.", flush=True)
         if fitting < vram_cache_gb:
             print(f"[MAGI2-W4A8] This size needs more memory: vram_cache {vram_cache_gb:.0f}G -> {fitting:.0f}G", flush=True)
             wrapper.set_vram_cache_gb(fitting)
             vram_cache_gb = fitting
-        if free_gb - memory_needed(max(seq_lens), batch_n) < 2.5 and epb > 16:
+        if not in_ram and free_gb - memory_needed(tokens, batch_n) < 2.5 and epb > 16:
             epb, tchunk = 16, min(tchunk, 512)  # a tight fit: smaller parts at a time, the same result
             wrapper.set_part_sizes(epb, tchunk)
             print(f"[MAGI2-W4A8] Tight fit: {epb} experts at a time", flush=True)

@@ -528,10 +528,12 @@ class MAGI2W4A8Decode:
         clip_index: int = 0,
     ):
         from .backend.pipeline import decode_samples
+        from .backend.saved_clip import rescue
 
         vid_path = resolve_asset("video_decoder", video_decoder)
         aud_path = resolve_asset("audio_decoder", audio_decoder)
-        return decode_samples(samples, vid_path, aud_path, tile_size=int(tile_size), audio_stats_override=audio_stats_override, clip_index=int(clip_index))
+        with rescue(samples):
+            return decode_samples(samples, vid_path, aud_path, tile_size=int(tile_size), audio_stats_override=audio_stats_override, clip_index=int(clip_index))
 
 
 _DEFAULT_BATCH_PROMPTS = """A red fox walks across fresh snow beside a quiet pine forest at sunrise. Soft wind and gentle crunching footsteps. No music or speech.
@@ -645,12 +647,14 @@ class MAGI2W4A8DecodeBatch:
         audio_stats_override: str = "",
     ):
         from .backend.pipeline import decode_samples_batch
+        from .backend.saved_clip import rescue
 
         vid_path = resolve_asset("video_decoder", video_decoder)
         aud_path = resolve_asset("audio_decoder", audio_decoder)
-        return decode_samples_batch(
-            samples, vid_path, aud_path, tile_size=int(tile_size), audio_stats_override=audio_stats_override
-        )
+        with rescue(samples):
+            return decode_samples_batch(
+                samples, vid_path, aud_path, tile_size=int(tile_size), audio_stats_override=audio_stats_override
+            )
 
 
 class MAGI2W4A8ReferenceMedia:
@@ -1408,6 +1412,7 @@ class MAGI2Decode:
         clip_index: int = 0,
     ):
         from .backend.pipeline import decode_samples
+        from .backend.saved_clip import rescue
 
         sel_vid = video_decoder
         if not sel_vid or sel_vid == "auto":
@@ -1420,10 +1425,30 @@ class MAGI2Decode:
 
         vid_path = resolve_asset("video_decoder", sel_vid)
         aud_path = resolve_asset("audio_decoder", sel_aud)
-        return decode_samples(
-            samples, vid_path, aud_path,
-            tile_size=int(tile_size), audio_stats_override=audio_stats_override, clip_index=int(clip_index),
-        )
+        with rescue(samples):
+            return decode_samples(
+                samples, vid_path, aud_path,
+                tile_size=int(tile_size), audio_stats_override=audio_stats_override, clip_index=int(clip_index),
+            )
+
+
+class MAGI2LoadSavedClip:
+    CATEGORY = "MAGI-2"
+    RETURN_TYPES = ("MAGI2_SAMPLES",)
+    RETURN_NAMES = ("samples",)
+    FUNCTION = "load"
+    DESCRIPTION = "Opens a video that was saved because decoding failed. Connect it to MAGI-2 · Decode."
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        from .backend.saved_clip import FOLDER, names
+
+        return {"required": {"file": (names(), {"tooltip": f"From the folder output/{FOLDER}. The newest comes first."})}}
+
+    def load(self, file: str):
+        from .backend.saved_clip import load
+
+        return (load(file),)
 
 
 class MAGI2HardwareAdvisor:
@@ -1510,6 +1535,7 @@ _REGISTRY = [
     (MAGI2W4A8ReferenceMedia, "MAGI-2 · Reference Media (R2V)"),
     (MAGI2W4A8EncodeReferences, "MAGI-2 · Encode References (R2V)"),
     (MAGI2W4A8DecodeBatch, "MAGI-2 · Decode Batch (All Clips)"),
+    (MAGI2LoadSavedClip, "MAGI-2 · Load Saved Clip"),
     # Legacy V1 nodes kept for 100% backward compatibility with saved workflows
     (MAGI2W4A8BlockSwap, "MAGI-2 · Memory & Swap (Legacy)"),
     (MAGI2W4A8ModelLoader, "MAGI-2 · Load Model (Legacy)"),
