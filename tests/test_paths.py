@@ -90,3 +90,53 @@ def test_refused_pinned_memory_uses_normal_ram(monkeypatch):
 
     monkeypatch.setattr(torch, "empty", limited)
     assert pread._empty_pinned((4, 2), torch.uint8, True).shape == (4, 2)
+
+
+def _make_prog_dir(base, *, ternary=False, two_bit=False, four_bit=False):
+    base.mkdir(parents=True, exist_ok=True)
+    if ternary:
+        d = base / "lf_experts_ternary_sharded"
+        d.mkdir(exist_ok=True)
+        (d / "model.safetensors.index.json").write_text("{}")
+    if two_bit:
+        d = base / "lf_experts_2bit_sharded"
+        d.mkdir(exist_ok=True)
+        (d / "model.safetensors.index.json").write_text("{}")
+    if four_bit:
+        d = base / "lf_experts_2bit_to_4bit_sharded"
+        d.mkdir(exist_ok=True)
+        (d / "model.safetensors.index.json").write_text("{}")
+    return base
+
+
+def test_lf_progressive_dropdown_discovery_and_auto_resolve(root):
+    prog = _make_prog_dir(root / "lf_progressive", ternary=True)
+    w6 = prog / "magi2_lf_non_moe_w6a8.safetensors"
+    w6.touch()
+    qtip = root / "qtip_2bit_sharded"
+    qtip.mkdir()
+    (qtip / "model.safetensors.index.json").write_text("{}")
+
+    models = paths.discover_models("model")
+    assert models["qtip_2bit_sharded"] == qtip
+    assert models["lf_progressive/magi2_lf_non_moe_w6a8.safetensors"] == w6
+    assert "lf_progressive/magi2_lf_non_moe_w6a8.safetensors" in paths.choices_for("model")
+    assert paths.choices_for("progressive_experts") == ["Auto", "Off", "lf_progressive"]
+
+    # Standard QTIP stays Off under Auto/Auto
+    assert paths.resolve_progressive_experts(qtip, "Auto", "Auto") == (None, "Off")
+    # non_moe auto-finds lf_progressive and selects 1.60 bpw when only ternary is present
+    assert paths.resolve_progressive_experts(w6, "Auto", "Auto") == (str(prog.resolve()), "1.60 bpw (Ternary 94GB, Fast)")
+    # Adding 2bit + 4bit upgrades Auto bpw to 2.25 bpw
+    _make_prog_dir(prog, two_bit=True, four_bit=True)
+    assert paths.resolve_progressive_experts(w6, "lf_progressive", "Auto") == (
+        str(prog.resolve()),
+        "2.25 bpw (2+4-bit Max Quality)",
+    )
+    # Backwards-compat: empty selection + external custom directory
+    ext = _make_prog_dir(root / "ext_ssd_experts", two_bit=True)
+    assert paths.resolve_progressive_experts(w6, str(ext), "Auto") == (
+        str(ext.resolve()),
+        "2.0 bpw (2-bit Pure, 118GB)",
+    )
+    assert paths.resolve_progressive_experts(qtip, "", "Off") == (None, "Off")

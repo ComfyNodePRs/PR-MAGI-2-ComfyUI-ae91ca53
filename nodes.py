@@ -9,6 +9,7 @@ from .backend.paths import (
     is_valid_magi2_checkpoint,
     register_comfy_folders,
     resolve_asset,
+    resolve_progressive_experts,
 )
 
 register_comfy_folders()
@@ -140,27 +141,32 @@ class MAGI2W4A8ModelLoader:
                     "advanced": True,
                     "tooltip": "Optional direct path to a single .safetensors file, a sharded folder, or model.safetensors.index.json on an external NVMe SSD.",
                 }),
-                "progressive_experts_dir": ("STRING", {
-                    "default": "",
-                    "advanced": True,
-                    "tooltip": "Optional LatentFlow progressive folder holding lf_experts_ternary_sharded/ (or legacy 1bit) (+ optional 2bit / 2bit_to_4bit) for 94 GB ternary or runtime router-weighted 1.60/1.80/2.0/2.25 bpw MoE.",
+                "progressive_experts_dir": (choices_for("progressive_experts"), {
+                    "default": "Auto",
+                    "tooltip": "Auto-detects lf_progressive/ when selecting a non_moe backbone (leave Auto or Off for QTIP 2-bit / W4A8). Select a discovered folder from models/magi2 or models/diffusion_models.",
                 }),
                 "progressive_bpw": ([
+                    "Auto",
                     "Off",
                     "1.60 bpw (Ternary 94GB, Fast)",
                     "1.80 bpw (Ternary+2+4, Balanced)",
                     "2.0 bpw (2-bit Pure, 118GB)",
                     "2.25 bpw (2+4-bit Max Quality)",
                 ], {
-                    "default": "Off",
-                    "advanced": True,
-                    "tooltip": "Target average bits/weight for LatentFlow progressive MoE experts (requires progressive_experts_dir).",
+                    "default": "Auto",
+                    "tooltip": "Target average bits/weight for LatentFlow progressive MoE experts. Auto picks the best preset matching the downloaded shards.",
                 }),
             },
         }
 
     @classmethod
-    def VALIDATE_INPUTS(cls, model=None, model_path_override=""):
+    def VALIDATE_INPUTS(
+        cls,
+        model=None,
+        model_path_override="",
+        progressive_experts_dir="Auto",
+        progressive_bpw="Auto",
+    ):
         model_path_override = drop_old_code_dir(model_path_override)
         if model is None and not model_path_override:
             return "Select a MAGI-2 model or provide model_path_override."
@@ -168,6 +174,10 @@ class MAGI2W4A8ModelLoader:
             p = resolve_asset("model", model or "", model_path_override)
             if not is_valid_magi2_checkpoint(p):
                 return f"Expected a .safetensors file or sharded directory with model.safetensors.index.json: {p}"
+            sel = (progressive_experts_dir or "").strip()
+            if sel not in ("", "Auto", "Off"):
+                # Allow dropdown names as well as legacy/external absolute paths.
+                resolve_progressive_experts(p, sel, progressive_bpw or "Auto")
         except Exception as exc:
             return str(exc)
         return True
@@ -177,21 +187,22 @@ class MAGI2W4A8ModelLoader:
         model: str,
         swap=None,
         model_path_override: str = "",
-        progressive_experts_dir: str = "",
-        progressive_bpw: str = "Off",
+        progressive_experts_dir: str = "Auto",
+        progressive_bpw: str = "Auto",
     ):
         from .backend.pipeline import SwapConfig
 
         model_path = resolve_asset("model", model, drop_old_code_dir(model_path_override))
         if not is_valid_magi2_checkpoint(model_path):
             raise FileNotFoundError(f"Invalid MAGI-2 checkpoint: {model_path}")
+        prog_dir, prog_bpw = resolve_progressive_experts(model_path, progressive_experts_dir, progressive_bpw)
         code_dir = find_magi2_code_dir()
         return ({
             "model_path": model_path,
             "code_dir": code_dir,
             "swap": swap if swap is not None else SwapConfig(),
-            "progressive_experts_dir": progressive_experts_dir.strip() or None,
-            "progressive_bpw": progressive_bpw,
+            "progressive_experts_dir": prog_dir,
+            "progressive_bpw": prog_bpw,
         },)
 
 

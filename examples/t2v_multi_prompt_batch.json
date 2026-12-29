@@ -83,8 +83,8 @@
       "widgets_values": [
         "qtip_2bit_sharded",
         "",
-        "",
-        "Off"
+        "Auto",
+        "Auto"
       ],
       "color": "#22384c",
       "bgcolor": "#1a2a38"

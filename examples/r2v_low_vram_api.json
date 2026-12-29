@@ -21,8 +21,8 @@
         0
       ],
       "model_path_override": "",
-      "progressive_experts_dir": "",
-      "progressive_bpw": "Off"
+      "progressive_experts_dir": "Auto",
+      "progressive_bpw": "Auto"
     }
   },
   "8": {

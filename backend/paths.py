@@ -7,12 +7,45 @@ from pathlib import Path
 
 DEFAULTS = {
     "model": "qtip_2bit_sharded",
+    "progressive_experts": "Auto",
     "text_encoder": "qwen3.5_27b_w4a8_int.safetensors",
     "video_decoder": "turbo_vae",
     "audio_decoder": "ear_vae",
     "vae": "Wan2.2_VAE.pth",
     "lora": "No LoRA found in models/loras",
 }
+
+_PROGRESSIVE_EXPERT_SUBDIRS = (
+    "lf_experts_ternary_sharded",
+    "lf_experts_1bit_sharded",
+    "lf_experts_2bit_sharded",
+    "lf_experts_2bit_to_4bit_sharded",
+)
+
+
+def is_progressive_experts_dir(path: Path) -> bool:
+    """Return whether ``path`` contains at least one sharded LatentFlow progressive expert plane."""
+    if not path.is_dir():
+        return False
+    for sub in _PROGRESSIVE_EXPERT_SUBDIRS:
+        if (path / sub / "model.safetensors.index.json").is_file():
+            return True
+    return False
+
+
+def auto_progressive_bpw(experts_dir: Path) -> str:
+    """Pick the best default progressive bpw preset matching the planes present in ``experts_dir``."""
+    has_t = (experts_dir / "lf_experts_ternary_sharded" / "model.safetensors.index.json").is_file()
+    has_1 = (experts_dir / "lf_experts_1bit_sharded" / "model.safetensors.index.json").is_file()
+    has_2 = (experts_dir / "lf_experts_2bit_sharded" / "model.safetensors.index.json").is_file()
+    has_4 = (experts_dir / "lf_experts_2bit_to_4bit_sharded" / "model.safetensors.index.json").is_file()
+    if has_2 and has_4:
+        return "2.25 bpw (2+4-bit Max Quality)"
+    if has_2:
+        return "2.0 bpw (2-bit Pure, 118GB)"
+    if has_t or has_1:
+        return "1.60 bpw (Ternary 94GB, Fast)"
+    return "Off"
 
 
 def register_comfy_folders() -> None:
@@ -78,6 +111,8 @@ def _is_asset(kind: str, child: Path) -> bool:
         ok = child.is_file() and child.suffix.lower() == ".pth"
     elif kind == "lora":
         ok = child.is_file() and child.suffix.lower() == ".safetensors"
+    elif kind == "progressive_experts":
+        ok = is_progressive_experts_dir(child)
     return ok
 
 
@@ -100,7 +135,7 @@ def _auto_text_encoder(options: dict[str, Path]) -> Path | None:
 def discover_models(kind: str) -> dict[str, Path]:
     """Scan configured ComfyUI model folders for MAGI-2 assets without opening weights."""
     result: dict[str, Path] = {}
-    if kind == "model":
+    if kind in ("model", "progressive_experts"):
         roots = _folder_roots(("diffusion_models", "magi2"))
     elif kind == "text_encoder":
         roots = _folder_roots(("text_encoders", "clip", "magi2"))
@@ -113,6 +148,12 @@ def discover_models(kind: str) -> dict[str, Path]:
         raise KeyError(f"Unknown MAGI-2 asset kind: {kind}")
 
     for root in roots:
+        if kind == "progressive_experts":
+            try:
+                if is_progressive_experts_dir(root):
+                    result.setdefault(root.name, root)
+            except OSError:
+                continue
         try:
             children = sorted(root.iterdir(), key=lambda p: p.name.casefold()) if root.is_dir() else []
         except OSError:
@@ -126,6 +167,19 @@ def discover_models(kind: str) -> dict[str, Path]:
                 continue
             if ok:
                 result.setdefault(child.name, child)
+            if kind == "model":
+                try:
+                    scan_sub = child.is_dir() and (
+                        child.name.lower() == "lf_progressive" or is_progressive_experts_dir(child)
+                    )
+                    if scan_sub:
+                        for sub in sorted(child.iterdir(), key=lambda p: p.name.casefold()):
+                            if sub.name.startswith("."):
+                                continue
+                            if sub.is_file() and sub.suffix.lower() == ".safetensors" and "magi" in sub.name.lower():
+                                result.setdefault(f"{child.name}/{sub.name}", sub)
+                except OSError:
+                    continue
     return result
 
 
@@ -135,7 +189,48 @@ def choices_for(kind: str) -> list[str]:
     options = sorted(discover_models(kind), key=lambda s: (s != preferred, s.casefold()))
     if kind == "text_encoder":
         return list(dict.fromkeys(["auto", *options, preferred]))
+    if kind == "progressive_experts":
+        return list(dict.fromkeys(["Auto", "Off", *options]))
     return options or [preferred]
+
+
+def resolve_progressive_experts(model_path: Path, selection: str = "Auto", bpw: str = "Auto") -> tuple[str | None, str]:
+    """Resolve progressive experts folder dropdown/path and bpw preset (auto-detects for non_moe checkpoints)."""
+    sel = (selection or "").strip()
+    bpw_in = (bpw or "Auto").strip()
+    if sel == "Off" or (bpw_in == "Off" and sel in ("", "Auto")):
+        return None, "Off"
+
+    discovered = discover_models("progressive_experts")
+    experts_path: Path | None = None
+    is_non_moe = "non_moe" in model_path.name.lower()
+
+    if sel in ("", "Auto"):
+        if not is_non_moe and bpw_in in ("", "Auto", "Off"):
+            return None, "Off"
+        candidates = [model_path.parent, model_path.parent / "lf_progressive", *discovered.values()]
+        for cand in candidates:
+            if is_progressive_experts_dir(cand):
+                experts_path = cand.resolve()
+                break
+        if experts_path is None:
+            if is_non_moe:
+                raise FileNotFoundError(
+                    f"No LatentFlow progressive expert shards found for {model_path.name}. "
+                    "Place lf_experts_ternary_sharded/ (or 2bit/4bit) inside models/magi2/lf_progressive/ "
+                    "or choose progressive_experts_dir manually."
+                )
+            return None, "Off"
+    elif sel in discovered:
+        experts_path = discovered[sel].resolve()
+    else:
+        cand = Path(sel).expanduser().resolve()
+        if not cand.exists():
+            raise FileNotFoundError(f"MAGI-2 progressive_experts_dir not found: {cand}")
+        experts_path = cand
+
+    resolved_bpw = auto_progressive_bpw(experts_path) if bpw_in in ("", "Auto") else bpw_in
+    return str(experts_path), resolved_bpw
 
 
 def resolve_asset(kind: str, name: str, override: str = "") -> Path:
