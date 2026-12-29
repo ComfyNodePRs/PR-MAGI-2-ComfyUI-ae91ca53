@@ -2,8 +2,9 @@
 
 Clean, low-VRAM ComfyUI custom nodes for running **Sand AI's 482B [MAGI-2](https://huggingface.co/sand-ai/MAGI-2)** audio-video diffusion transformer and **`Qwen3.5-27B`** text encoder quantized to **`QTIP 2-bit`** (`127.84 GiB`, recommended) or **`W4A8 int`** (`256.09 GiB`, highest fidelity) with **[LatentFlow](https://github.com/alisson-anjos/LatentFlow)** — built for **consumer PCs with ≤ 32 GB VRAM** (8–12 GB / 16 GB / 24 GB / 32 GB GPUs).
 
+- **Start Here (Quant Picker, Folders & RAM/VRAM Presets):** **[`SETUP_GUIDE.md`](SETUP_GUIDE.md)** *(quick guide for 12–32 GB GPUs & 32–256 GB RAM)*
 - **Weights (Hugging Face):** [`Alissonerdx/MAGI-2-ComfyUI`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI)
-- **4–6 Step Distillation LoRAs (DMD2):** **[`DISTILL_LORAS.md`](DISTILL_LORAS.md)** *(WIP: `v3 g0042/g0040/g0030` + `v1 g0065/g0050` live + [`examples/t2v_dmd2_6step_lora.json`](examples/t2v_dmd2_6step_lora.json) — use with **`QTIP 2-bit`** or **`W4A8`**; `6 steps` recommended!)*
+- **4–6 Step Distillation LoRAs (DMD2):** **[`DISTILL_LORAS.md`](DISTILL_LORAS.md)** *(recommended: updated `109 MB` `v3 g0042` clean build + [`examples/t2v_dmd2_6step_clean.json`](examples/t2v_dmd2_6step_clean.json) — use with **`QTIP 2-bit`** or **`W4A8`**; `6 steps` recommended!)*
 - **Quantization Engine:** **[LatentFlow](https://github.com/alisson-anjos/LatentFlow)**
 - **Upstream Code & Models:** [`SandAI-org/MAGI-2`](https://github.com/SandAI-org/MAGI-2) · [`sand-ai/MAGI-2`](https://huggingface.co/sand-ai/MAGI-2)
 
