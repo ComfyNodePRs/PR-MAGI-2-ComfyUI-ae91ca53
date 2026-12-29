@@ -875,7 +875,7 @@ class MAGI2W4A8LoadLoRA:
             "required": {
                 "model": ("MAGI2_MODEL",),
                 "lora": (choices_for("lora"), {
-                    "tooltip": "LoRA .safetensors under ComfyUI/models/loras/ or ComfyUI/models/magi2/loras/.",
+                    "tooltip": "LoRA .safetensors in ComfyUI/models/loras or ComfyUI/models/magi2/loras. Subfolders are fine.",
                 }),
                 "strength": ("FLOAT", {"default": 1.0, "min": -2.0, "max": 2.0, "step": 0.05}),
             },
@@ -889,7 +889,7 @@ class MAGI2W4A8LoadLoRA:
                     "default": "auto",
                     "advanced": True,
                     "tooltip": "Layers that the LoRA leaves alone. auto = what works best for this file "
-                               "(0,1,38,39 for DMD2 v3, else none). Or none, or numbers such as 0,1,38-39.",
+                               "(0,1,38,39 for DMD2 v3 and v4, else none). Or none, or numbers such as 0,1,38-39.",
                 }),
             },
         }

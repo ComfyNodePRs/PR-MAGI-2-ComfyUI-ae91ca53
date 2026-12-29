@@ -33,7 +33,8 @@ def test_skip_layers() -> None:
         raise AssertionError(f"{wrong!r} was accepted")
     v3, v4 = ({"path": f"/x/magi2_dmd2_{v}.safetensors", "skip_layers": "auto"} for v in ("v3_g0042", "v4_g0040"))
     assert lora.layers_to_skip(v3, 1280, 720) == {0, 1, 38, 39}
-    assert lora.layers_to_skip(v3, 640, 352) == {0, 1, 38, 39} and lora.layers_to_skip(v4, 1280, 720) == set()
+    assert lora.layers_to_skip(v3, 640, 352) == lora.layers_to_skip(v4, 1280, 720) == {0, 1, 38, 39}
+    assert lora.layers_to_skip({"path": "/x/my_style.safetensors", "skip_layers": "auto"}, 1280, 720) == set()
     assert lora.layers_to_skip({**v3, "skip_layers": "none"}, 1280, 720) == set()
     with tempfile.TemporaryDirectory() as d:
         path = Path(d) / "dmd2_v3.safetensors"

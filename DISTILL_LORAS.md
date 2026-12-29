@@ -16,7 +16,7 @@ A distillation LoRA (DMD2) for MAGI-2, trained with [LatentFlow](https://github.
 
 ## How to use it
 
-1. Put the file in `ComfyUI/models/loras`:
+1. Put the file in `ComfyUI/models/loras`. A subfolder is fine: then choose the file once in *MAGI-2 · Load LoRA*.
 
    ```bash
    hf download Alissonerdx/MAGI-2-ComfyUI loras/magi2_dmd2_v3_4-6step_WIP_g0042.safetensors --local-dir ComfyUI/models
@@ -35,9 +35,20 @@ With 4 steps, fast movement leaves ghosts, and a person can appear twice.
   <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/granny_4_vs_6_steps_720p.mp4">1280×720, RTX 5090, QTIP 2-bit: 4 steps against 6 steps</a>
 </p>
 
+## If something looks wrong
+
+| What you see | Why | What to do |
+| --- | --- | --- |
+| Ghosts, or a person appears twice | Too few steps for fast movement | Use 6 steps, or 8 for detail |
+| Coloured stains, or a mosaic along the edges | The LoRA in layers 0, 1, 38 and 39. The first g0042 file (176 MB) still has them | Download the file again, or update the nodes and keep `skip_layers` at `auto` |
+| Dark picture with little colour, using a v4 test file | Mostly the same four layers | Update the nodes and keep `skip_layers` at `auto`. v3 is still brighter |
+| Coloured bands | The ternary model together with the LoRA | Use QTIP 2-bit, or run ternary with 16 steps and no LoRA |
+| Less detail than expected | 6 steps | Use 8 steps, or 16 without the LoRA |
+
+`skip_layers` is an option of *MAGI-2 · Load LoRA*. `auto` leaves the four layers out for the v3 and v4 files, and `none` uses every layer.
+
 ## Good to know
 
-- **Do you have the first g0042 file, 176 MB?** Download it again. At 1280×720 the old one leaves coloured stains. The new file has the same name, without the LoRA in layers 0, 1, 38 and 39.
 - The file name says "4-6step" because that is what it was trained for. Use 6 or more.
 - For the best quality, use 16 steps without the LoRA.
 - A new version, v4, is being trained at higher resolutions too.

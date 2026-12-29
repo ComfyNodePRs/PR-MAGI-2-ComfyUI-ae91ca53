@@ -19,7 +19,7 @@ import torch.nn.functional as F
 from torch import Tensor
 
 
-# Without these layers the first DMD2 v3 file no longer leaves coloured stains or a mosaic along the edges.
+# Without these layers the DMD2 LoRAs leave no coloured stains or mosaic (v3) and lose much less light and colour (v4).
 _EDGE_LAYERS = (0, 1, 38, 39)
 
 
@@ -48,8 +48,8 @@ def layers_to_skip(spec: dict, width: int, height: int) -> set[int]:
         return set()
     if text != "auto":
         return parse_layers(text)
-    is_v3 = "dmd2_v3" in Path(spec["path"]).name.lower()
-    return set(_EDGE_LAYERS) if is_v3 else set()
+    name = Path(spec["path"]).name.lower()
+    return set(_EDGE_LAYERS) if "dmd2_v3" in name or "dmd2_v4" in name else set()
 
 
 def for_size(lora_specs: Sequence[dict] | None, width: int, height: int) -> list[dict]:

@@ -85,6 +85,25 @@ def test_lora_list_names_no_missing_file(root):
     assert paths.choices_for("lora") == ["magi2_dmd2_v3_g0020.safetensors", "mine.safetensors"]
 
 
+def test_loras_in_subfolders(root, monkeypatch):
+    import sys
+    import types
+
+    files = {n: root / n for n in ("top.safetensors", "magi2/fast.safetensors", "magi2/deep/qwen_x.safetensors")}
+    for path in files.values():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    fake = types.SimpleNamespace(
+        get_filename_list=lambda kind: list(files) if kind == "loras" else [],
+        get_full_path=lambda kind, name: str(files[name]),
+    )
+    monkeypatch.setitem(sys.modules, "folder_paths", fake)
+    (root / "loras" / "mine").mkdir(parents=True)
+    (root / "loras" / "mine" / "own.safetensors").touch()
+    assert paths.choices_for("lora") == ["magi2/fast.safetensors", os.path.join("mine", "own.safetensors"), "top.safetensors"]
+    assert paths.resolve_asset("lora", "magi2/fast.safetensors") == files["magi2/fast.safetensors"]
+
+
 def test_refused_pinned_memory_uses_normal_ram(monkeypatch):
     import torch
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 DEFAULTS = {
@@ -86,6 +87,35 @@ def magi2_roots() -> list[Path]:
     return _folder_roots(("magi2",))
 
 
+def _is_lora_name(name: str) -> bool:
+    low = name.lower()
+    return (
+        low.endswith(".safetensors")
+        and low not in ("audio_latent_stats.safetensors", *TINY_DECODERS)
+        and not low.startswith(("qwen", "magi2_qtip", "magi2_w4a8", "magi2_lf_non_moe"))
+    )
+
+
+def _comfy_loras() -> list[str]:
+    """LoRAs in ``models/loras`` and its subfolders. ComfyUI keeps this list ready for its own nodes."""
+    try:
+        import folder_paths  # type: ignore
+
+        return [n for n in folder_paths.get_filename_list("loras") if _is_lora_name(re.split(r"[\\/]", n)[-1])]
+    except Exception:
+        return []
+
+
+def _comfy_lora_path(name: str) -> Path | None:
+    try:
+        import folder_paths  # type: ignore
+
+        path = folder_paths.get_full_path("loras", name)
+        return Path(path) if path else None
+    except Exception:
+        return None
+
+
 def _is_asset(kind: str, child: Path) -> bool:
     """Return whether ``child`` looks like a MAGI-2 asset of ``kind``."""
     ok = False
@@ -110,12 +140,7 @@ def _is_asset(kind: str, child: Path) -> bool:
     elif kind == "vae":
         ok = child.is_file() and child.suffix.lower() == ".pth"
     elif kind == "lora":
-        low = child.name.lower()
-        excluded = (
-            low in ("audio_latent_stats.safetensors", *TINY_DECODERS)
-            or low.startswith(("qwen", "magi2_qtip", "magi2_w4a8", "magi2_lf_non_moe"))
-        )
-        ok = child.is_file() and child.suffix.lower() == ".safetensors" and not excluded
+        ok = _is_lora_name(child.name) and child.is_file()
     elif kind == "progressive_experts":
         ok = is_progressive_experts_dir(child)
     return ok
@@ -185,13 +210,22 @@ def discover_models(kind: str) -> dict[str, Path]:
                                 result.setdefault(f"{child.name}/{sub.name}", sub)
                 except OSError:
                     continue
+    if kind == "lora":
+        for base in (r / "loras" for r in magi2_roots()):
+            try:
+                for path in sorted(base.rglob("*.safetensors")):
+                    if _is_lora_name(path.name):
+                        result.setdefault(str(path.relative_to(base)), path)
+            except OSError:
+                continue
     return result
 
 
 def choices_for(kind: str) -> list[str]:
     """Return sorted UI dropdown options; keeps defaults openable even before downloading."""
     preferred = DEFAULTS[kind]
-    options = sorted(discover_models(kind), key=lambda s: (s != preferred, s.casefold()))
+    names = [*discover_models(kind), *(_comfy_loras() if kind == "lora" else ())]
+    options = sorted(dict.fromkeys(names), key=lambda s: (s != preferred, s.casefold()))
     if kind == "text_encoder":
         return list(dict.fromkeys(["auto", *options, preferred]))
     if kind == "progressive_experts":
@@ -258,6 +292,10 @@ def resolve_asset(kind: str, name: str, override: str = "") -> Path:
 
     if name in options:
         return options[name]
+    if kind == "lora":
+        found = _comfy_lora_path(name)
+        if found is not None:
+            return found
 
     # Also allow passing a direct absolute/relative path in standalone CLI or custom graphs
     direct = Path(name).expanduser()
