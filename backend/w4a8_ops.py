@@ -2749,6 +2749,7 @@ class StreamingMagi2Wrapper:
         clip_ids: list[Tensor],
     ) -> None:
         from .native.transformer import swiglu7
+        from .progressive_experts import _build_tile_table_indexed
 
         B = len(clip_heads)
         dev = self.device

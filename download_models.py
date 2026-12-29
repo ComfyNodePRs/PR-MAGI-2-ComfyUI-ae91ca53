@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 
 MAIN_REPO = "Alissonerdx/MAGI-2-ComfyUI"
@@ -19,6 +20,16 @@ def _default_models_root() -> Path:
     if here.parent.name == "custom_nodes":
         return here.parent.parent / "models"
     return Path.cwd() / "models"
+
+
+def _preview_decoder(base: Path, standard_layout: bool) -> dict:
+    return {
+        "kind": "file",
+        "label": "taew2_2 (for the moving preview, 22 MB)",
+        "repo_id": "lightx2v/Autoencoders",
+        "filename": "taew2_2.safetensors",
+        "local_dir": base / "vae_approx" if standard_layout else base,
+    }
 
 
 def _build_plan(
@@ -181,8 +192,44 @@ def _build_plan(
                 "filename": "Wan2.2_VAE.pth",
                 "local_dir": vae_dir,
             },
+            _preview_decoder(base, standard_layout),
         ])
     return plan
+
+
+def _name_in_list(quant: str, fmt: str, non_moe: str) -> str:
+    """The name that the model has in the list of the Load Model node."""
+    if quant.startswith("lf-"):
+        if non_moe == "auto":
+            non_moe = "w6a8" if quant == "lf-ternary" else "bf16"
+        return f"lf_progressive/magi2_lf_non_moe_{non_moe}.safetensors"
+    folder, single = {
+        "qtip2": ("qtip_2bit_sharded", "magi2_qtip_2bit.safetensors"),
+        "qtip15": ("qtip_15_mix_sharded", "magi2_qtip_15_mix.safetensors"),
+        "w4a8": ("w4a8_sharded", "magi2_w4a8_int.safetensors"),
+    }[quant]
+    return folder if fmt == "sharded" else single
+
+
+def _tell_comfyui(folder: Path, comfy: Path | None = None) -> bool:
+    """Add ``folder`` to ComfyUI's extra_model_paths.yaml, so that its models show up in the lists."""
+    comfy = comfy or _default_models_root().resolve().parent
+    config = comfy / "extra_model_paths.yaml"
+    old = config.read_text(encoding="utf-8") if config.is_file() else ""
+    path = json.dumps(folder.as_posix(), ensure_ascii=False)
+    if f"base_path: {path}" in old:
+        return True
+    name, n = "magi2_models", 2
+    while f"{name}:" in old:
+        name, n = f"magi2_models_{n}", n + 1
+    lines = f"{name}:\n    base_path: {path}\n    magi2: .\n"
+    if (comfy / "main.py").is_file():
+        with config.open("a", encoding="utf-8") as f:
+            f.write(("\n" if old and not old.endswith("\n") else "") + lines)
+        print(f"Added {folder} to {config}")
+        return True
+    print(f"Add these lines to the extra_model_paths.yaml of your ComfyUI:\n\n{lines}")
+    return False
 
 
 def main() -> int:
@@ -219,6 +266,7 @@ def main() -> int:
     )
     ap.add_argument("--skip-text-encoder", action="store_true", help="Skip qwen3.5_27b_w4a8_int.safetensors.")
     ap.add_argument("--skip-aux", action="store_true", help="Skip tokenizer JSONs, TurboVAED, EAR_VAE, and Wan2.2_VAE.pth.")
+    ap.add_argument("--preview", action="store_true", help="Only download the small decoder for the moving preview (22 MB).")
     ap.add_argument("--dry-run", action="store_true", help="Show what would be downloaded without touching the network.")
     args = ap.parse_args()
     if args.quant == "qtip":
@@ -227,6 +275,8 @@ def main() -> int:
     standard_layout = args.dir is None
     base = _default_models_root().resolve() if standard_layout else args.dir.expanduser().resolve()
     plan = _build_plan(base, standard_layout, args.quant, args.format, args.non_moe, args.skip_text_encoder, args.skip_aux)
+    if args.preview:
+        plan = [_preview_decoder(base, standard_layout)]
 
     layout_label = "standard ComfyUI folders" if standard_layout else "custom flat folder"
     print(f"MAGI-2 ({args.quant}/{args.format}) download plan ({layout_label}) -> {base}")
@@ -264,28 +314,13 @@ def main() -> int:
                 kwargs["ignore_patterns"] = item["ignore_patterns"]
             snapshot_download(**kwargs)
 
-    if args.quant in ("lf-ternary", "lf-2bit", "lf-24bit"):
-        nm = ("w6a8" if args.quant == "lf-ternary" else "bf16") if args.non_moe == "auto" else args.non_moe
-        diff_dir = (base / "diffusion_models") if standard_layout else base
-        bpw_map = {
-            "lf-ternary": "1.60 bpw (Ternary 94GB, Fast)",
-            "lf-2bit": "2.0 bpw (2-bit Pure, 118GB)",
-            "lf-24bit": "2.25 bpw (2+4-bit Max Quality)",
-        }
-        print("\n[DONE] Ready! In ComfyUI -> 'MAGI-2 · Load Model':")
-        print(f"  - model: lf_progressive/magi2_lf_non_moe_{nm}.safetensors")
-        print("  - progressive_experts_dir: Auto")
-        print(f"  - progressive_bpw: Auto (or {bpw_map[args.quant]})")
+    print("\nDone.")
+    if not standard_layout:
+        _tell_comfyui(base)
+    if args.preview:
+        print("The next video shows a sharp moving preview in the sampler.")
         return 0
-    if args.quant == "qtip2":
-        selected = "qtip_2bit_sharded" if args.format == "sharded" else "magi2_qtip_2bit.safetensors"
-    else:
-        selected = "w4a8_sharded" if args.format == "sharded" else "magi2_w4a8_int.safetensors"
-    print("\n[DONE] Ready! In ComfyUI -> 'MAGI-2 · Load Model':")
-    if standard_layout:
-        print(f"  - Restart ComfyUI and select: {selected}")
-    else:
-        print(f"  - Paste in model_path_override: {base / selected}")
+    print("Restart ComfyUI. In 'MAGI-2 · Load Model', choose:", _name_in_list(args.quant, args.format, args.non_moe))
     return 0
 
 

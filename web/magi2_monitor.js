@@ -349,7 +349,9 @@ function createPanel(node) {
             if (detail.film) {
                 const first = filmBox.style.display === "none";
                 film.src = detail.film;
-                filmNote.textContent = `Rough preview after step ${detail.film_step}`;
+                filmNote.textContent = detail.film_sharp
+                    ? `Preview after step ${detail.film_step}`
+                    : `Rough preview after step ${detail.film_step}. For a sharp one, run download_models.py --preview`;
                 filmBox.style.display = "";
                 return first;
             }

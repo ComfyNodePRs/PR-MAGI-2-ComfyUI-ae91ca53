@@ -59,16 +59,67 @@ def test_sound_stays() -> None:
     assert pipeline._with_guide_audio(made, None, 44100) is made
 
 
+def test_other_ssd() -> None:
+    """--dir writes ComfyUI's own config once, and keeps what the person already has in it."""
+    import tempfile
+
+    import yaml
+
+    import download_models as d
+
+    with tempfile.TemporaryDirectory() as t:
+        comfy, ssd = Path(t) / "ComfyUI", Path(t) / "my ssd"
+        comfy.mkdir()
+        assert not d._tell_comfyui(ssd, comfy)  # no ComfyUI there: only prints the lines
+        (comfy / "main.py").touch()
+        cfg = comfy / "extra_model_paths.yaml"
+        cfg.write_text("mine:\n    base_path: /x\n    loras: l", encoding="utf-8")
+        for folder in (ssd, ssd, ssd / "b"):
+            assert d._tell_comfyui(folder, comfy)
+        got = yaml.safe_load(cfg.read_text(encoding="utf-8"))
+        assert got["mine"] == {"base_path": "/x", "loras": "l"} and len(got) == 3
+        assert got["magi2_models"] == {"base_path": ssd.as_posix(), "magi2": "."}
+    assert d._name_in_list("qtip15", "sharded", "auto") == "qtip_15_mix_sharded"
+    assert d._name_in_list("lf-ternary", "sharded", "auto") == "lf_progressive/magi2_lf_non_moe_w6a8.safetensors"
+
+
 def test_film() -> None:
     import base64
     import io
 
     from PIL import Image
 
-    url = film.film(torch.randn(48, 5, 22, 40), 12.5)
-    picture = Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1])))
-    assert picture.n_frames == 5 and picture.size[0] == 384
-    film.film(torch.randn(48, 1, 40, 22), 12.5)
+    def opened(url: str):
+        return Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1])))
+
+    old = film.find_tiny_decoder, film._tiny_decoder
+    try:
+        film.find_tiny_decoder = lambda: None  # no file: rough colours
+        url, sharp = film.film(torch.randn(48, 5, 22, 40), 12.5)
+        assert not sharp and opened(url).n_frames == 5 and opened(url).size == (448, 246)
+        assert opened(film.film(torch.randn(48, 1, 40, 22), 12.5)[0]).size == (246, 448)
+
+        class Decoder(torch.nn.Module):  # frame t of the clip has the value t / 100
+            def __init__(self) -> None:
+                super().__init__()
+                self.p = torch.nn.Parameter(torch.zeros(1))
+
+            def decode(self, x):
+                first = int(round(x[0, 0, 0, 0, 0].item()))
+                n = 1 + 4 * (x.shape[2] - 1)
+                t = (torch.arange(n) + 4 * first).float() / 100
+                return t.view(1, 1, n, 1, 1).expand(1, 3, n, 16, 16)
+
+        film._tiny_decoder = lambda device: Decoder()
+        x = torch.arange(17).float().view(1, 17, 1, 1).expand(48, 17, 4, 4)
+        frames = film._sharp(x)
+        assert torch.allclose(frames[:, 0, 0, 0], torch.arange(65) / 100)  # no frame missing or twice at the joins
+        url, sharp = film.film(torch.zeros(48, 51, 4, 4), 25)
+        assert sharp and opened(url).n_frames <= film._MAX_FRAMES
+        film._tiny_decoder = lambda device: 1 / 0
+        assert not film.film(x, 12.5)[1]  # a broken decoder does not stop the video
+    finally:
+        film.find_tiny_decoder, film._tiny_decoder = old
 
 
 def test_times() -> None:

@@ -112,7 +112,7 @@ def _is_asset(kind: str, child: Path) -> bool:
     elif kind == "lora":
         low = child.name.lower()
         excluded = (
-            low == "audio_latent_stats.safetensors"
+            low in ("audio_latent_stats.safetensors", "taew2_2.safetensors")
             or low.startswith(("qwen", "magi2_qtip", "magi2_w4a8", "magi2_lf_non_moe"))
         )
         ok = child.is_file() and child.suffix.lower() == ".safetensors" and not excluded
@@ -223,7 +223,7 @@ def resolve_progressive_experts(model_path: Path, selection: str = "Auto", bpw: 
                 raise FileNotFoundError(
                     f"No LatentFlow progressive expert shards found for {model_path.name}. "
                     "Place lf_experts_ternary_sharded/ (or 2bit/4bit) inside models/magi2/lf_progressive/ "
-                    "or choose progressive_experts_dir manually."
+                    "or run download_models.py --quant lf-ternary."
                 )
             return None, "Off"
     elif sel in discovered:
@@ -303,7 +303,7 @@ def find_tokenizer_dir(text_encoder_path: Path, code_dir: Path, override: str = 
             return cand.resolve()
     raise FileNotFoundError(
         "Could not locate Qwen3.5-27B tokenizer/config JSON files. "
-        "Place config.json + tokenizer files in models/text_encoders/Qwen3.5-27B (or models/magi2/text_encoder) or pass tokenizer_dir."
+        "Place config.json + tokenizer files in models/text_encoders/Qwen3.5-27B (or models/magi2/text_encoder) or run download_models.py."
     )
 
 
@@ -326,8 +326,17 @@ def find_audio_stats(model_path: Path, code_dir: Path, override: str = "") -> Pa
             return cand.resolve()
     raise FileNotFoundError(
         "Could not locate audio_latent_stats.safetensors. "
-        "Download it to models/diffusion_models/ (or next to your checkpoint) or pass audio_stats_override."
+        "Download it to models/diffusion_models/ (or next to your checkpoint) or run download_models.py."
     )
+
+
+def find_tiny_decoder() -> Path | None:
+    """The small decoder for the moving preview, if it is there."""
+    for root in _folder_roots(("vae_approx", "magi2", "vae")):
+        path = root / "taew2_2.safetensors"
+        if path.is_file():
+            return path
+    return None
 
 
 def is_valid_magi2_checkpoint(path: Path) -> bool:

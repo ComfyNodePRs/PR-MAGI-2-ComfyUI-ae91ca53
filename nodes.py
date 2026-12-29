@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 from .backend.paths import (
     choices_for,
     drop_old_code_dir,
@@ -169,7 +171,7 @@ class MAGI2W4A8ModelLoader:
     ):
         model_path_override = drop_old_code_dir(model_path_override)
         if model is None and not model_path_override:
-            return "Select a MAGI-2 model or provide model_path_override."
+            return "Choose a MAGI-2 model in the list. If the list is empty, run download_models.py."
         try:
             p = resolve_asset("model", model or "", model_path_override)
             if not is_valid_magi2_checkpoint(p):
@@ -1004,7 +1006,7 @@ class MAGI2LoadModel:
     ):
         model_path_override = drop_old_code_dir(model_path_override)
         if model is None and not model_path_override:
-            return "Select a MAGI-2 model or provide model_path_override."
+            return "Choose a MAGI-2 model in the list. If the list is empty, run download_models.py."
         try:
             p = resolve_asset("model", model or "", model_path_override)
             if not is_valid_magi2_checkpoint(p):
@@ -1298,7 +1300,8 @@ class MAGI2Sampler:
         def _on_film(step: int, x0) -> None:
             from .backend.film import film
 
-            notify(unique_id, film=film(x0, fps), film_step=int(step))
+            picture, sharp = film(x0, fps)
+            notify(unique_id, film=picture, film_sharp=sharp, film_step=int(step))
 
         out = sample_latents(
             model, positive, width, height, seconds, fps,
