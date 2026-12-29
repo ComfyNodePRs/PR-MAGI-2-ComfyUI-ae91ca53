@@ -60,6 +60,15 @@ def main() -> int:
         if "nodes" in wf:
             for node in wf["nodes"]:
                 nt = node.get("type")
+                if nt == "CreateVideo":
+                    fps_inps = [inp for inp in node.get("inputs", []) if inp.get("name") == "fps"]
+                    if not fps_inps or fps_inps[0].get("link") is None:
+                        errors.append(f"{wf_path.name} node #{node['id']} (CreateVideo): 'fps' input must be linked to Decode.fps")
+                    elif fps_inps[0].get("widget") != {"name": "fps"}:
+                        errors.append(
+                            f"{wf_path.name} node #{node['id']} (CreateVideo): 'fps' input missing widget={{'name': 'fps'}}"
+                        )
+                    continue
                 if nt not in class_map:
                     continue
                 links, widgets = _split_inputs(class_map[nt])

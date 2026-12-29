@@ -397,7 +397,10 @@
         {
           "name": "fps",
           "type": "FLOAT",
-          "link": 7
+          "link": 7,
+          "widget": {
+            "name": "fps"
+          }
         }
       ],
       "outputs": [
