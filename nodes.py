@@ -897,5 +897,8 @@ _REGISTRY = [
     (MAGI2W4A8DecodeBatch, "MAGI-2 · Decode Batch (All Clips)"),
 ]
 
+from .nodes_comfy import REGISTRY as _COMFY_REGISTRY  # noqa: E402
+
+_REGISTRY = [*_REGISTRY, *_COMFY_REGISTRY]
 NODE_CLASS_MAPPINGS = {cls.__name__: cls for cls, _ in _REGISTRY}
 NODE_DISPLAY_NAME_MAPPINGS = {cls.__name__: title for cls, title in _REGISTRY}

@@ -1032,6 +1032,36 @@ def _emit_preview(
                 pass
 
 
+def open_streaming_wrapper(
+    model, model_bundle: dict, device: torch.device, *, top_k: int, cache_mode: str, total_steps: int,
+    batch_size: int = 1, layer_progress_cb: Callable | None = None,
+) -> StreamingMagi2Wrapper:
+    """Attach the layer streaming of a loaded model bundle to a meta-device transformer. Close it after sampling."""
+    swap: SwapConfig = model_bundle["swap"]
+    vram_cache_gb, epb, tchunk, _ = resolve_swap(swap, device)
+    return StreamingMagi2Wrapper(
+        model,
+        model_bundle["model_path"],
+        device=device,
+        ram_cache_gb=swap.ram_cache_gb,
+        vram_cache_gb=vram_cache_gb,
+        top_k_override=int(top_k),
+        experts_per_batch=epb,
+        token_chunk=tchunk,
+        prefetch=swap.prefetch,
+        fast_grouped_mm=swap.fast_grouped_mm,
+        interrupt_cb=check_interrupted,
+        layer_progress_cb=layer_progress_cb,
+        direct_io=swap.direct_io,
+        cache_mode=cache_mode,
+        total_steps=total_steps,
+        batch_size=batch_size,
+        loras=model_bundle.get("loras"),
+        progressive_experts_dir=model_bundle.get("progressive_experts_dir"),
+        progressive_bpw=model_bundle.get("progressive_bpw", "Off"),
+    )
+
+
 def sample_latents(
     model_bundle: dict,
     cond: dict,
@@ -1135,26 +1165,9 @@ def sample_latents(
         if progress_cb is not None:
             progress_cb(ticks[0], eff_steps * total_layers)
 
-    wrapper = StreamingMagi2Wrapper(
-        model,
-        model_path,
-        device=device,
-        ram_cache_gb=swap.ram_cache_gb,
-        vram_cache_gb=vram_cache_gb,
-        top_k_override=int(top_k),
-        experts_per_batch=epb,
-        token_chunk=tchunk,
-        prefetch=swap.prefetch,
-        fast_grouped_mm=swap.fast_grouped_mm,
-        interrupt_cb=check_interrupted,
-        layer_progress_cb=_on_layer,
-        direct_io=swap.direct_io,
-        cache_mode=cache_mode,
-        total_steps=eff_steps,
-        batch_size=batch_n,
-        loras=model_bundle.get("loras"),
-        progressive_experts_dir=model_bundle.get("progressive_experts_dir"),
-        progressive_bpw=model_bundle.get("progressive_bpw", "Off"),
+    wrapper = open_streaming_wrapper(
+        model, model_bundle, device, top_k=int(top_k), cache_mode=cache_mode, total_steps=eff_steps,
+        batch_size=batch_n, layer_progress_cb=_on_layer,
     )
 
     step_counter = [0]

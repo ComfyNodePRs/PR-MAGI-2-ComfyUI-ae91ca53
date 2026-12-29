@@ -14,12 +14,18 @@ BLOCK = 64
 spark_keep = ContextVar("magi2_spark_keep", default=0.2)
 # whether the running layer is the last one, where Spark's error is highest
 last_layer = ContextVar("magi2_last_layer", default=False)
+layer_index = ContextVar("magi2_layer_index", default=None)
+# transformer_options of the ComfyUI model run, for nodes that replace the attention (Model Sparse Attention)
+comfy_options = ContextVar("magi2_comfy_options", default=None)
 
 
 def dispatch(original):
     @wraps(original)
     def attention(q, k, v, sinks, valid, *args, **kwargs):
         mode = backend.get()
+        options = comfy_options.get()
+        if valid and options and options.get("optimized_attention_override") is not None:
+            return overridden(q, k, v, sinks, valid, "Flash H8" if mode == "Default" else mode, options)
         if mode == "Default" or not valid:
             return original(q, k, v, sinks, valid, *args, **kwargs)
         if mode == "Spark" and last_layer.get():
@@ -127,4 +133,44 @@ def grouped(q, k, v, sinks, valid, mode, tau=-4.0):
             weight = torch.sigmoid(lse[0].float() - bias[:, None])
             y = y[0].float() * weight[..., None]
         out[:valid, lo:hi].copy_(y.transpose(0, 1))
+    return out
+
+
+class _Layout:
+    """The row layout ComfyUI's Model Sparse Attention reads: the audio and text rows come first and stay exact."""
+
+    def __init__(self, exact, total):
+        self.seq_len, self.signature = total, (exact, total)
+        self.segments = ((0, exact, "text"), (exact, total, "video"))
+
+
+def overridden(q, k, v, sinks, valid, mode, options):
+    """Attention through ComfyUI's ``optimized_attention_override``, eight query heads at a time. The key/value heads
+    are repeated to the query heads, because the sparse kernels take no grouped queries, and one zero row in front
+    stands for the learned sink (see Spark in :func:`grouped`). Calls the override leaves dense get the exact sink."""
+    _, heads, dim = q.shape
+    repeat = heads // k.shape[1]
+    order, _ = _spark_order(valid, q.device)
+    video, refs = layout.get() or (valid, 0)
+    options = {**options, "block_index": layer_index.get(),
+               "minimax_h3_layout": _Layout(1 + valid - refs - video, valid + 1)}
+    override = options["optimized_attention_override"]
+    out = torch.empty_like(q)
+    out[valid:].zero_()
+
+    for lo in range(0, heads, 8):
+        hi = min(lo + 8, heads)
+        kv = torch.arange(lo, hi, device=q.device) // repeat
+
+        def arrange(t):
+            return torch.nn.functional.pad(t.index_select(0, order), (0, 0, 0, 0, 1, 0)).transpose(0, 1)[None].contiguous()
+
+        def dense(q, k, v, heads, *args, **kwargs):
+            x = q[0, :, 1:].transpose(0, 1)
+            y = grouped(x, k[0, :, 1:].transpose(0, 1), v[0, :, 1:].transpose(0, 1), sinks[lo:hi], len(x), mode)
+            return torch.nn.functional.pad(y, (0, 0, 0, 0, 1, 0)).transpose(0, 1)[None]
+
+        y = override(dense, arrange(q[:, lo:hi]), arrange(k[:, kv]), arrange(v[:, kv]), hi - lo, mask=None,
+                     skip_reshape=True, skip_output_reshape=True, transformer_options=options)
+        out[order, lo:hi] = y[0, :, 1:].transpose(0, 1).to(out.dtype)
     return out

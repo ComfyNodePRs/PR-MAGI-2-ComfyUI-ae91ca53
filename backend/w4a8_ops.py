@@ -11,7 +11,7 @@ from typing import Callable
 import torch
 from torch import Tensor
 
-from .attention import last_layer
+from .attention import last_layer, layer_index
 from .pread_safetensors import AlignedPinnedBuffer, PreadSafetensors, alloc_exact_pinned
 
 try:
@@ -1635,6 +1635,7 @@ class StreamingMagi2Wrapper:
         import comfy_kitchen as ck
 
         layer = self.model.block.layers[layer_idx]
+        layer_index.set(layer_idx)
         last_layer.set(layer_idx == len(self.model.block.layers) - 1)
         markers = self._layer_markers.get(layer_idx, {})
         consumed: set[str] = set()
