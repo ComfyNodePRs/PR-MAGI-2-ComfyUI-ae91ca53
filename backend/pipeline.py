@@ -190,7 +190,7 @@ def resolve_swap(swap: SwapConfig, device: torch.device) -> tuple[float, int, in
     if preset == "16 GB (Low VRAM)":
         return 0.0, 64, 512, 512
     if preset == "24 GB (Balanced)":
-        return 14.0, 64, 1024, 512
+        return 7.0, 64, 1024, 512
     if preset == "32 GB (Fast)":
         return 21.0, 128, 1024, 0
 
@@ -212,7 +212,7 @@ def resolve_swap(swap: SwapConfig, device: torch.device) -> tuple[float, int, in
     if free_gb < 20.0:
         return 0.0, 64, 512, 512
     if free_gb < 28.0:
-        return 14.0, 64, 1024, 512
+        return 7.0, 64, 1024, 512
     if free_gb < 40.0:
         return 21.0, 128, 1024, 0
     return float(min(78, int(free_gb - 14))), 128, 1024, 0

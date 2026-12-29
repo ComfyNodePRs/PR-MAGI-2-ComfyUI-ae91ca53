@@ -265,6 +265,10 @@ def recommend_config(
         reserve = max(24.0, round(ram_total * 0.22))
         ram_gb = round(max(0.0, min(ram_total - reserve, q_size_gb + 16.0)), 0)
 
+    ram_free = float(hw.get("ram_avail_gb", 0.0) or 0.0)
+    if 0.0 < ram_free < ram_total and ram_gb > ram_free - 12.0:  # other programs use the rest
+        ram_gb = float(int(max(4.0, ram_free - 12.0)))
+
     if picked_quant == "W4A8 int (~256 GB)" and ram_total < 320.0:
         warnings.append(
             f"W4A8 int (~256 GiB) cannot fit 100% in {ram_total:.0f} GiB RAM with OS/activations; "
@@ -311,7 +315,7 @@ def recommend_config(
             vram_cache_gb, experts_per_batch, token_chunk, tile_size = 0.0, 64, 512, 512
         elif vram_gb < 28.0:
             vram_preset = "24 GB (Balanced)"
-            vram_cache_gb, experts_per_batch, token_chunk, tile_size = 14.0, 64, 1024, 512
+            vram_cache_gb, experts_per_batch, token_chunk, tile_size = 7.0, 64, 1024, 512
         elif vram_gb < 44.0:
             vram_preset = "32 GB (Fast)"
             vram_cache_gb, experts_per_batch, token_chunk, tile_size = 21.0, 128, 1024, 512

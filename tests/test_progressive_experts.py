@@ -55,6 +55,7 @@ def _write_synthetic_lf_dir(root: Path, li: int, n_exp: int, gu_n: int, gu_k: in
 
 def main() -> int:
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    torch.manual_seed(0)
     b, n, k, gs = 4, 64, 512, 64
     pk1 = torch.randint(0, 256, (b, n, k // 8), device=dev, dtype=torch.uint8)
     pk2 = torch.randint(0, 256, (b, n, k // 4), device=dev, dtype=torch.uint8)
@@ -64,8 +65,10 @@ def main() -> int:
 
     d1 = (unpack_lf_1bit(pk1, sr, sc, gs) - _unpack_lf_1bit_ref(pk1, sr, sc, gs)).abs().max().item()
     d2 = (unpack_lf_2bit(pk2, sr, sc, gs) - _unpack_lf_2bit_ref(pk2, sr, sc, gs)).abs().max().item()
-    d4 = (unpack_lf_4bit(pk2, sr, sc, pkr, sr, sc * 0.25, gs) - _unpack_lf_4bit_ref(pk2, sr, sc, pkr, sr, sc * 0.25, gs)).abs().max().item()
-    assert d1 == 0.0 and d2 == 0.0 and d4 == 0.0, f"Mismatch: d1={d1}, d2={d2}, d4={d4}"
+    ref4 = _unpack_lf_4bit_ref(pk2, sr, sc, pkr, sr, sc * 0.25, gs).float()
+    # On the graphics card the sum of the two parts may round differently in the last BF16 digit.
+    d4 = ((unpack_lf_4bit(pk2, sr, sc, pkr, sr, sc * 0.25, gs).float() - ref4).abs() / ref4.abs().clamp_min(1e-6)).max().item()
+    assert d1 == 0.0 and d2 == 0.0 and d4 <= 2**-7, f"Mismatch: d1={d1}, d2={d2}, d4={d4}"
 
     # Bit-exact ternary {-1, 0, +1} check for BOTH K=512 and K=2048
     for kt in (512, 2048):

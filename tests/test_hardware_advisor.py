@@ -51,6 +51,9 @@ def main() -> int:
     # 2. RTX 3090 (24 GB) + 64 GB RAM (Balanced & 720p HD)
     r3090 = rec_fn({**base, "gpu_name": "RTX 3090", "vram_gb": 24.0, "ram_total_gb": 64.0}, goal="Balanced (Recommended)")
     assert r3090["vram_preset"] == "24 GB (Balanced)"
+    assert r3090["vram_cache_gb"] == 7.0  # 14 filled a 4090 on Windows
+    busy = rec_fn({"gpu_name": "RTX 4090", "vram_gb": 24.0, "ram_total_gb": 63.9, "ram_avail_gb": 31.4, "disk_free_gb": 500.0})
+    assert busy["ram_gb"] == 19.0  # never more than what is free now
     assert r3090["ram_gb"] == 40.0
     assert r3090["quant_key"] == "qtip2"
     r3090_hd = rec_fn({**base, "gpu_name": "RTX 3090", "vram_gb": 24.0, "ram_total_gb": 64.0}, goal="720p HD (1280x720)")
