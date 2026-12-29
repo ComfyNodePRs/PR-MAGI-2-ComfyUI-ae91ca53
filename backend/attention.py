@@ -5,6 +5,11 @@ from functools import wraps
 import torch
 
 backend = ContextVar("magi2_attention", default="Default")
+# (target video rows, reference rows): the sequence is video, audio, text, references
+layout = ContextVar("magi2_attention_layout", default=None)
+
+BLOCK = 64
+SPARK_KEEP = 0.2  # part of the key blocks every query block reads exactly
 
 
 def dispatch(original):
@@ -27,6 +32,20 @@ def _sol_attn_available(ck, device: torch.device, dim: int) -> bool:
         return bool(avail_fn(device))
 
 
+def _spark_order(valid, device):
+    """Row order for Spark: audio and text first (kept exact), then the video and the references.
+    Returns the source rows and the size of the exact part, counting the sink row in front of it."""
+    known = layout.get()
+    video, refs = known if known is not None else (valid, 0)
+    end = valid - refs
+    if not 0 < video <= end:
+        video, end = valid, valid
+    rows = torch.cat([torch.arange(video, end, device=device), torch.arange(video, device=device),
+                      torch.arange(end, valid, device=device)])
+    exact = -(-(1 + end - video) // BLOCK) * BLOCK
+    return rows, exact
+
+
 def grouped(q, k, v, sinks, valid, mode, tau=-4.0):
     """Expand only a small group of KV heads at once. Padding never enters attention."""
     _, heads, dim = q.shape
@@ -35,10 +54,19 @@ def grouped(q, k, v, sinks, valid, mode, tau=-4.0):
         raise ValueError("Invalid MAGI-2 GQA dimensions or valid length")
     if not q.is_cuda:
         raise RuntimeError(f"attention_backend='{mode}' requires CUDA; switch back to Default on CPU.")
-    if mode == "Sol Sparse":
+    order = None
+    if mode in ("Sol Sparse", "Spark"):
+        import inspect
+
         import comfy_kitchen as ck
         if not _sol_attn_available(ck, q.device, dim):
-            raise RuntimeError("Sol Sparse requires a compatible Comfy Kitchen GPU kernel; switch back to Default or Flash H8.")
+            raise RuntimeError(f"{mode} requires a compatible Comfy Kitchen GPU kernel; switch back to Default or Flash H8.")
+        if mode == "Spark":
+            if "key_order_from" not in inspect.signature(ck.sol_attn).parameters:
+                raise RuntimeError("Spark needs a newer comfy-kitchen (0.2.44 or later); update it or pick another attention_backend.")
+            order, exact = _spark_order(valid, q.device)
+            if exact + 4 * BLOCK >= valid:  # nothing left to make sparse
+                mode = "Flash H8"
     elif mode == "SageAttention":
         try:
             from sageattention import sageattn
@@ -72,6 +100,16 @@ def grouped(q, k, v, sinks, valid, mode, tau=-4.0):
             y = ck.sol_attn(x.unsqueeze(2), append_sink(keys), append_sink(values),
                             tau=tau, key_bias=logits, sink_blocks=[valid // 64, valid // 64 + 1])
             y = y.squeeze(2)
+        elif mode == "Spark":
+            # Spark takes no key bias. One zero key (logit 0, no value) stands for the learned sink, whose logit is
+            # close to 0 in every MAGI-2 layer and tiny against the sum over thousands of keys.
+            def arrange(t):
+                return torch.nn.functional.pad(t.index_select(1, order), (0, 0, 1, 0)).transpose(0, 1)[None].contiguous()
+            blocks = [0, exact // BLOCK]
+            y = ck.sol_attn(arrange(x), arrange(keys), arrange(values), topk_ratio=SPARK_KEEP,
+                            sink_blocks=blocks, sink_q=blocks, key_order_from=exact)
+            out[order, lo:hi] = y[0, 1:]
+            continue
         else:
             args = (x[None], keys[None], values[None])
             if mode == "SageAttention":

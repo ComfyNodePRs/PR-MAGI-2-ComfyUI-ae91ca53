@@ -379,9 +379,9 @@ class MAGI2W4A8Sampler:
                 "sigmas": ("SIGMAS", {
                     "tooltip": "Optional native ComfyUI SIGMAS wire (e.g. BasicScheduler, BetaSamplingScheduler, SplitSigmas). Overrides steps & scheduler.",
                 }),
-                "attention_backend": (["Default", "Flash H8", "SageAttention", "Sol Sparse"], {
+                "attention_backend": (["Default", "Flash H8", "SageAttention", "Sol Sparse", "Spark"], {
                     "default": "Default",
-                    "tooltip": "Default keeps native attention. Flash H8 reduces temporary VRAM. SageAttention 2 and experimental Comfy Kitchen Sol Sparse approximate attention and may alter motion or audio.",
+                    "tooltip": "Default keeps native attention. Flash H8 reduces temporary VRAM. SageAttention 2 and the experimental Comfy Kitchen modes Sol Sparse and Spark approximate attention and may alter motion or audio. Spark helps on long or large videos.",
                 }),
                 "ref_latents": ("MAGI2_REF_LATENTS", {
                     "tooltip": "Optional encoded R2V references from MAGI-2 · Encode References (R2V).",

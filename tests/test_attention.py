@@ -4,7 +4,7 @@ import unittest
 
 import torch
 
-from backend.attention import _sol_attn_available, backend, dispatch, grouped
+from backend.attention import _sol_attn_available, _spark_order, backend, dispatch, grouped, layout
 
 
 def sol_sparse_available(q):
@@ -41,6 +41,40 @@ class AttentionTests(unittest.TestCase):
                     y = grouped(q, k, v, sinks, n, mode)
                     self.assertFalse(y[n:].any())
                     self.assertLess(float((y[:n].float() - ref).norm() / ref.norm()), tol)
+
+    def test_spark_keeps_audio_and_text_exact(self):
+        token = layout.set((200, 30))  # 200 video rows, 30 reference rows at the end
+        try:
+            rows, exact = _spark_order(300, "cpu")
+        finally:
+            layout.reset(token)
+        self.assertEqual(rows[:70].tolist(), list(range(200, 270)))
+        self.assertEqual(sorted(rows.tolist()), list(range(300)))
+        self.assertEqual(exact, 128)
+
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA required")
+    def test_spark_matches_dense_when_it_keeps_almost_everything(self):
+        import backend.attention as module
+
+        torch.manual_seed(42)
+        n = 4099
+        q, k, v = [torch.randn(n + 5, h, 128, device="cuda", dtype=torch.bfloat16) for h in (16, 2, 2)]
+        if not sol_sparse_available(q):
+            self.skipTest("this comfy_kitchen or GPU has no Spark kernel")
+        sinks = torch.linspace(-0.5, 1.4, 16, device="cuda")
+        ref = grouped(q, k, v, sinks, n, "Flash H8")
+        keep, token = module.SPARK_KEEP, layout.set((3900, 0))
+        try:
+            module.SPARK_KEEP = 0.95
+            y = grouped(q, k, v, sinks, n, "Spark")
+        finally:
+            module.SPARK_KEEP = keep
+            layout.reset(token)
+        self.assertFalse(y[n:].any())
+        def error(rows):
+            return float((y[rows].float() - ref[rows].float()).norm() / ref[rows].float().norm())
+        self.assertLess(error(slice(3900, n)), .06)  # audio and text rows attend to everything
+        self.assertLess(error(slice(0, 3900)), .25)  # random rows have nothing in common: the worst case for Spark
 
 
 if __name__ == "__main__":

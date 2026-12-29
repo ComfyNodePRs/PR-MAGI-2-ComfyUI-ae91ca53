@@ -5,8 +5,9 @@ Restart ComfyUI and select `attention_backend` in the MAGI-2 sampler. Default pr
 - **Flash H8** uses PyTorch CUDA FlashAttention with per-head log-sum-exp correction. Try it when memory limits sequence length.
 - **SageAttention** uses SageAttention 2 with native grouped queries and log-sum-exp correction. The fastest option in this test.
 - **Sol Sparse** uses Comfy Kitchen Sol with a conservative routing threshold of −4. Each head receives a zero-value key with the learned sink logit. Its block always participates in the exact branch.
+- **Spark** (experimental) uses Comfy Kitchen's [Spark-Attn](https://github.com/zechengtang/Spark-H3) kernels, the ones behind ComfyUI's Model Sparse Attention node. It groups similar video tokens, reads 20% of the blocks exactly and summarizes the rest. Audio and text rows stay exact. It needs `comfy-kitchen` 0.2.44 or later.
 
-Both approximate modes may affect motion and audio. Missing GPU kernels raise an error. Switch back to Default if your installation lacks the requested kernel.
+The approximate modes may affect motion and audio. Missing GPU kernels raise an error. Switch back to Default if your installation lacks the requested kernel.
 
 ## RTX 5090 synthetic benchmark
 
@@ -14,10 +15,25 @@ PyTorch 2.14.0+cu130, SageAttention 2.2.0, Comfy Kitchen 0.2.44. Random BF16 inp
 
 | Backend | 32,768 tokens | 65,536 tokens | Peak MiB at 65,536 | Relative L2 at 65,536 |
 |---|---:|---:|---:|---:|
-| PyTorch baseline | 173.07 ms | 718.83 ms | 8224 | 0 |
-| Flash H8 | 218.76 ms | 684.20 ms | 1796 | 0 |
-| SageAttention | 69.66 ms | 260.09 ms | 1796 | 0.03945 |
-| Sol Sparse | 79.93 ms | 302.87 ms | 1900 | 0.01576 |
+| PyTorch baseline | 168.83 ms | 664.31 ms | 8224 | 0 |
+| Flash H8 | 177.47 ms | 679.31 ms | 1796 | 0 |
+| SageAttention | 64.58 ms | 252.36 ms | 1796 | 0.03940 |
+| Sol Sparse | 77.42 ms | 293.18 ms | 1900 | 0.01571 |
+| Spark | 57.00 ms | 113.19 ms | 2027 | see below |
+
+Random tokens have nothing in common, so this input says nothing about Spark's accuracy. The next table does.
+
+## Spark on real MAGI-2 attention
+
+First denoising step of a 15 s `640×352` clip at 12.5 fps (43,122 tokens), `lf-ternary`, layers 1, 8, 20 and 32, against exact attention:
+
+| Backend | Time per layer | Video error | Audio and text error |
+|---|---:|---:|---:|
+| SageAttention | 103-108 ms | 0.012-0.020 | 0.012-0.028 |
+| Sol Sparse | 125-132 ms | 0.008-0.012 | 0.007-0.014 |
+| Spark | 76-84 ms | 0.048-0.087 | 0.007-0.014 |
+
+At this length Spark saves about 1 s per step over SageAttention, because most of a step goes to the experts. The gain grows with longer or larger videos. For 5 s at `640×352` keep SageAttention.
 
 Full render time, total VRAM and perceptual quality require separate measurements with model weights. Sequence length, model cache, other GPU consumers and the decoder all affect the 32 GB budget.
 

@@ -12,8 +12,8 @@ def benchmark(n):
     torch.manual_seed(42)
     q, k, v = [torch.randn(n + 3, h, 128, device="cuda", dtype=torch.bfloat16)
                for h in (64, 8, 8)]
-    sinks = torch.linspace(0, 14, 64, device="cuda")
-    for mode in ("Default", "Flash H8", "SageAttention", "Sol Sparse"):
+    sinks = torch.linspace(-0.5, 1.4, 64, device="cuda")
+    for mode in ("Default", "Flash H8", "SageAttention", "Sol Sparse", "Spark"):
         def run():
             if mode == "Default":
                 return attention_with_sinks_sdpa(q, k, v, sinks, n)

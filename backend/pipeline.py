@@ -1197,8 +1197,10 @@ def sample_latents(
     seq_lens = [s.valid for s in seqs_unique]
     tok_desc = str(seq_lens[0]) if len(set(seq_lens)) == 1 else f"{min(seq_lens)}-{max(seq_lens)} (var)"
     print(f"[MAGI2-W4A8] Denoising {tok_desc} tokens (batch={batch_n}, prompts={len(seqs_unique)}) ...", flush=True)
-    from .attention import backend
+    from .attention import backend, layout
     attention_token = backend.set(attention_backend)
+    seq0 = clip_seqs[0]
+    layout_token = layout.set((seq0.V, seq0.valid - seq0.V - seq0.A - prompt_texts[clip_prompt_idx[0]].shape[0]))
     ckpt_path: Path | None = None
     if save_resume_checkpoint and (use_official_euler or (sampler is None and sigmas is None and sampler_name == "euler")):
         ckpt_path = _make_checkpoint_path(
@@ -1515,6 +1517,7 @@ def sample_latents(
             del videos, audios, ropes_u, ctxs_u, trows_u, ropes, ctxs, text_rows_list
     finally:
         backend.reset(attention_token)
+        layout.reset(layout_token)
         wrapper.close()
         del clip_seqs, seqs_unique, model, wrapper
         free_memory(device, unload_models=False)
