@@ -25,13 +25,15 @@ Random tokens have nothing in common, so this input says nothing about Spark's a
 
 ## Spark on real MAGI-2 attention
 
-First denoising step of a 15 s `640×352` clip at 12.5 fps (43,122 tokens), `lf-ternary`, layers 1, 8, 20 and 32, against exact attention:
+First denoising step of a 15 s `640×352` clip at 12.5 fps (43,122 tokens), `lf-ternary`, layers 1, 8, 20, 32 and 39, against exact attention:
 
 | Backend | Time per layer | Video error | Audio and text error |
 |---|---:|---:|---:|
-| SageAttention | 103-108 ms | 0.012-0.020 | 0.012-0.028 |
-| Sol Sparse | 125-132 ms | 0.008-0.012 | 0.007-0.014 |
-| Spark | 76-84 ms | 0.048-0.087 | 0.007-0.014 |
+| SageAttention | 103-108 ms | 0.007-0.020 | 0.011-0.028 |
+| Sol Sparse | 123-132 ms | 0.007-0.012 | 0.007-0.014 |
+| Spark | 75-84 ms | 0.048-0.155 | 0.007-0.014 |
+
+The last layer has Spark's highest video error. No full Spark render has been compared yet, so check your own scenes against SageAttention.
 
 At this length Spark saves about 1 s per step over SageAttention, because most of a step goes to the experts. The gain grows with longer or larger videos. For 5 s at `640×352` keep SageAttention.
 
