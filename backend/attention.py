@@ -52,6 +52,74 @@ def _spark_order(valid, device):
     return rows, exact
 
 
+_TOLD = set()
+
+
+def _tell_once(text: str) -> None:
+    if text not in _TOLD:
+        _TOLD.add(text)
+        print(f"[MAGI2-W4A8] {text}", flush=True)
+
+
+def _efficient(x, keys, values, bias):
+    """PyTorch's memory-efficient attention for [H, S, D] heads. The learned sink is one more key without a value: 8 extra
+    columns, 1 in every query and a share of the sink logit in that key, give exactly this logit."""
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+
+    heads, rows, dim = x.shape
+    extra, scale = 8, dim**-0.5
+    q = x.new_ones(1, heads, rows, dim + extra)
+    q[0, ..., :dim] = x
+    k = x.new_zeros(1, heads, rows + 1, dim + extra)
+    k[0, :, :rows, :dim] = keys
+    rest = bias.double() / scale
+    for e in range(extra):  # shares, so that BF16 does not round the logit
+        share = (rest / (extra - e)).to(x.dtype)
+        k[0, :, rows, dim + e] = share
+        rest = rest - share.double()
+    v = x.new_zeros(1, heads, rows + 1, dim + extra)
+    v[0, :, :rows, :dim] = values
+    with sdpa_kernel(SDPBackend.EFFICIENT_ATTENTION):
+        return torch.nn.functional.scaled_dot_product_attention(q, k, v, scale=scale)[0, ..., :dim]
+
+
+def _by_hand(x, keys, values, bias, rows_at_once=512):
+    """The same with plain matrix products, a few rows at a time."""
+    out = torch.empty_like(x)
+    k, v, sink = keys.float().transpose(-1, -2), values.float(), bias.float()[:, None, None]
+    for lo in range(0, x.shape[1], rows_at_once):
+        logits = torch.bmm(x[:, lo:lo + rows_at_once].float(), k).mul_(x.shape[-1] ** -0.5)
+        top = torch.maximum(logits.amax(-1, keepdim=True), sink)
+        weights = logits.sub_(top).exp_()
+        total = weights.sum(-1, keepdim=True) + torch.exp(sink - top)
+        out[:, lo:lo + rows_at_once] = (torch.bmm(weights, v) / total).to(x.dtype)
+    return out
+
+
+def without_flash(q, k, v, sinks, valid):
+    """Exact attention for a PyTorch without FlashAttention, 8 heads at a time, so that it needs little memory."""
+    heads = q.shape[1]
+    repeat = heads // k.shape[1]
+    out = torch.zeros_like(q)
+    for lo in range(0, heads, 8):
+        hi = min(lo + 8, heads)
+        owner = torch.arange(lo, hi, device=q.device) // repeat
+        part = (q[:valid, lo:hi].transpose(0, 1), k[:valid, owner].transpose(0, 1), v[:valid, owner].transpose(0, 1), sinks[lo:hi])
+        y = None
+        if q.is_cuda and "by hand" not in _TOLD:
+            try:
+                y = _efficient(*part)
+            except torch.cuda.OutOfMemoryError:
+                raise
+            except RuntimeError:
+                _TOLD.add("by hand")
+        out[:valid, lo:hi] = (_by_hand(*part) if y is None else y).transpose(0, 1)
+    if q.is_cuda:
+        _tell_once("This PyTorch has no FlashAttention, which is normal on Windows. Using "
+                   + ("plain" if "by hand" in _TOLD else "memory-efficient") + " attention: the same result, but slower")
+    return out
+
+
 def grouped(q, k, v, sinks, valid, mode, tau=-4.0):
     """Expand only a small group of KV heads at once. Padding never enters attention."""
     _, heads, dim = q.shape
@@ -121,7 +189,12 @@ def grouped(q, k, v, sinks, valid, mode, tau=-4.0):
             if mode == "SageAttention":
                 y, lse = sageattn(*(t.contiguous() for t in args), tensor_layout="HND", return_lse=True)
             elif mode == "Flash H8":
-                y, lse, *_ = torch.ops.aten._scaled_dot_product_flash_attention(*args, 0., False, False)
+                try:
+                    y, lse, *_ = torch.ops.aten._scaled_dot_product_flash_attention(*args, 0., False, False)
+                except torch.cuda.OutOfMemoryError:
+                    raise
+                except RuntimeError:
+                    return without_flash(q, k, v, sinks, valid)
             else:
                 raise ValueError(f"Unknown attention mode {mode}")
             weight = torch.sigmoid(lse[0].float() - bias[:, None])

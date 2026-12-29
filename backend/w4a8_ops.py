@@ -11,7 +11,7 @@ from typing import Callable
 import torch
 from torch import Tensor
 
-from .attention import last_layer
+from .attention import _tell_once, last_layer, without_flash
 from .card_memory import tidy
 from .head_stream import HeadStream
 from .pread_safetensors import _DTYPE_MAP, AlignedPinnedBuffer, PreadSafetensors, alloc_exact_pinned
@@ -1011,7 +1011,7 @@ def dequant_w4a8(
 
 
 def attention_with_sinks_sdpa(
-    q: Tensor, k: Tensor, v: Tensor, sinks: Tensor, valid: int, chunk_q: int = 1024
+    q: Tensor, k: Tensor, v: Tensor, sinks: Tensor, valid: int
 ) -> Tensor:
     """Exact grouped-query attention with attention sinks using PyTorch native FlashAttention LSE."""
     S, H, D = q.shape
@@ -1042,28 +1042,12 @@ def attention_with_sinks_sdpa(
                 del qh, kh, vh, out_fa, lse_fa, weight
             return out
         except torch.cuda.OutOfMemoryError:
-            raise  # the way below needs even more memory
+            raise
         except Exception:
             pass
 
-    kh = kv.repeat_interleave(rep, dim=1).permute(1, 0, 2).float()
-    vh = vv.repeat_interleave(rep, dim=1).permute(1, 0, 2).float()
-    qh = qv.permute(1, 0, 2).float()
-    kt = kh.transpose(-1, -2)
-    sink_col = sinks.float().view(H, 1, 1)
-    out = torch.empty(valid, H, D, dtype=q.dtype, device=q.device)
-    for start in range(0, valid, chunk_q):
-        end = min(start + chunk_q, valid)
-        logits = torch.bmm(qh[:, start:end, :], kt) * scale
-        max_l = torch.maximum(logits.amax(dim=-1, keepdim=True), sink_col)
-        exp_l = torch.exp(logits - max_l)
-        denom = exp_l.sum(dim=-1, keepdim=True) + torch.exp(sink_col - max_l)
-        probs = exp_l / denom
-        ctx = torch.bmm(probs, vh)
-        out[start:end] = ctx.permute(1, 0, 2).to(q.dtype)
-    if S == valid:
-        return out
-    return torch.cat([out, q.new_zeros(S - valid, H, D)], dim=0)
+    out = qh = kh = vh = None  # free what the attempt above made
+    return without_flash(q, k, v, sinks, valid)
 
 
 def _set_module_param(root: torch.nn.Module, dotted: str, tensor: Tensor) -> None:
@@ -1326,6 +1310,9 @@ class StreamingMagi2Wrapper:
         self._orig_linear_forwards: dict[tuple[int, str], Callable] = {}
         self._orig_mlp_forwards: dict[int, Callable] = {}
         self._triton_warned = False
+        if triton is None and device.type == "cuda":
+            _tell_once("Triton is not installed. The video is the same, but every step takes longer"
+                       + (". Install it with: pip install triton-windows" if os.name == "nt" else ". Install it with: pip install triton"))
         self._first_step_t0: float | None = None
         self._first_step_done = False
         # From the second step on it is known which layers stay in memory: a thread then loads the others ahead.

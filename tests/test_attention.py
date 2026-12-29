@@ -22,6 +22,40 @@ class AttentionTests(unittest.TestCase):
         self.assertEqual(backend.get(), "Default")
 
     @unittest.skipUnless(torch.cuda.is_available(), "CUDA required")
+    def test_without_flash(self):
+        """PyTorch for Windows has no FlashAttention: the same result, and little memory."""
+        from backend import attention, w4a8_ops
+
+        class NoFlash:
+            def __getattr__(self, _name):
+                raise RuntimeError("Torch was not compiled with flash attention.")
+
+        torch.manual_seed(3)
+        rows, valid = 8200, 8190
+        q, k, v = [torch.randn(rows, h, 128, device="cuda", dtype=torch.bfloat16) for h in (64, 8, 8)]
+        sinks = torch.linspace(-1, 13, 64, device="cuda")
+        want = w4a8_ops.attention_with_sinks_sdpa(q, k, v, sinks, valid).float()
+        told = set(attention._TOLD)
+        try:
+            with unittest.mock.patch.object(torch.ops, "aten", NoFlash()):
+                for by_hand in (False, True):
+                    attention._TOLD.clear()
+                    if by_hand:
+                        attention._TOLD.add("by hand")
+                    for run in (lambda: w4a8_ops.attention_with_sinks_sdpa(q, k, v, sinks, valid),
+                                lambda: grouped(q, k, v, sinks, valid, "Flash H8")):
+                        torch.cuda.reset_peak_memory_stats()
+                        before = torch.cuda.memory_allocated()
+                        got = run()
+                        self.assertLess(torch.cuda.max_memory_allocated() - before, 1.5 * 2**30)
+                        self.assertLess(((got.float() - want).norm() / want.norm()).item(), 0.01)
+                        self.assertTrue(bool((got[valid:] == 0).all()))
+                        self.assertEqual("by hand" in attention._TOLD, by_hand)
+        finally:
+            attention._TOLD.clear()
+            attention._TOLD.update(told)
+
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA required")
     def test_gqa_and_sinks(self):
         torch.manual_seed(42)
         for n in (1024, 1025):

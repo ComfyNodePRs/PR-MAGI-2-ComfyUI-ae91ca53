@@ -58,6 +58,12 @@ We have not timed other home cards yet. Do you have one? [Tell us your card, RAM
 
 A hard disk or a network drive is too slow.
 
+## Windows
+
+PyTorch for Windows usually comes without FlashAttention. The nodes notice this and use another attention: the same result, with little memory, but slower. Nothing to set.
+
+Without Triton every step takes longer too. The console tells you if it is missing. Install it in the Python of your ComfyUI: `pip install triton-windows`. Read [its page](https://pypi.org/project/triton-windows/) first, because the version has to match your PyTorch.
+
 ## Out of memory
 
 - **Card:** update the nodes and leave `vram_preset` at *Auto (Detect GPU)*. It chooses how much of the model stays on the card and how many experts are computed at a time, and the sampler panel shows both. `vram_cache_gb`, `experts_per_batch` and `token_chunk` count only with *Manual*. Still too much? Choose a smaller size or a shorter video
