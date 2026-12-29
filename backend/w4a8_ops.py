@@ -694,6 +694,12 @@ _DYN124_TENSOR_SFX = (
     "weight_t1", "weight_s_rel_t1", "weight_s_channel_t1",
     "weight_tier_id", "weight_tier_slot",
 )
+_ALL_QUANT_SUFFIXES = (
+    "weight", "weight_b2", "weight_r2", "weight_idx", "weight_signs",
+    "weight_s_rel", "weight_s_channel", "weight_codebook",
+    "weight_codebook_b2", "weight_codebook_e8p", "weight_codebook_qtip",
+    *_DYN124_TENSOR_SFX, "comfy_quant",
+)
 
 
 def _grouped_mm_triton(x: Tensor, w: Tensor, tile_table: Tensor, bm: int) -> Tensor:
@@ -1499,12 +1505,7 @@ class StreamingMagi2Wrapper:
         for prefix in markers:
             local_prefix = prefix.split(f"block.layers.{layer_idx}.", 1)[1]
             if local_prefix.endswith(("moe_mlp.W_gate_up", "moe_mlp.W_down")):
-                for sfx in (
-                    "weight", "weight_b2", "weight_r2", "weight_idx", "weight_signs",
-                    "weight_s_rel", "weight_s_channel", "weight_codebook",
-                    "weight_codebook_b2", "weight_codebook_e8p", "weight_codebook_qtip",
-                    *_DYN124_TENSOR_SFX, "comfy_quant",
-                ):
+                for sfx in _ALL_QUANT_SUFFIXES:
                     skip.add(f"{prefix}.{sfx}")
             else:
                 skip.add(f"{prefix}.comfy_quant")
@@ -1611,7 +1612,7 @@ class StreamingMagi2Wrapper:
         dev = self.device
 
         for prefix, marker in markers.items():
-            for suffix in ("weight", "weight_s_rel", "weight_s_channel", "weight_codebook", "comfy_quant"):
+            for suffix in _ALL_QUANT_SUFFIXES:
                 consumed.add(f"{prefix}.{suffix}")
             local_prefix = prefix.split(f"block.layers.{layer_idx}.", 1)[1]
             if local_prefix.endswith(("moe_mlp.W_gate_up", "moe_mlp.W_down")):
