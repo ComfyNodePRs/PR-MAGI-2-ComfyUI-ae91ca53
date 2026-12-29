@@ -2,7 +2,9 @@
 
 A distillation LoRA (DMD2) for MAGI-2, trained with [LatentFlow](https://github.com/alisson-anjos/LatentFlow). It works for text, picture and reference to video. It is still in training.
 
-**File: [`magi2_dmd2_v3_4-6step_WIP_g0042.safetensors`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/loras/magi2_dmd2_v3_4-6step_WIP_g0042.safetensors)** (109 MB)
+**File: [`magi2_dmd2_v3_4-6step_WIP_g0042.safetensors`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/loras/magi2_dmd2_v3_4-6step_WIP_g0042.safetensors)** (109 MB). This is the recommended one.
+
+**Experimental: [`magi2_dmd2_v4_4-6step_WIP_g0120.safetensors`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/loras/magi2_dmd2_v4_4-6step_WIP_g0120.safetensors)** (230 MB), see [v4](#v4-experimental).
 
 ## Settings
 
@@ -26,6 +28,21 @@ A distillation LoRA (DMD2) for MAGI-2, trained with [LatentFlow](https://github.
 
 In your own workflow, put *MAGI-2 · Load LoRA* between *MAGI-2 · Load Model* and *MAGI-2 · Sampler*, and set 6 steps.
 
+## v4 (experimental)
+
+We still have to test whether v4 is better than v3. Until then, use v3, and try v4 if you want to help us compare.
+
+- It was trained for longer than v3, also at 896×512 and 1280×720.
+- Layers 0, 1, 38 and 39, which caused the coloured stains, are not in the file.
+- In our first three comparisons at 640×352, the movement was almost the same as with v3, and the picture was darker with less colour.
+- Use the same settings as v3: strength 1.0, 6 steps.
+
+```bash
+hf download Alissonerdx/MAGI-2-ComfyUI loras/magi2_dmd2_v4_4-6step_WIP_g0120.safetensors --local-dir ComfyUI/models
+```
+
+To compare them, make the same video twice, with the same prompt and seed, and change only the LoRA.
+
 ## Why not 4 steps
 
 With 4 steps, fast movement leaves ghosts, and a person can appear twice.
@@ -41,7 +58,7 @@ With 4 steps, fast movement leaves ghosts, and a person can appear twice.
 | --- | --- | --- |
 | Ghosts, or a person appears twice | Too few steps for fast movement | Use 6 steps, or 8 for detail |
 | Coloured stains, or a mosaic along the edges | The LoRA in layers 0, 1, 38 and 39. The first g0042 file (176 MB) still has them | Download the file again, or update the nodes and keep `skip_layers` at `auto` |
-| Dark picture with little colour, using a v4 test file | Mostly the same four layers | Update the nodes and keep `skip_layers` at `auto`. v3 is still brighter |
+| Dark picture with little colour, using v4 | v4 gives darker pictures than v3 in our first tests | Use v3 |
 | Coloured bands | The ternary model together with the LoRA | Use QTIP 2-bit, or run ternary with 16 steps and no LoRA |
 | Less detail than expected | 6 steps | Use 8 steps, or 16 without the LoRA |
 
@@ -51,4 +68,3 @@ With 4 steps, fast movement leaves ghosts, and a person can appear twice.
 
 - The file name says "4-6step" because that is what it was trained for. Use 6 or more.
 - For the best quality, use 16 steps without the LoRA.
-- A new version, v4, is being trained at higher resolutions too.
