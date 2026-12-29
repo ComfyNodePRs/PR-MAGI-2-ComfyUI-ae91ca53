@@ -272,14 +272,14 @@ def recommend_config(
         )
 
     if ram_gb >= q_size_gb:
-        storage_mode = "0% SSD · ALL IN RAM (after step 1)"
+        storage_mode = "All in RAM: fast after step 1"
         storage_short = "ALL_RAM"
     elif ram_gb >= q_size_gb * 0.55:
         pct = int(round(min(99.0, 100.0 * ram_gb / max(1.0, q_size_gb))))
-        storage_mode = f"HYBRID RAM + NVMe (~{pct}% in RAM)"
+        storage_mode = f"About {pct}% in RAM, the rest from the SSD"
         storage_short = "HYBRID"
     else:
-        storage_mode = "NVMe STREAMING (keep direct_io=True)"
+        storage_mode = "Reads from the SSD in every step"
         storage_short = "STREAM"
 
     # VRAM / attention / decode / resolution presets

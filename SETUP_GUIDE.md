@@ -43,7 +43,7 @@ Leave `ram_gb` in *MAGI-2 · Load Model* at 0: it then uses most of the RAM that
 
 With 256 GB of RAM, QTIP 2-bit fits completely, and nothing is read from the SSD after the first step.
 
-Leave `vram_preset` at *Auto (Detect GPU)*. For 1280×720, choose *Manual* and set `vram_cache_gb` to 2, choose *Flash H8* as attention in the sampler, and set `tile_size` to 512 in *Decode*.
+Leave `vram_preset` at *Auto (Detect GPU)*. It keeps more room free for larger or longer videos, such as 1280×720.
 
 ## Folders
 

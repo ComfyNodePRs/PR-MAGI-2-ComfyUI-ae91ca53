@@ -217,6 +217,13 @@ def resolve_swap(swap: SwapConfig, device: torch.device) -> tuple[float, int, in
     return float(min(78, int(free_gb - 14))), 128, 1024, 0
 
 
+def cache_that_fits(cache_gb: float, free_gb: float, tokens: int, clips: int = 1) -> float:
+    """The part of ``cache_gb`` that leaves room for the computation. Measured on an RTX 5090: 5.3 GiB for 15,400
+    tokens (640x352, 5 s) and 14.0 GiB for 61,600 tokens (1280x720, 5 s), plus 1 GiB for the weights on their way."""
+    needed = 3.5 + tokens / 1000 * (0.21 + 0.1 * (max(1, clips) - 1))
+    return max(0.0, min(float(cache_gb), float(int(free_gb - needed - 1.5))))
+
+
 _MAGI2_RULES = (
     "以下是本次请求的参考素材。ref_N 是全局槽位编号；figure_N、video_N、\n"
     "audio_N 是各模态内的槽位编号。同一行两个编号指同一个参考槽位。\n"
@@ -1235,6 +1242,12 @@ def sample_latents(
     seq_lens = [s.valid for s in seqs_unique]
     tok_desc = str(seq_lens[0]) if len(set(seq_lens)) == 1 else f"{min(seq_lens)}-{max(seq_lens)} (var)"
     print(f"[MAGI2-W4A8] Denoising {tok_desc} tokens (batch={batch_n}, prompts={len(seqs_unique)}) ...", flush=True)
+    if swap.vram_preset != "Manual" and device.type == "cuda":
+        free_gb = (torch.cuda.mem_get_info(device)[0] + torch.cuda.memory_reserved(device)) / 2**30
+        fitting = cache_that_fits(vram_cache_gb, free_gb, max(seq_lens), batch_n)
+        if fitting < vram_cache_gb:
+            print(f"[MAGI2-W4A8] This size needs more memory: vram_cache {vram_cache_gb:.0f}G -> {fitting:.0f}G", flush=True)
+            wrapper.set_vram_cache_gb(fitting)
     from .attention import backend, layout, spark_keep
     attention_token = backend.set(attention_backend)
     spark_token = spark_keep.set(float(spark_keep_percent) / 100)

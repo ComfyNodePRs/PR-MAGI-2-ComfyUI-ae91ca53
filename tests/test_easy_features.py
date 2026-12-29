@@ -14,6 +14,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from backend import advisor, film, lora, pipeline, samplers, times  # noqa: E402
 
 
+def test_cache_leaves_room():
+    from backend.pipeline import cache_that_fits as fit
+
+    assert fit(21, 30.9, 15_400) == 21  # RTX 5090, 640x352, 5 s: as before
+    assert 9 <= fit(21, 30.9, 61_600) <= 13  # 1280x720, 5 s
+    assert fit(14, 23.3, 61_600) <= 6 and fit(14, 15.0, 61_600) == 0
+    assert fit(21, 30.9, 61_600, clips=4) == 0
+
+
 def test_skip_layers() -> None:
     assert lora.parse_layers("0,1, 38-39") == {0, 1, 38, 39}
     for wrong in ("a", "40", "5-2"):

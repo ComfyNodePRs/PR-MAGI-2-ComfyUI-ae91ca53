@@ -67,7 +67,7 @@ Leave the other settings as they are in the workflow. Do not use 4 steps: people
 | Problem | Try |
 | --- | --- |
 | Red nodes or missing fields | `git pull` in `custom_nodes/MAGI-2-ComfyUI`, restart ComfyUI, open the workflow again |
-| Out of VRAM | Smaller size or shorter video. At 1280×720, set `vram_cache_gb` to 2 |
+| Out of VRAM | Update the nodes, leave `vram_preset` at *Auto*, or choose a smaller size or shorter video |
 | The PC gets very slow | Set `ram_gb` to a low number, such as 8 |
 | Every step is slow | Close other programs to free RAM, and keep the model on an NVMe SSD |
 | Coloured stains at 1280×720 with the LoRA | [Download the LoRA again](DISTILL_LORAS.md): the first file had this fault |

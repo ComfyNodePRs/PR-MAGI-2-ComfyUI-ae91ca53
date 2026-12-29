@@ -94,7 +94,7 @@ def main() -> int:
     )
     assert swap.ram_cache_gb == ram_gb and ram_gb >= 160.0
     assert isinstance(tile_size, int) and tile_size >= 0
-    assert "0% SSD" in summary
+    assert "All in RAM" in summary
     assert swap.direct_io is True and swap.prefetch is True
     assert isinstance(vram_cache_gb, float)
 

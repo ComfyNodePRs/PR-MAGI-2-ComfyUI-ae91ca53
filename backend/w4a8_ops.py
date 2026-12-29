@@ -1366,6 +1366,12 @@ class StreamingMagi2Wrapper:
 
         self._install_layer_wrappers()
 
+    def set_vram_cache_gb(self, gb: float) -> None:
+        """Before the first step only: how much card memory may keep expert weights."""
+        self.vram_cache_bytes = int(max(0.0, gb) * 1024**3)
+        if self._prog_reader is not None:
+            self._prog_reader._gpu_budget = self.vram_cache_bytes
+
     def close(self) -> None:
         if self._heads is not None:
             self._heads.close()

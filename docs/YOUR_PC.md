@@ -60,5 +60,5 @@ A hard disk or a network drive is too slow.
 
 ## Out of memory
 
-- **Card:** choose a smaller size or a shorter video. At 1280×720, set `vram_cache_gb` to 2 and the attention to *Flash H8*
+- **Card:** update the nodes and leave `vram_preset` at *Auto (Detect GPU)*. Still too much? Choose a smaller size or a shorter video
 - **RAM:** close the browser and other large programs, or lower `ram_gb`
