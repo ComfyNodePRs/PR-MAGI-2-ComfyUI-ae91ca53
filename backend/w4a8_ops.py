@@ -1904,6 +1904,9 @@ class StreamingMagi2Wrapper:
                     else:
                         if copy_stream is not None:
                             torch.cuda.current_stream(dev).wait_stream(copy_stream)
+                            # The previous head's buffers belong to the copy stream and are freed there once the
+                            # names below are rebound: order that free after the compute work that reads them.
+                            copy_stream.wait_stream(torch.cuda.current_stream(dev))
                         gu_q, gu_sr, gu_sc, dn_q, dn_sr, dn_sc, gu_sgn, dn_sgn = cur_gpu
                         if t_idx + 1 < len(tasks):
                             next_slot = (t_idx + 1) % 2
@@ -2045,6 +2048,8 @@ class StreamingMagi2Wrapper:
                     out[:, h].index_add_(0, sub_toks, sub_outputs.float() * sub_wts[:, None])
                     del sub_outputs
 
+                if copy_stream is not None:
+                    copy_stream.wait_stream(torch.cuda.current_stream(dev))  # same for the last head
                 return out.to(x.dtype)
 
             moe._experts = _batched_experts
@@ -2737,6 +2742,9 @@ class StreamingMagi2Wrapper:
             else:
                 if copy_stream is not None:
                     torch.cuda.current_stream(dev).wait_stream(copy_stream)
+                    # The previous head's buffers belong to the copy stream and are freed there once the
+                    # names below are rebound: order that free after the compute work that reads them.
+                    copy_stream.wait_stream(torch.cuda.current_stream(dev))
                 gu_q, gu_sr, gu_sc, dn_q, dn_sr, dn_sc, gu_sgn, dn_sgn = cur_gpu
                 if t_idx + 1 < len(tasks):
                     next_slot = (t_idx + 1) % 2
@@ -2929,6 +2937,9 @@ class StreamingMagi2Wrapper:
                 for b in range(B):
                     clip_heads[b][h].copy_(acc_list[b].to(dtype))
                 del acc_list
+
+        if copy_stream is not None:
+            copy_stream.wait_stream(torch.cuda.current_stream(dev))  # same for the last head
 
     def _maybe_skip_moe_batch(self, hiddens_cpu: list[Tensor], ctxs: list | None = None) -> list[Tensor] | None:
         if self.cache_mode not in _CACHE_PRESETS or self._moe_first is None or self._moe_last is None:
