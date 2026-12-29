@@ -86,6 +86,49 @@ class ComfyModelTests(unittest.TestCase):
         _, _, calls = sample(20, bend=True, patch=lambda m: EasyCacheNode.execute(m, 0.5, 0.15, 0.95, False).args[0])
         self.assertLess(len(calls), 20)
 
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA required")
+    def test_model_sparse_attention_node(self):
+        from comfy_extras.nodes_sparse_attention import BlockSparseAttention
+
+        at = importlib.import_module("magi2_native_test.backend.attention")
+        torch.manual_seed(42)
+        n, video = 4099, 3900
+        q, k, v = [torch.randn(n + 5, h, 128, device="cuda", dtype=torch.bfloat16) for h in (16, 2, 2)]
+        sinks = torch.linspace(-0.5, 1.4, 16, device="cuda")
+        exact = at.grouped(q, k, v, sinks, n, "Flash H8")
+        model = cm.make_model({}, video_shift=7.0, audio_shift=3.0, top_k=8, cache_mode="Off (Exact)",
+                              attention="Default", spark_keep_percent=20.0)
+
+        def run(dense_blocks, sigma=0.5):
+            m = BlockSparseAttention.execute(
+                model, {"selection": "spark-attn", "keep_percent": 20.0}, 0.2, 1.0, dense_blocks=dense_blocks,
+                min_tokens=0).args[0]
+            options = {**m.model_options["transformer_options"], "sigmas": torch.tensor([sigma])}
+            tokens = [(var, var.set(value)) for var, value in
+                      ((at.comfy_options, options), (at.layout, (video, 0)), (at.layer_index, 39))]
+            try:
+                return at.dispatch(None)(q, k, v, sinks, n)
+            finally:
+                for var, token in tokens:
+                    var.reset(token)
+
+        def error(y, ref):
+            self.assertFalse(y[n:].any())
+            print("relative error", float((y.float() - ref.float()).norm() / ref.float().norm()))
+            return float((y.float() - ref.float()).norm() / ref.float().norm())
+
+        # the rows are summed in another order: rounding only
+        self.assertLess(error(run("39"), exact), 5e-3)  # a dense block gets the exact learned sink
+        self.assertLess(error(run("", sigma=0.999), exact), 5e-3)  # so does a step before start_percent
+        token = at.layout.set((video, 0))
+        try:
+            spark = at.grouped(q, k, v, sinks, n, "Spark")
+        finally:
+            at.layout.reset(token)
+        self.assertLess(error(run(""), spark), 5e-3)
+        # the node and our own Spark are the same computation, and it really was sparse
+        self.assertGreater(error(spark, exact), 0.1)
+
 
 if __name__ == "__main__":
     unittest.main(argv=sys.argv[:1])
