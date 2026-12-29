@@ -11,6 +11,7 @@ from typing import Callable
 import torch
 from torch import Tensor
 
+from . import expert_kernels
 from .attention import _tell_once, last_layer, without_flash
 from .card_memory import tidy
 from .head_stream import HeadStream
@@ -28,6 +29,8 @@ _H4 = ((1.0, 1.0, 1.0, -1.0), (1.0, 1.0, -1.0, 1.0), (1.0, -1.0, 1.0, 1.0), (-1.
 _HADAMARD_CACHE: dict[tuple[int, str], Tensor] = {}
 _TRITON_FAILED_DEVICES: set[str] = set()
 _SWIGLU_FALLBACK_WARNED = False
+# From this number of tokens the experts multiply in INT8; 0 = never
+INT8_EXPERTS = int(os.environ.get("MAGI2_INT8_EXPERTS", "0"))
 LARGE_VIDEO = 30_000  # tokens; 1280x720 with 5 seconds has 61,000
 
 
@@ -2157,12 +2160,8 @@ class StreamingMagi2Wrapper:
                 tasks: list[tuple[int, int, int]] = []
                 for h in active_heads:
                     base = h * E
-                    if is_vram_pack:
-                        for lo in range(0, E, epb):
-                            tasks.append((h, base + lo, base + min(lo + epb, E)))
-                    else:
-                        # Read 1 full head per I/O op (contiguous ~183 MB sequential read on NVMe!)
-                        tasks.append((h, base, base + E))
+                    # Read 1 full head per I/O op (contiguous ~183 MB sequential read on NVMe!)
+                    tasks.append((h, base, base + E))
 
                 def _fetch_task_cpu(t_idx: int, slot: int) -> dict[str, Tensor]:
                     # Wait until any prior CUDA DMA reading this slot's pinned buffer has finished!
@@ -2213,10 +2212,13 @@ class StreamingMagi2Wrapper:
                 shifted = (ids[:lH] + torch.arange(lH, device=ids.device, dtype=ids.dtype).view(-1, 1, 1) * E).flatten()
                 all_head_counts = torch.bincount(shifted, minlength=lH * E).view(lH, E).tolist()
 
+                orders: list[Tensor | None] = [None]
+
                 def _head_routing(h: int) -> tuple[Tensor, Tensor, Tensor, Tensor | None, list[int]]:
                     flat = ids[h].flatten()
                     order = torch.argsort(flat, stable=True)
                     tokens = order // moe.top_k
+                    orders[0] = order
                     weights = probs[h].flatten()[order]
                     counts = all_head_counts[h]
                     head_x = x[:, h]
@@ -2225,7 +2227,8 @@ class StreamingMagi2Wrapper:
 
                 hot_limit = max(2048, self.token_chunk * (8 if self._small_card else 32))
 
-                head_now, head_out = -1, None
+                head_now, head_out, w_gu_q, head_q = -1, None, None, None
+                int8_rows = INT8_EXPERTS and S >= INT8_EXPERTS
                 for t_idx, (h, e0, e1) in enumerate(tasks):
                     if t_idx % 4 == 0:
                         tidy(dev, wanted_gb=1.0)
@@ -2236,9 +2239,12 @@ class StreamingMagi2Wrapper:
                     if h != head_now:
                         if head_out is not None:
                             out[:, head_now] = head_out
-                        tokens = weights = head_x = head_x_rot = head_out = None  # free the last head first
+                        tokens = weights = head_x = head_x_rot = head_q = None  # free the last head first
+                        head_out = None
                         tokens, weights, head_x, head_x_rot, all_counts = _head_routing(h)
-                        head_now, head_out = h, torch.zeros(S, d, dtype=torch.float32, device=x.device)
+                        head_now = h
+                        if use_triton_now and int8_rows:
+                            head_q = expert_kernels.to_int8(head_x_rot)
                     tok_offset = sum(all_counts[:local_e0])
                     sub_counts = all_counts[local_e0:local_e1]
                     sub_tokens_n = sum(sub_counts)
@@ -2319,6 +2325,9 @@ class StreamingMagi2Wrapper:
                                 w_gu_rot = self._unpack_moe_slice(gq, gsr, gsc, gu_cb, gu_gs, is_prog, gu_prefix, e0 + lo, e0 + hi, act_rel, gu_cb16, sgn=gsn, is_qtip=is_qtip, is_qtip15=is_qtip15)
                                 w_dn_rot = self._unpack_moe_slice(dq, dsr, dsc, dn_cb, dn_gs, is_prog, dn_prefix, e0 + lo, e0 + hi, act_rel, dn_cb16, sgn=dsn, is_qtip=is_qtip, is_qtip15=is_qtip15)
 
+                                if head_q is not None:
+                                    w_gu_q = expert_kernels.to_int8(w_gu_rot)
+                                    w_gu_rot = None
                                 # Bound FP32/BF16 SwiGLU intermediates when a hot expert attracts many tokens
                                 for s_off in range(0, n_tok, hot_limit):
                                     s_end = min(s_off + hot_limit, n_tok)
@@ -2330,17 +2339,19 @@ class StreamingMagi2Wrapper:
                                             cursor += n
                                     else:
                                         s_counts = active_counts
-                                    tile_table, bm = _build_tile_table(s_counts, dev)
-                                    rows_rot = head_x_rot.index_select(0, sub_toks[rel_tok + s_off : rel_tok + s_end]).contiguous()
-                                    gu_out = _grouped_mm_triton(rows_rot, w_gu_rot, tile_table, bm)
-                                    del rows_rot
-                                    hidden = _swiglu7_fast(gu_out)
-                                    del gu_out
+                                    bm = 32 if s_end - s_off <= len(s_counts) * 32 else 64
+                                    tile_table = expert_kernels.tiles(s_counts, bm, dev)
+                                    picked = sub_toks[rel_tok + s_off : rel_tok + s_end]
+                                    if head_q is not None:
+                                        hidden = expert_kernels.gate_up_int8(
+                                            head_q[0].index_select(0, picked), head_q[1].index_select(0, picked), *w_gu_q, s_counts)
+                                    else:
+                                        hidden = expert_kernels.gate_up(head_x_rot.index_select(0, picked), w_gu_rot, s_counts)
                                     hidden_rot = rotate_groups(hidden, dn_rot).contiguous()
                                     del hidden
                                     sub_outputs[rel_tok + s_off : rel_tok + s_end] = _grouped_mm_triton(hidden_rot, w_dn_rot, tile_table, bm)
                                     del hidden_rot, tile_table
-                                del w_gu_rot, w_dn_rot
+                                w_gu_rot = w_dn_rot = w_gu_q = None
                                 rel_tok += n_tok
                         except torch.cuda.OutOfMemoryError:
                             raise
@@ -2402,6 +2413,11 @@ class StreamingMagi2Wrapper:
                                     start += n
                             del w_gu, w_dn
 
+                    if use_triton_now:  # one kernel, straight into the result
+                        expert_kernels.weighted_sum(sub_outputs, orders[0], probs[h], out[:, h])
+                        del sub_outputs
+                        continue
+                    head_out = torch.zeros(S, d, dtype=torch.float32, device=x.device)
                     for lo in range(0, sub_tokens_n, 1 << 19):  # FP32 copies of a long video would take GBs
                         part = slice(lo, lo + (1 << 19))
                         head_out.index_add_(0, sub_toks[part], sub_outputs[part].float() * sub_wts[part, None])
