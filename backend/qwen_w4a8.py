@@ -94,6 +94,7 @@ class W4A8JointTextEncoder:
             FEATURE_LAYER,
             JointTextEncoder,
             check_transformers,
+            ensure_processor_chat_template,
         )
 
         check_transformers(transformers.__version__)
@@ -106,6 +107,7 @@ class W4A8JointTextEncoder:
 
         tok_dir = str(Path(tokenizer_dir).expanduser().resolve())
         self.processor = AutoProcessor.from_pretrained(tok_dir, local_files_only=True)
+        ensure_processor_chat_template(self.processor, tok_dir)
         cfg = AutoConfig.from_pretrained(tok_dir, local_files_only=True)
         text_cfg = cfg.text_config
         if text_cfg.num_hidden_layers != 64 or text_cfg.hidden_size != FEATURE_DIM:
