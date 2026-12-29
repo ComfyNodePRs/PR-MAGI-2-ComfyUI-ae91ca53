@@ -1,6 +1,7 @@
 """Optional MAGI-2 attention kernels with per-head softmax sinks."""
 from contextvars import ContextVar
 from functools import wraps
+from importlib.util import find_spec
 
 import torch
 
@@ -9,7 +10,10 @@ backend = ContextVar("magi2_attention", default="Default")
 layout = ContextVar("magi2_attention_layout", default=None)
 
 BLOCK = 64
-SPARK_KEEP = 0.2  # part of the key blocks every query block reads exactly
+# part of the key blocks every Spark query block reads exactly
+spark_keep = ContextVar("magi2_spark_keep", default=0.2)
+# whether the running layer is the last one, where Spark's error is highest
+last_layer = ContextVar("magi2_last_layer", default=False)
 
 
 def dispatch(original):
@@ -18,6 +22,8 @@ def dispatch(original):
         mode = backend.get()
         if mode == "Default" or not valid:
             return original(q, k, v, sinks, valid, *args, **kwargs)
+        if mode == "Spark" and last_layer.get():
+            mode = "SageAttention" if find_spec("sageattention") else "Flash H8"
         return grouped(q, k, v, sinks, valid, mode)
     return attention
 
@@ -106,7 +112,7 @@ def grouped(q, k, v, sinks, valid, mode, tau=-4.0):
             def arrange(t):
                 return torch.nn.functional.pad(t.index_select(1, order), (0, 0, 1, 0)).transpose(0, 1)[None].contiguous()
             blocks = [0, exact // BLOCK]
-            y = ck.sol_attn(arrange(x), arrange(keys), arrange(values), topk_ratio=SPARK_KEEP,
+            y = ck.sol_attn(arrange(x), arrange(keys), arrange(values), topk_ratio=spark_keep.get(),
                             sink_blocks=blocks, sink_q=blocks, key_order_from=exact)
             out[order, lo:hi] = y[0, 1:]
             continue

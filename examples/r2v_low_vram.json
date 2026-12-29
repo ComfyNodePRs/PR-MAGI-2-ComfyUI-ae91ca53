@@ -384,7 +384,8 @@
         3.0,
         "Default",
         false,
-        0
+        0,
+        20.0
       ],
       "color": "#3c2f4d",
       "bgcolor": "#292036"

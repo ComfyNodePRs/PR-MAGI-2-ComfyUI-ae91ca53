@@ -59,7 +59,8 @@
       "audio_shift": 3.0,
       "attention_backend": "Default",
       "save_resume_checkpoint": false,
-      "preview_step": 0
+      "preview_step": 0,
+      "spark_keep_percent": 20.0
     }
   },
   "5": {

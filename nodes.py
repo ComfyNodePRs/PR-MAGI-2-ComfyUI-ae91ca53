@@ -394,6 +394,10 @@ class MAGI2W4A8Sampler:
                     "default": 0, "min": 0, "max": 64,
                     "tooltip": "Render a live ComfyUI preview starting at this step (e.g. 5 or 6) and every 2 steps after, so bad seeds can be cancelled early. 0 disables.",
                 }),
+                "spark_keep_percent": ("FLOAT", {
+                    "default": 20.0, "min": 5.0, "max": 95.0, "step": 5.0,
+                    "tooltip": "Only for attention_backend Spark: percent of the video blocks read exactly. Higher is closer to full attention and slower.",
+                }),
             },
         }
 
@@ -427,6 +431,7 @@ class MAGI2W4A8Sampler:
         attention_backend="Default",
         save_resume_checkpoint: bool = False,
         preview_step: int = 0,
+        spark_keep_percent: float = 20.0,
     ):
         from .backend.pipeline import sample_latents
 
@@ -458,6 +463,7 @@ class MAGI2W4A8Sampler:
                 attention_backend=attention_backend,
                 save_resume_checkpoint=bool(save_resume_checkpoint),
                 preview_step=int(preview_step),
+                spark_keep_percent=float(spark_keep_percent),
             ),
         )
 

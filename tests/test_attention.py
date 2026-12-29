@@ -1,10 +1,11 @@
 import importlib.util
 import math
 import unittest
+import unittest.mock
 
 import torch
 
-from backend.attention import _sol_attn_available, _spark_order, backend, dispatch, grouped, layout
+from backend.attention import _sol_attn_available, _spark_order, backend, dispatch, grouped, last_layer, layout, spark_keep
 
 
 def sol_sparse_available(q):
@@ -52,10 +53,23 @@ class AttentionTests(unittest.TestCase):
         self.assertEqual(sorted(rows.tolist()), list(range(300)))
         self.assertEqual(exact, 128)
 
+    def test_spark_leaves_the_last_layer_to_another_kernel(self):
+        used = []
+        mode, last = backend.set("Spark"), last_layer.set(False)
+        try:
+            with unittest.mock.patch("backend.attention.grouped", lambda *args: used.append(args[-1])):
+                run = dispatch(None)
+                run(None, None, None, None, 1)
+                last_layer.set(True)
+                run(None, None, None, None, 1)
+        finally:
+            last_layer.reset(last)
+            backend.reset(mode)
+        self.assertEqual(used[0], "Spark")
+        self.assertIn(used[1], ("SageAttention", "Flash H8"))
+
     @unittest.skipUnless(torch.cuda.is_available(), "CUDA required")
     def test_spark_matches_dense_when_it_keeps_almost_everything(self):
-        import backend.attention as module
-
         torch.manual_seed(42)
         n = 4099
         q, k, v = [torch.randn(n + 5, h, 128, device="cuda", dtype=torch.bfloat16) for h in (16, 2, 2)]
@@ -63,12 +77,11 @@ class AttentionTests(unittest.TestCase):
             self.skipTest("this comfy_kitchen or GPU has no Spark kernel")
         sinks = torch.linspace(-0.5, 1.4, 16, device="cuda")
         ref = grouped(q, k, v, sinks, n, "Flash H8")
-        keep, token = module.SPARK_KEEP, layout.set((3900, 0))
+        keep, token = spark_keep.set(0.95), layout.set((3900, 0))
         try:
-            module.SPARK_KEEP = 0.95
             y = grouped(q, k, v, sinks, n, "Spark")
         finally:
-            module.SPARK_KEEP = keep
+            spark_keep.reset(keep)
             layout.reset(token)
         self.assertFalse(y[n:].any())
         def error(rows):

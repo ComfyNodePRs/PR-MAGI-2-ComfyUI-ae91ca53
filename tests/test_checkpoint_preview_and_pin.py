@@ -172,9 +172,10 @@ def test_nodes_sampler_optional_inputs() -> None:
     cls = pkg.NODE_CLASS_MAPPINGS["MAGI2W4A8Sampler"]
     opt = cls.INPUT_TYPES()["optional"]
     keys = list(opt.keys())
-    assert keys[-2:] == ["save_resume_checkpoint", "preview_step"], f"Unexpected tail keys: {keys[-4:]}"
+    assert keys[-3:] == ["save_resume_checkpoint", "preview_step", "spark_keep_percent"], f"Unexpected tail keys: {keys[-4:]}"
     assert opt["save_resume_checkpoint"][1]["default"] is False
     assert opt["preview_step"][1]["default"] == 0
+    assert opt["spark_keep_percent"][1]["default"] == 20.0
     print("[PASS] MAGI2W4A8Sampler optional inputs backward-compatible")
 
 

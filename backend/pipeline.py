@@ -1058,6 +1058,7 @@ def sample_latents(
     preview_step: int = 0,
     checkpoint_dir: str | Path | None = None,
     preview_cb: Callable | None = None,
+    spark_keep_percent: float = 20.0,
 ) -> dict:
     """Run joint video + stereo audio denoising with layer-streamed W4A8 MAGI-2."""
     code_dir: Path = model_bundle["code_dir"]
@@ -1197,8 +1198,10 @@ def sample_latents(
     seq_lens = [s.valid for s in seqs_unique]
     tok_desc = str(seq_lens[0]) if len(set(seq_lens)) == 1 else f"{min(seq_lens)}-{max(seq_lens)} (var)"
     print(f"[MAGI2-W4A8] Denoising {tok_desc} tokens (batch={batch_n}, prompts={len(seqs_unique)}) ...", flush=True)
-    from .attention import backend, layout
+    from .attention import backend, layout, spark_keep
     attention_token = backend.set(attention_backend)
+    spark_token = spark_keep.set(float(spark_keep_percent) / 100)
+    attention_label = f"Spark (keep {float(spark_keep_percent):g}%)" if attention_backend == "Spark" else attention_backend
     seq0 = clip_seqs[0]
     layout_token = layout.set((seq0.V, seq0.valid - seq0.V - seq0.A - prompt_texts[clip_prompt_idx[0]].shape[0]))
     ckpt_path: Path | None = None
@@ -1208,12 +1211,12 @@ def sample_latents(
             prompt_texts, first_frame, cache_mode, checkpoint_dir=checkpoint_dir,
             video_shift=float(video_shift), audio_shift=float(audio_shift),
             sampler_name=sampler_name, scheduler=scheduler, top_k=int(top_k),
-            attention_backend=attention_backend, ref_latents=ref_latents,
+            attention_backend=attention_label, ref_latents=ref_latents,
             loras=model_bundle.get("loras"),
         )
     preview_out_dir: Path | None = Path(checkpoint_dir) if checkpoint_dir else (ckpt_path.parent if ckpt_path is not None else None)
     try:
-        print(f"[MAGI2-W4A8] Attention: {attention_backend}", flush=True)
+        print(f"[MAGI2-W4A8] Attention: {attention_label}", flush=True)
         if use_official_euler and batch_n == 1:
             from .native.sampling import _shift
 
@@ -1518,6 +1521,7 @@ def sample_latents(
     finally:
         backend.reset(attention_token)
         layout.reset(layout_token)
+        spark_keep.reset(spark_token)
         wrapper.close()
         del clip_seqs, seqs_unique, model, wrapper
         free_memory(device, unload_models=False)
