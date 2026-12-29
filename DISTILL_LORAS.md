@@ -1,0 +1,60 @@
+# MAGI-2 Few-Step Distillation LoRAs (4–6 Steps) — LatentFlow True DMD2
+
+Accelerate **MAGI-2 (482B MoE)** generation by **`2.7×–4×`** (`16 steps → 6 or 4 steps`) with **[LatentFlow](https://github.com/alisson-anjos/LatentFlow)** **True DMD2** (Distribution Matching Distillation v2) — sharp hands, natural textures, synchronized stereo audio, and **zero blurry MSE Reflow artifacts**.
+
+- **LoRA Weights (Hugging Face):** [`Alissonerdx/MAGI-2-ComfyUI/loras/`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/tree/main/loras)
+- **Compatible With:** **All** MAGI-2 quantizations (`QTIP 2-bit`, `W4A8`, `lf-ternary`, `lf-2bit`, `lf-24bit`) and T2V / I2V / R2V workflows
+- **Training Engine:** **[LatentFlow](https://github.com/alisson-anjos/LatentFlow)**
+
+---
+
+## Available Checkpoints (`loras/`)
+
+| File | Size | Rank / Alpha | Recommended Steps | Strength | Status |
+| --- | ---: | :---: | :---: | :---: | --- |
+| [`magi2_dmd2_4step_preview_g0050.safetensors`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/loras/magi2_dmd2_4step_preview_g0050.safetensors) | `176 MB` | `32 / 32` | **`6`** *(best quality)* or **`4`** *(fastest)* | `1.0` | **LIVE Preview** *(Phase 2 `g0065 → g0161` training on 500 3-part prompts + AudioAnchor!)* |
+
+---
+
+## Verified Side-by-Side Comparison (RTX 5090, `QTIP 2-bit`, `640×352`, `5.0s`, `seed=77`)
+
+> Prompt: *Barista pouring steamed milk from a metal pitcher into a ceramic cup to create intricate rosetta latte art, warm morning light, gentle steam, crisp fingers, soft cafe ambience.*
+
+| Run | Steps | Peak VRAM | Sharpness (Laplacian) | Audio (RMS / Peak) | Result |
+| --- | :---: | ---: | ---: | ---: | --- |
+| **Baseline (NO LoRA)** | `4` | `21.2 GiB` | `48.5` | `-49.8 / -30.4 dB` | [MP4](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/dmd2_barista_4s_nolora.mp4) |
+| **DMD2 `g0050` (Preview)** | **`4`** | `21.2 GiB` | **`71.4` (`+47%`)** | `-46.7 / -27.4 dB` | [MP4](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/dmd2_barista_4s_dmd2.mp4) |
+| **DMD2 `g0050` (Preview)** | **`6`** | `21.2 GiB` | **`104.1` (`+115%`)** | **`-46.5 / -25.4 dB`** | [MP4](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/dmd2_barista_6s_dmd2.mp4) |
+
+<p align="center">
+  <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/compare_dmd2_g0050_barista.mp4"><img src="assets/samples/compare_dmd2_g0050_barista.jpg" width="95%" alt="MAGI-2 DMD2 g0050 Barista Comparison: 4 steps No LoRA vs 4 steps DMD2 vs 6 steps DMD2" /></a><br />
+  <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/compare_dmd2_g0050_barista.mp4"><strong>Play 3-Way Comparison with Audio (HF)</strong></a>
+</p>
+
+*Note: On a 32 GB RTX 5090 with warm cache, each step takes ~28–32s at `640×352` — so **4 steps ≈ ~2 min** and **6 steps ≈ ~3 min** (vs ~9–10 min at 16 steps).*
+
+---
+
+## Quick Download & ComfyUI Setup
+
+```bash
+# Download straight into ComfyUI/models/loras/
+hf download Alissonerdx/MAGI-2-ComfyUI loras/magi2_dmd2_4step_preview_g0050.safetensors \
+  --local-dir ComfyUI/models/loras
+```
+
+*(Note: `hf download` keeps the `loras/` subfolder, so move the `.safetensors` into `ComfyUI/models/loras/` — or into `ComfyUI/models/magi2/loras/` — and restart ComfyUI.)*
+
+**Wiring in ComfyUI:**
+1. **`MAGI-2 · Load Model`** → connect `model` output into **`MAGI-2 · Load LoRA`**.
+2. In **`MAGI-2 · Load LoRA`**, select `magi2_dmd2_4step_preview_g0050.safetensors` with **`strength = 1.0`**.
+3. Connect its `model` output into **`MAGI-2 · Sampler`** with:
+   - **`steps = 6`** *(recommended)* or **`steps = 4`** *(fastest)*
+   - **`sampler_name = euler`**, **`scheduler = magi2_shifted`** (`video_shift = 7.0`, `audio_shift = 3.0`)
+
+---
+
+## Why True DMD2 (Not Reflow)?
+
+- Earlier MSE Reflow distillation averaged multiple ODE trajectories and blurred fine textures (`sharpness 47.5 / 69.1` vs `106.4` at 16 steps, with floating-arm artifacts).
+- **[LatentFlow](https://github.com/alisson-anjos/LatentFlow) True DMD2** matches the frozen MAGI-2 teacher score directly via a dynamic fake-score LoRA (`F_phi`), fresh Gaussian noise every step, Self-Forcing 1-step backward truncation, `rank=32` adapters on all attention & shared FFN projections (`160` modules), and **AudioAnchor** weighting on low-noise audio steps.
