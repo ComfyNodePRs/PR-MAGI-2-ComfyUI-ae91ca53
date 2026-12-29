@@ -287,10 +287,6 @@ def _alloc_exact_pinned_u8(nbytes: int, pin_memory: bool = True) -> torch.Tensor
                 )
                 if ptr and ptr != _MMAP_MAP_FAILED:
                     ptr_int = int(ptr)
-                    try:
-                        libc.madvise(ctypes.c_void_p(ptr_int), ctypes.c_size_t(alloc_bytes), _MMAP_MADV_HUGEPAGE)
-                    except Exception:
-                        pass
                     torch.cuda.current_device()
                     err = int(cudart.cudaHostRegister(ctypes.c_void_p(ptr_int), ctypes.c_size_t(alloc_bytes), 0))
                     if err == 0:

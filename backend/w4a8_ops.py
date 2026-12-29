@@ -417,6 +417,22 @@ if triton is not None:
         tl.store(Out + i, v.to(tl.bfloat16), mask=i < count)
 
 
+_SM89_CACHE: dict[int, bool] = {}
+
+
+def _triton_safe_sr(sr: Tensor) -> Tensor:
+    """Upcast FP8 E4M3 group scales to FP32 on GPUs older than SM 8.9 (Ampere lacks fp8e4nv in Triton)."""
+    if sr.dtype == torch.float8_e4m3fn and sr.is_cuda:
+        idx = sr.device.index if sr.device.index is not None else 0
+        has_fp8 = _SM89_CACHE.get(idx)
+        if has_fp8 is None:
+            has_fp8 = torch.cuda.get_device_capability(sr.device) >= (8, 9)
+            _SM89_CACHE[idx] = has_fp8
+        if not has_fp8:
+            return sr.to(torch.float32).contiguous()
+    return sr.contiguous()
+
+
 def _unpack_w4a8_rotated_triton(
     q: Tensor, sr: Tensor, sc: Tensor, cb: Tensor, group_size: int = 16, out: Tensor | None = None
 ) -> Tensor:
@@ -430,7 +446,7 @@ def _unpack_w4a8_rotated_triton(
     block_b = 128 if k_half >= 128 else 64
     grid = (b_dim, n_dim, triton.cdiv(k_half, block_b))
     _unpack_w4a8_rotated_kernel[grid](
-        q.view(torch.uint8).contiguous(), sr.contiguous(), sc.contiguous(), cb.contiguous(), out,
+        q.view(torch.uint8).contiguous(), _triton_safe_sr(sr), sc.contiguous(), cb.contiguous(), out,
         N=n_dim, K_HALF=k_half, N_GROUPS=n_groups, GROUP_HALF=group_half, BLOCK_B=block_b,
         num_warps=4,
     )
@@ -497,7 +513,7 @@ def _unpack_prog_w2_rotated_triton(
     block_b = 128 if k_q >= 128 else 64
     grid = (b_dim, n_dim, triton.cdiv(k_q, block_b))
     _unpack_prog_w2_rotated_kernel[grid](
-        b2.view(torch.uint8).contiguous(), sr.contiguous(), sc.contiguous(), cb2.contiguous(), out,
+        b2.view(torch.uint8).contiguous(), _triton_safe_sr(sr), sc.contiguous(), cb2.contiguous(), out,
         N=n_dim, K_QUARTER=k_q, N_GROUPS=n_groups, GROUP_QUARTER=group_q, BLOCK_B=block_b,
         num_warps=4,
     )
@@ -518,7 +534,7 @@ def _unpack_prog_w24_full_triton(
     grid = (b_dim, n_dim, triton.cdiv(k_q, block_b))
     _unpack_prog_w24_full_kernel[grid](
         b2.view(torch.uint8).contiguous(), r2.view(torch.uint8).contiguous(),
-        sr.contiguous(), sc.contiguous(), cb16.contiguous(), out,
+        _triton_safe_sr(sr), sc.contiguous(), cb16.contiguous(), out,
         N=n_dim, K_QUARTER=k_q, N_GROUPS=n_groups, GROUP_QUARTER=group_q, BLOCK_B=block_b,
         num_warps=4,
     )
@@ -539,7 +555,7 @@ def _unpack_quip_e8p_rotated_triton(
     grid = (b_dim, n_dim, triton.cdiv(k_oct, block_o))
     _unpack_quip_e8p_rotated_kernel[grid](
         idx.view(torch.uint8).contiguous(), signs.view(torch.uint8).contiguous(),
-        sr.contiguous(), sc.contiguous(), cb_e8p.contiguous(), out,
+        _triton_safe_sr(sr), sc.contiguous(), cb_e8p.contiguous(), out,
         N=n_dim, K_OCT=k_oct, N_GROUPS=n_groups, GROUP_OCT=group_oct, BLOCK_O=block_o,
         num_warps=4,
     )
@@ -581,7 +597,7 @@ def _unpack_qtip_rotated_triton(
     grid = (n_total, triton.cdiv(nb, block_bytes))
     _unpack_qtip_rotated_kernel[grid](
         packed.view(torch.uint8).contiguous(),
-        sr.contiguous(),
+        _triton_safe_sr(sr),
         sc.contiguous(),
         lut.contiguous(),
         out,
@@ -624,7 +640,7 @@ def _unpack_1bit_rotated_triton(
     grid = (n_total, triton.cdiv(nb, block_bytes))
     _unpack_1bit_rotated_kernel[grid](
         packed.view(torch.uint8).contiguous(),
-        sr.contiguous(),
+        _triton_safe_sr(sr),
         sc.contiguous(),
         out,
         n_total,

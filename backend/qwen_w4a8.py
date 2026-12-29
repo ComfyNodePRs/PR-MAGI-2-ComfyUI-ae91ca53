@@ -356,7 +356,7 @@ class W4A8JointTextEncoder:
             position_ids=positions,
             attention_mask=inputs["attention_mask"],
             use_cache=False,
-            output_hidden_states=[self.feature_layer],
+            output_hidden_states=True,
         )
         feature = result.hidden_states[-3][0, prompt_start:].to(device="cpu", dtype=torch.bfloat16)
         if not torch.isfinite(feature).all():

@@ -89,3 +89,50 @@ def test_processor_chat_template_fallback(tmp_path):
     proc3 = SimpleNamespace(chat_template=None, tokenizer=SimpleNamespace(chat_template=None))
     with pytest.raises(ValueError, match="Qwen/Qwen3.5-27B"):
         ensure_processor_chat_template(proc3, empty_dir)
+
+
+def test_text_encoder_requests_all_hidden_states():
+    """transformers 5.27+ fills unrequested indices with None when output_hidden_states is a list."""
+    for rel in ("backend/qwen_w4a8.py", "backend/native/text_encoder.py"):
+        src = (ROOT / rel).read_text(encoding="utf-8")
+        assert "output_hidden_states=True" in src, rel
+        assert not re.search(r"output_hidden_states\s*=\s*\[", src), rel
+
+
+def test_linux_exact_pin_avoids_madv_hugepage():
+    """MADV_HUGEPAGE before cudaHostRegister can stall Linux pinning by ~85x (41.6s -> 0.49s)."""
+    src = (ROOT / "backend" / "pread_safetensors.py").read_text(encoding="utf-8")
+    assert "libc.madvise(" not in src or "_MMAP_MADV_HUGEPAGE" not in src.split("def _alloc_exact_pinned_u8", 1)[1].split("def ", 1)[0]
+
+
+def test_triton_safe_sr_upcasts_fp8_on_ampere(monkeypatch):
+    """Ampere (sm_80/sm_86) lacks fp8e4nv in Triton, so group scales upcast to fp32 bit-exactly."""
+    from types import SimpleNamespace
+    import torch
+    from backend import progressive_experts as pe
+    from backend import w4a8_ops as wo
+
+    class _FakeCudaTensor:
+        def __init__(self, t, idx=0):
+            self._t = t
+            self.dtype = t.dtype
+            self.is_cuda = True
+            self.device = SimpleNamespace(index=idx)
+
+        def to(self, dtype):
+            return _FakeCudaTensor(self._t.to(dtype), self.device.index)
+
+        def contiguous(self):
+            return self
+
+    base = torch.ones(4, dtype=torch.float32).to(torch.float8_e4m3fn)
+    for mod in (pe, wo):
+        mod._SM89_CACHE.clear()
+        monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _dev: (8, 6))
+        out_3090 = mod._triton_safe_sr(_FakeCudaTensor(base, idx=0))
+        assert out_3090.dtype == torch.float32, mod.__name__
+        mod._SM89_CACHE.clear()
+        monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _dev: (8, 9))
+        out_4090 = mod._triton_safe_sr(_FakeCudaTensor(base, idx=0))
+        assert out_4090.dtype == torch.float8_e4m3fn, mod.__name__
+        mod._SM89_CACHE.clear()

@@ -278,6 +278,22 @@ if triton is not None:
         tl.store(OUT_ptr + r64 * k_orig + col, (v2 * s2 + vr * sr).to(tl.bfloat16), mask=mask)
 
 
+_SM89_CACHE: dict[int, bool] = {}
+
+
+def _triton_safe_sr(sr: Tensor) -> Tensor:
+    """Upcast FP8 E4M3 group scales to FP32 on GPUs older than SM 8.9 (Ampere lacks fp8e4nv in Triton)."""
+    if sr.dtype == torch.float8_e4m3fn and sr.is_cuda:
+        idx = sr.device.index if sr.device.index is not None else 0
+        has_fp8 = _SM89_CACHE.get(idx)
+        if has_fp8 is None:
+            has_fp8 = torch.cuda.get_device_capability(sr.device) >= (8, 9)
+            _SM89_CACHE[idx] = has_fp8
+        if not has_fp8:
+            return sr.to(torch.float32).contiguous()
+    return sr.contiguous()
+
+
 def unpack_lf_ternary(pk: Tensor, sr_f8: Tensor, sc_f32: Tensor, k_orig: int, gs: int = GS_DEFAULT) -> Tensor:
     if triton is None or not pk.is_cuda:
         return _unpack_lf_ternary_ref(pk, sr_f8, sc_f32, k_orig, gs)
@@ -286,7 +302,7 @@ def unpack_lf_ternary(pk: Tensor, sr_f8: Tensor, sc_f32: Tensor, k_orig: int, gs
     out = torch.empty((*pk.shape[:-1], k_orig), device=pk.device, dtype=torch.bfloat16)
     block_k = 512 if k_orig >= 512 else 256
     _unpack_lf_ternary_batch_kernel[(n_rows, triton.cdiv(k_orig, block_k))](
-        pk, sr_f8, sc_f32, out, n_rows, K_FIVE=k_five, K_ORIG=k_orig, GS=gs, BLOCK_K=block_k, num_warps=4,
+        pk, _triton_safe_sr(sr_f8), sc_f32, out, n_rows, K_FIVE=k_five, K_ORIG=k_orig, GS=gs, BLOCK_K=block_k, num_warps=4,
     )
     return out
 
@@ -300,7 +316,7 @@ def unpack_lf_1bit(pk: Tensor, sr_f8: Tensor, sc_f32: Tensor, gs: int = GS_DEFAU
     out = torch.empty((*pk.shape[:-1], k), device=pk.device, dtype=torch.bfloat16)
     block_k = 512 if k >= 512 else 256
     _unpack_lf_1bit_batch_kernel[(n_rows, triton.cdiv(k, block_k))](
-        pk, sr_f8, sc_f32, out, n_rows, K_EIGHT=k_eight, GS=gs, BLOCK_K=block_k, num_warps=4,
+        pk, _triton_safe_sr(sr_f8), sc_f32, out, n_rows, K_EIGHT=k_eight, GS=gs, BLOCK_K=block_k, num_warps=4,
     )
     return out
 
@@ -314,7 +330,7 @@ def unpack_lf_2bit(pk: Tensor, sr_f8: Tensor, sc_f32: Tensor, gs: int = GS_DEFAU
     out = torch.empty((*pk.shape[:-1], k), device=pk.device, dtype=torch.bfloat16)
     block_k = 512 if k >= 512 else 256
     _unpack_lf_2bit_batch_kernel[(n_rows, triton.cdiv(k, block_k))](
-        pk, sr_f8, sc_f32, out, n_rows, K_QUARTER=k_q, GS=gs, BLOCK_K=block_k, num_warps=4,
+        pk, _triton_safe_sr(sr_f8), sc_f32, out, n_rows, K_QUARTER=k_q, GS=gs, BLOCK_K=block_k, num_warps=4,
     )
     return out
 
@@ -332,7 +348,7 @@ def unpack_lf_4bit(
     out = torch.empty((*pk2.shape[:-1], k), device=pk2.device, dtype=torch.bfloat16)
     block_k = 512 if k >= 512 else 256
     _unpack_lf_4bit_batch_kernel[(n_rows, triton.cdiv(k, block_k))](
-        pk2, sr2, sc2, pkr, srr, scr, out, n_rows, K_QUARTER=k_q, GS=gs, BLOCK_K=block_k, num_warps=4,
+        pk2, _triton_safe_sr(sr2), sc2, pkr, _triton_safe_sr(srr), scr, out, n_rows, K_QUARTER=k_q, GS=gs, BLOCK_K=block_k, num_warps=4,
     )
     return out
 
