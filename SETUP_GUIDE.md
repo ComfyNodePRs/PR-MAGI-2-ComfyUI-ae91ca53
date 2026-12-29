@@ -99,10 +99,4 @@ hf download earlab/EAR_VAE --include "pretrained_weight/ear_vae_44k.pyt" "*.json
 hf download Wan-AI/Wan2.2-TI2V-5B Wan2.2_VAE.pth --local-dir models/vae
 ```
 
-### QTIP-1.5-Mix
-
-Use this in place of the first command above, then run the others:
-
-```bash
-hf download Alissonerdx/MAGI-2-ComfyUI --include "qtip_15_mix_sharded/*" "audio_latent_stats.safetensors" --local-dir models/diffusion_models
-```
+For another version, replace `qtip_2bit_sharded` in the first command, for example with `qtip_15_mix_sharded` or `w4a8_sharded`.
