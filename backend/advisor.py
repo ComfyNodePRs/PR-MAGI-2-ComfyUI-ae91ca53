@@ -360,7 +360,7 @@ def recommend_config(
         f"MAGI-2 Hardware Advisor — {hw.get('gpu_name', 'GPU')} ({vram_gb:.1f} GiB VRAM | {ram_total:.0f} GiB RAM)",
         f"Goal: {goal}",
         f"Recommended Quant: {picked_quant} [{storage_mode}]",
-        f"Load Model: ram_gb={ram_gb:g}, vram_preset={vram_preset}, direct_io=True, prefetch=True",
+        f"Load Model: ram_gb=0 (automatic, {ram_gb:g} GB now), vram_preset={vram_preset}, direct_io=True, prefetch=True",
         f"Sampler: {width}x{height}, steps={steps} (DMD2 109 MB g0042) | 16 (no LoRA), attention={attention_backend}, v_shift=7.0, a_shift=3.0",
         f"Decode: tile_size={tile_size} (automatic)",
         f"Download: {qinfo['download_cmd']}",
@@ -369,6 +369,56 @@ def recommend_config(
         lines.append("Warnings:")
         for w in warnings:
             lines.append(f"  - {w}")
+    rec["summary_text"] = "\n".join(lines)
+    return rec
+
+
+def _installed_model(folder: str) -> Path | None:
+    """The folder of an installed model: the one that was asked for, or the first."""
+    from .paths import discover_models
+
+    found = discover_models("model")
+    for name, path in found.items():
+        if folder and folder in name:
+            return path
+    return next(iter(found.values()), None)
+
+
+def with_estimate(hw: dict[str, Any], rec: dict[str, Any], width: int = 0, height: int = 0, seconds: float = 0.0, fps: float = 0.0) -> dict[str, Any]:
+    """``rec`` for the video that was asked for, with the time it takes on this PC. 0 keeps the recommended value."""
+    from . import speed
+
+    width, height = int(width) // 16 * 16 or rec["width"], int(height) // 16 * 16 or rec["height"]
+    seconds, fps = float(seconds) or 5.0, float(fps) or 12.5
+    measured = speed.saved()
+    vram_free = max(0.0, float(hw.get("vram_gb", 0.0)) - 1.5)  # the desktop and other programs
+    can_run = speed.attentions()
+    kept = [a for a in dict.fromkeys(["Default", *can_run]) if a in speed.SQUARE]
+    options = [
+        speed.estimate(width, height, seconds, fps, rec["steps"], a, rec["quant_folder"], rec["quant_size_gb"], vram_free, rec["ram_gb"], measured)
+        for a in kept
+    ]
+    best = options[0]
+    # In long videos the default attention takes most of the time. SageAttention is the fast one with full attention.
+    sage = next((o for o in options if o["attention"] == "SageAttention"), None)
+    if sage is not None and sage["tokens"] > 60000:
+        best = sage
+        rec["attention_backend"] = "SageAttention"
+    rec.update(width=width, height=height, video_seconds=seconds, fps=fps, estimate=best, estimates=options, speed=measured)
+    warnings = rec["warnings"]
+    if vram_free > 0 and not best["fits"]:
+        warnings.append(f"This video needs about {best['vram_needed_gb']:.0f} GB on the card. At {width}x{height}, about {best['longest_seconds']:g} s fit.")
+    disk = float(measured.get("disk_gb_s") or 0.0)
+    if 0.0 < disk < 2.0:
+        warnings.append(f"The disk with the models reads {disk:g} GB/s. An NVMe SSD makes every step much faster.")
+    lines = [
+        f"Sampler: {width}x{height}, steps={rec['steps']} with LoRA | 16 without, attention={rec['attention_backend']}, v_shift=7.0, a_shift=3.0"
+        if line.startswith("Sampler:") else line for line in rec["summary_text"].split("\n")
+    ]
+    where = "measured on this PC" if best["from_runs"] else "estimate" if best["measured"] else "rough estimate, press Measure Speed"
+    lines.insert(2, f"Video: {width}x{height}, {seconds:g} s at {fps:g} fps -> about {speed.words(best['seconds'])} ({where})")
+    if disk:
+        lines.insert(2, f"Speed: disk {disk:g} GB/s, card {float(measured.get('card_tflops') or 0):g} TFLOPS")
     rec["summary_text"] = "\n".join(lines)
     return rec
 
@@ -389,6 +439,21 @@ def register_routes() -> None:
         if server is None:
             return
         routes = server.routes
+
+        @routes.post("/magi2/measure_speed")
+        async def _speed_handler(request):
+            import asyncio
+
+            from . import speed
+
+            if server.prompt_queue.get_tasks_remaining() > 0:  # both the video and the result would suffer
+                return web.json_response({"error": "A workflow is running. Measure when the queue is empty."}, status=409)
+            model = _installed_model(request.rel_url.query.get("folder", ""))
+            try:
+                row = await asyncio.get_running_loop().run_in_executor(None, speed.measure, model)
+            except Exception as exc:
+                return web.json_response({"error": f"{type(exc).__name__}: {exc}"}, status=500)
+            return web.json_response(row)
 
         @routes.get("/magi2/hardware_advisor")
         async def _advisor_handler(request):
@@ -411,6 +476,14 @@ def register_routes() -> None:
             goal = q.get("goal", GOALS[0])
             model_choice = q.get("model_choice", MODEL_CHOICES[0])
             rec = recommend_config(hw, goal=goal, model_choice=model_choice)
+
+            def number(name: str) -> float:
+                try:
+                    return max(0.0, float(q.get(name, 0) or 0))
+                except ValueError:
+                    return 0.0
+
+            rec = with_estimate(hw, rec, int(number("width")), int(number("height")), number("seconds"), number("fps"))
             return web.json_response({"hardware": hw, "recommendation": rec})
 
         _ROUTES_REGISTERED = True

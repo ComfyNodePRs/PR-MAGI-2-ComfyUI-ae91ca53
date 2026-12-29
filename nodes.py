@@ -1345,7 +1345,7 @@ class MAGI2Sampler:
         if sampler is None and sigmas is None and ref_latents is None and not save_resume_checkpoint:
             times.record(
                 os.path.basename(str(model["model_path"])), str(speed_mode),
-                times.tokens(width, height, seconds, fps), clips, int(steps), elapsed,
+                times.tokens(width, height, seconds, fps), clips, int(steps), elapsed, str(attention_backend),
             )
         report = (
             f"Sampled {batch_size} clip(s) {width}x{height} @ {fps:g}fps ({steps} steps, speed_mode={speed_mode}, "
@@ -1479,6 +1479,22 @@ class MAGI2HardwareAdvisor:
                     "default": 0.0, "min": 0.0, "max": 2048.0, "step": 4.0, "advanced": True,
                     "tooltip": "Leave 0 to auto-detect your system RAM, or enter another RAM size to preview recommendations.",
                 }),
+                "width": ("INT", {
+                    "default": 0, "min": 0, "max": 4096, "step": 16,
+                    "tooltip": "Width of the video you want. The panel shows how long it takes on this PC. 0 = the size recommended for the goal.",
+                }),
+                "height": ("INT", {
+                    "default": 0, "min": 0, "max": 4096, "step": 16,
+                    "tooltip": "Height of the video you want. 0 = the size recommended for the goal.",
+                }),
+                "seconds": ("FLOAT", {
+                    "default": 0.0, "min": 0.0, "max": 30.0, "step": 0.5,
+                    "tooltip": "Length of the video you want. 0 = the value in Empty Latent.",
+                }),
+                "fps": ("FLOAT", {
+                    "default": 0.0, "min": 0.0, "max": 25.0, "step": 0.5,
+                    "tooltip": "Frames per second of the video you want. 0 = the value in Empty Latent.",
+                }),
             },
         }
 
@@ -1488,8 +1504,12 @@ class MAGI2HardwareAdvisor:
         model_choice: str = "Auto (Recommend Best)",
         override_vram_gb: float = 0.0,
         override_ram_gb: float = 0.0,
+        width: int = 0,
+        height: int = 0,
+        seconds: float = 0.0,
+        fps: float = 0.0,
     ):
-        from .backend.advisor import detect_hardware, recommend_config
+        from .backend.advisor import detect_hardware, recommend_config, with_estimate
         from .backend.pipeline import SwapConfig
 
         hw = detect_hardware()
@@ -1500,7 +1520,7 @@ class MAGI2HardwareAdvisor:
             hw["ram_total_gb"] = float(override_ram_gb)
             hw["ram_avail_gb"] = float(override_ram_gb)
 
-        rec = recommend_config(hw, goal=goal, model_choice=model_choice)
+        rec = with_estimate(hw, recommend_config(hw, goal=goal, model_choice=model_choice), width, height, seconds, fps)
         swap = SwapConfig(
             vram_preset=rec["vram_preset"],
             experts_per_batch=int(rec["experts_per_batch"]),
