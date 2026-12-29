@@ -60,5 +60,5 @@ A hard disk or a network drive is too slow.
 
 ## Out of memory
 
-- **Card:** update the nodes and leave `vram_preset` at *Auto (Detect GPU)*. Still too much? Choose a smaller size or a shorter video
+- **Card:** update the nodes and leave `vram_preset` at *Auto (Detect GPU)*. It chooses how much of the model stays on the card and how many experts are computed at a time, and the sampler panel shows both. `vram_cache_gb`, `experts_per_batch` and `token_chunk` count only with *Manual*. Still too much? Choose a smaller size or a shorter video
 - **RAM:** close the browser and other large programs, or lower `ram_gb`

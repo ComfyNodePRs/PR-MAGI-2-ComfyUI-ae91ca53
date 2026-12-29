@@ -960,15 +960,15 @@ class MAGI2LoadModel:
                 }),
                 "vram_cache_gb": ("FLOAT", {
                     "default": 0.0, "min": 0.0, "max": 512.0, "step": 1.0, "advanced": True,
-                    "tooltip": "Manual packed MoE layers pinned in VRAM (0 = Auto).",
+                    "tooltip": "GB of the model that stay on the card. Used only when vram_preset is Manual. Otherwise it is automatic, and the sampler shows the value.",
                 }),
                 "experts_per_batch": ("INT", {
                     "default": 64, "min": 8, "max": 256, "step": 8, "advanced": True,
-                    "tooltip": "Active MoE experts unpacked per Triton batch (Manual mode).",
+                    "tooltip": "Experts unpacked at a time. Used only when vram_preset is Manual. Otherwise it is automatic, and the sampler shows the value.",
                 }),
                 "token_chunk": ("INT", {
                     "default": 1024, "min": 256, "max": 4096, "step": 256, "advanced": True,
-                    "tooltip": "Row chunk size for dense/shared/modality FFNs (Manual mode).",
+                    "tooltip": "Rows computed at a time. Used only when vram_preset is Manual. Otherwise it is automatic.",
                 }),
                 "prefetch": ("BOOLEAN", {
                     "default": True, "advanced": True,
@@ -1248,6 +1248,7 @@ class MAGI2Sampler:
             notify(
                 unique_id,
                 phase="start",
+                fit=None,
                 cur=0,
                 total=total_layers,
                 step=0,
@@ -1311,6 +1312,7 @@ class MAGI2Sampler:
                 model, positive, width, height, seconds, fps,
                 int(steps), int(top_k), int(seed),
                 guide_audio=latent_image.get("guide_audio"), film_cb=_on_film if emit else None,
+                plan_cb=(lambda plan: notify(unique_id, fit=plan)) if emit else None,
                 first_frame=first_frame, progress_cb=_on_progress, cache_mode=cache_mode, batch_size=batch_size,
                 sampler_name=sampler_name, scheduler=scheduler,
                 video_shift=float(video_shift), audio_shift=float(audio_shift),

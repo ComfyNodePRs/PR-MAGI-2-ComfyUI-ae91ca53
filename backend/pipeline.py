@@ -1088,11 +1088,13 @@ def sample_latents(
     spark_keep_percent: float = 20.0,
     guide_audio: dict | None = None,
     film_cb: Callable | None = None,
+    plan_cb: Callable | None = None,
 ) -> dict:
     """Run joint video + stereo audio denoising with layer-streamed W4A8 MAGI-2.
 
     ``guide_audio``: result of ``encode_guide_audio``; its latents stay clean, so the video follows that sound.
-    ``film_cb(step, video_x0)``: called after every step with the clip as it looks so far, [C, T, H, W]."""
+    ``film_cb(step, video_x0)``: called after every step with the clip as it looks so far, [C, T, H, W].
+    ``plan_cb(dict)``: called once before the first step with the memory settings of this run."""
     code_dir: Path = model_bundle["code_dir"]
     ensure_magi2_imports(code_dir)
     from .native.config import load_config
@@ -1254,7 +1256,8 @@ def sample_latents(
     seq_lens = [s.valid for s in seqs_unique]
     tok_desc = str(seq_lens[0]) if len(set(seq_lens)) == 1 else f"{min(seq_lens)}-{max(seq_lens)} (var)"
     print(f"[MAGI2-W4A8] Denoising {tok_desc} tokens (batch={batch_n}, prompts={len(seqs_unique)}) ...", flush=True)
-    if swap.vram_preset != "Manual" and device.type == "cuda":
+    auto = swap.vram_preset != "Manual"
+    if auto and device.type == "cuda":
         free_gb = (torch.cuda.mem_get_info(device)[0] + torch.cuda.memory_reserved(device)) / 2**30
         fitting = cache_that_fits(vram_cache_gb, free_gb, max(seq_lens), batch_n)
         if memory_needed(max(seq_lens), batch_n) > free_gb:
@@ -1265,6 +1268,14 @@ def sample_latents(
         if fitting < vram_cache_gb:
             print(f"[MAGI2-W4A8] This size needs more memory: vram_cache {vram_cache_gb:.0f}G -> {fitting:.0f}G", flush=True)
             wrapper.set_vram_cache_gb(fitting)
+            vram_cache_gb = fitting
+        if free_gb - memory_needed(max(seq_lens), batch_n) < 2.5 and epb > 16:
+            epb, tchunk = 16, min(tchunk, 512)  # a tight fit: smaller parts at a time, the same result
+            wrapper.set_part_sizes(epb, tchunk)
+            print(f"[MAGI2-W4A8] Tight fit: {epb} experts at a time", flush=True)
+    if plan_cb is not None:
+        plan_cb({"auto": auto, "vram_cache_gb": round(float(vram_cache_gb), 1), "ram_cache_gb": round(wrapper.ram_cache_bytes / 2**30, 1),
+                 "experts_per_batch": int(epb), "token_chunk": int(tchunk)})
     from .attention import backend, layout, spark_keep
     attention_token = backend.set(attention_backend)
     spark_token = spark_keep.set(float(spark_keep_percent) / 100)

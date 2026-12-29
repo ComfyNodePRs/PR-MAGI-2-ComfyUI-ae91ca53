@@ -85,7 +85,7 @@ function roundRect(ctx, x, y, w, h, r) {
 
 function createPanel(node) {
     const host = document.createElement("section");
-    host.style.cssText = `background:${C.back};color:${C.text};border:1px solid ${C.line};border-radius:12px;padding:12px;box-sizing:border-box;font:12px system-ui;width:100%;height:100%;overflow:hidden`;
+    host.style.cssText = `background:${C.back};color:${C.text};border:1px solid ${C.line};border-radius:12px;padding:8px 12px;box-sizing:border-box;font:12px system-ui;width:100%;height:100%;overflow:hidden`;
 
     const head = document.createElement("div");
     head.style.cssText = "display:flex;justify-content:space-between;align-items:center;gap:8px;white-space:nowrap";
@@ -105,13 +105,13 @@ function createPanel(node) {
     const headline = document.createElement("div");
     headline.style.cssText = "font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis";
     const subnote = document.createElement("div");
-    subnote.style.cssText = `color:${C.soft};font-size:11px;line-height:15px;height:15px;margin:1px 0 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis`;
+    subnote.style.cssText = `color:${C.soft};font-size:11px;line-height:15px;height:15px;margin:1px 0 5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis`;
 
     const canvas = document.createElement("canvas");
     canvas.style.cssText = "display:block;width:100%;height:166px";
 
     const foot = document.createElement("div");
-    foot.style.cssText = `display:flex;justify-content:space-between;gap:8px;margin-top:6px;font-size:10px;color:${C.muted};font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden`;
+    foot.style.cssText = `display:flex;justify-content:space-between;gap:8px;margin-top:4px;line-height:14px;font-size:10px;color:${C.muted};font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden`;
     const footLeft = document.createElement("span");
     const footRight = document.createElement("span");
     foot.append(footLeft, footRight);
@@ -213,7 +213,7 @@ function createPanel(node) {
         ctx.fillStyle = C.soft;
         ctx.textAlign = "left";
         ctx.textBaseline = "middle";
-        ctx.fillText("40-LAYER STREAM  ·  L0–L1 & L38–L39 dense (mm)  ·  L2–L37 MoE", 10, 14);
+        ctx.fillText("40 LAYERS  ·  first and last two dense, the rest MoE", 10, 14);
 
         const padX = 10;
         const gap = 2;
@@ -320,7 +320,10 @@ function createPanel(node) {
         ctx.fillText("t = 0.0 (clean)", pX0 + pW, c2Y + c2H - 9);
 
         // Footer
-        footLeft.textContent = cachedMode ? "Amber slots = step-cacheable MoE" : "Full exact MoE on every step";
+        const f = state.phase === "idle" ? null : state.fit;
+        footLeft.title = f ? "What the sampler chose for this video and this computer" : "";
+        if (f) footLeft.textContent = `${f.auto ? "Auto" : "Manual"}: ${Math.round(f.vram_cache_gb)} GB on card · ${Math.round(f.ram_cache_gb)} GB RAM · ${f.experts_per_batch} experts`;
+        else footLeft.textContent = cachedMode ? "Amber slots = step-cacheable MoE" : "Full exact MoE on every step";
         if (state.vram_cur_gb != null) {
             footRight.textContent = `VRAM ${state.vram_cur_gb.toFixed(1)} / ${state.vram_peak_gb.toFixed(1)} GiB`;
         } else {

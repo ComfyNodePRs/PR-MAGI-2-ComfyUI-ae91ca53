@@ -85,6 +85,18 @@ def test_sound_stays() -> None:
     assert pipeline._with_guide_audio(made, None, 44100) is made
 
 
+def test_part_sizes() -> None:
+    """A tight fit computes fewer experts at a time, also in the reader of the Ternary model."""
+    import types
+
+    from backend.w4a8_ops import StreamingMagi2Wrapper
+
+    reader = types.SimpleNamespace(experts_per_batch=64, token_chunk=1024)
+    wrapper = types.SimpleNamespace(experts_per_batch=64, token_chunk=1024, _prog_reader=reader)
+    StreamingMagi2Wrapper.set_part_sizes(wrapper, 16, 512)
+    assert {(w.experts_per_batch, w.token_chunk) for w in (wrapper, reader)} == {(16, 512)}
+
+
 def test_lcm() -> None:
     """With a model that always knows the answer, LCM lands on it, and every step gets the right amount of noise."""
     import types

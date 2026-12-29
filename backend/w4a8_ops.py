@@ -1384,6 +1384,12 @@ class StreamingMagi2Wrapper:
         if self._prog_reader is not None:
             self._prog_reader._gpu_budget = self.vram_cache_bytes
 
+    def set_part_sizes(self, experts: int, tokens: int) -> None:
+        """Before the first step only: how much is computed at a time. Changes memory and speed, not the video."""
+        for part in (self, self._prog_reader):
+            if part is not None:
+                part.experts_per_batch, part.token_chunk = max(8, int(experts)), max(256, int(tokens))
+
     def close(self) -> None:
         if self._heads is not None:
             self._heads.close()
