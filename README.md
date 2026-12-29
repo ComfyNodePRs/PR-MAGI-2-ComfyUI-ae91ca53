@@ -9,6 +9,20 @@ Clean, low-VRAM ComfyUI custom nodes for running **Sand AI's 482B [MAGI-2](https
 
 > **Active Optimization in Progress:** Run `git pull` inside `ComfyUI/custom_nodes/MAGI-2-ComfyUI` regularly (and restart ComfyUI) to pick up the latest speedups, nodes, and workflows.
 
+## Which Version Should I Download?
+
+All options run on **8–32 GB VRAM** via streaming (`O_DIRECT` / Windows `FILE_FLAG_NO_BUFFERING`). Add **`~20 GB`** for `Qwen3.5-27B W4A8` + VAEs (downloaded automatically by `download_models.py`).
+
+| Option | Model Disk | Best For | Speed / Quality | One-Line Download |
+| --- | ---: | --- | --- | --- |
+| **`lf-ternary`** *(1.60 bpw)* | `~113 GB` | **Smallest & fastest** (64 GB RAM / tight disk) | Fastest · great | `python download_models.py --quant lf-ternary` |
+| **`QTIP 2-bit`** *(default)* | `~128 GB` | **Recommended daily driver** (24–32 GB GPU, 64–128 GB RAM) | Fast · sharp | `python download_models.py --quant qtip` |
+| **`lf-2bit`** *(2.00 bpw)* | `~137–155 GB` | **Best new progressive sweet spot** (100+ GB RAM) | Fast · sharper | `python download_models.py --quant lf-2bit --non-moe bf16` |
+| **`lf-24bit`** *(2.25 bpw)* | `~255–274 GB` | **Highest quality progressive** (hot experts promoted to 4-bit) | Medium · near-lossless | `python download_models.py --quant lf-24bit --non-moe bf16` |
+| **`W4A8 int`** *(4-bit)* | `~256 GB` | **Max fidelity** (closest to 900 GB BF16) | Slower · best | `python download_models.py --quant w4a8` |
+
+> **In ComfyUI (`MAGI-2 · Load Model`):** just pick your model from the **`model`** dropdown (including `lf_progressive/magi2_lf_non_moe_<w6a8|bf16>.safetensors`) and leave **`progressive_experts_dir = Auto`** and **`progressive_bpw = Auto`** — no manual paths needed!
+
 > **NEW — Exclusive [LatentFlow](https://github.com/alisson-anjos/LatentFlow) Progressive Ternary / 2-bit / 4-bit (`lf_prog_t24`) — NOW LIVE!**
 > **100% self-produced** directly from `sand-ai/MAGI-2` with exact **`swiglu7` Empirical Bayes Hessian GPTQ**, **pure-register Triton GPU unpack kernels** (zero LUT loads), and a **high-precision non-MoE backbone (`BF16` & `W6A8`)** under [`Alissonerdx/MAGI-2-ComfyUI/lf_progressive/`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/tree/main/lf_progressive):
 >
@@ -16,7 +30,7 @@ Clean, low-VRAM ComfyUI custom nodes for running **Sand AI's 482B [MAGI-2](https
 > - **`lf-2bit` (`2.00 bpw`, `~115 GiB` MoE)** — Lloyd-Max 2-bit (`--quant lf-2bit`).
 > - **`lf-24bit` (`2.25 bpw`, `~230 GiB` MoE)** — 2-bit + `+2-bit → 4-bit` residual (`--quant lf-24bit`).
 >
-> *To run in ComfyUI:* set `model_path_override` to `.../lf_progressive/magi2_lf_non_moe_<w6a8|bf16>.safetensors`, `progressive_experts_dir` to `.../lf_progressive`, and choose `progressive_bpw` in `MAGI-2 · Load Model` (advanced inputs). `qtip_2bit_sharded` remains the default model.
+> *To run in ComfyUI:* select `lf_progressive/magi2_lf_non_moe_<w6a8|bf16>.safetensors` in the **`model`** dropdown and leave `progressive_experts_dir = Auto` and `progressive_bpw = Auto` (or pick a specific folder/bpw directly from the dropdowns). `qtip_2bit_sharded` remains the default model.
 >
 > **Verified `896×512 @ 12.5 fps` (`5.0s`, `16 steps`, `seed=42`, `Flash H8`, `Off (Exact)`, BF16 non-MoE):**
 >
@@ -47,7 +61,7 @@ Clean, low-VRAM ComfyUI custom nodes for running **Sand AI's 482B [MAGI-2](https
 - **Layer-shared Multi-Clip Batching (`batch_size = 1..16`):** reads the `256 GiB` model from SSD **once per step** and unpacks each Triton expert chunk once for all `N` videos (seeds `seed..seed+N-1`). Verified **`batch=4` at `16 GB` zero-cache: `92.1s` total (`23.0s/clip`, `3.83×/clip`), `7.86 GiB` peak VRAM (`0.00 GiB` extra), `v_cos = 0.999590`, `a_cos = 0.999123`**. Pick any clip in Decode via `clip_index`.
 - **Native ComfyUI `SAMPLER` & `SIGMAS` support:** choose from **17 native ComfyUI samplers** and **9 schedulers** (`magi2_shifted` default with `video_shift=7.0`, `audio_shift=3.0`), or wire any ComfyUI `SAMPLER` / `SIGMAS` node directly into `MAGI-2 · Sampler` (`euler` parity vs official loop: `v_max_diff = 0.00e+00`, `a_max_diff = 1.79e-07`).
 - **Audio/Text `W4A16` outlier protection + Audio-Guarded First-Block Cache (`cache_mode`):** inspired by SGLang Diffusion Day-0 findings, the `<0.3%` audio/text tokens carrying `~35×` outliers run in exact `W4A16`/`BF16` inside dense/QKV/O/shared layers (`cos = 0.99738`, zero INT8 clipping), and First-Block Residual Cache measures video and audio drift separately (ignoring text/padding) while keeping `warmup=3` exact so speech stays crisp. **`Fast (1.5x)`** cuts full 16-step 32 GB VRAM renders from **`29.0 min` → `11.5 min` (`2.5×` faster)** (`audio_env_corr = 0.9961`). **`Turbo (1.9x)`** runs in **`8.1 min` denoise** (96 GB cached) with **`28.20 dB PSNR`, `0.8729 SSIM`, `0.9838` audio corr** — beating exact `Euler-10` (`25.57 dB`, `0.8192 SSIM`) by **`+2.63 dB`** for the exact same 10 full SSD reads!
-- **Zero-copy 12-thread direct NVMe streaming (Linux `O_DIRECT` + Windows `FILE_FLAG_NO_BUFFERING`):** bypasses OS page-cache thrashing using a single unified barrier per MoE head (`5.10 GiB/s` real streaming, `torch.equal=True`), per-thread Win32 unbuffered handles on Windows (zero C++ build needed, 4096-byte aligned), CUDA Event ping-pong sync, dense-layer RAM caching, cross-layer head-0 lookahead prefetch, and exact-size `mmap + MADV_HUGEPAGE + cudaHostRegister` pinned host allocation on Linux (eliminating PyTorch 2.x power-of-2 pinned RAM over-allocation; slice-safe `weakref.finalize` cleanup) — with automatic fallback if unsupported.
+- **Zero-copy 12-thread direct NVMe streaming (Linux `O_DIRECT` + Windows `FILE_FLAG_NO_BUFFERING`):** bypasses OS page-cache thrashing using a single unified barrier per MoE head (`5.10 GiB/s` real streaming, `torch.equal=True`), per-thread Win32 unbuffered handles on Windows (zero C++ build needed, 4096-byte aligned), CUDA Event ping-pong sync, dense-layer RAM caching, cross-layer head-0 lookahead prefetch, and exact-size `mmap + cudaHostRegister` pinned host allocation on Linux (eliminating PyTorch 2.x power-of-2 pinned RAM over-allocation; slice-safe `weakref.finalize` cleanup) — with automatic fallback if unsupported.
 - **Chunked FP32 `HyperConnection` (`pre`/`post`, `4096`-token slices):** bit-exact (`max_diff = 0.0`) token-wise chunking cuts transient activation VRAM by **`~5–11.5 GiB`** on long (`12s`) and `720p` clips without changing a single output bit.
 - **Selectable Attention Backends (`attention_backend` in Sampler — see [`ATTENTION.md`](ATTENTION.md)):** `Default` preserves native FlashAttention/SDPA; **`Flash H8`** is bit-exact (`0.00000` L2) and saves **`-1.6` to `-6.3 GiB`** of attention VRAM (5s–720p); **`SageAttention`** (`2.55–2.76×` faster attention + same VRAM savings, optional package); **`Sol Sparse`** (`2.15–2.37×` faster via Comfy Kitchen with lower L2 error than SageAttention); and **`Spark`** (experimental, for long or large videos: faster than SageAttention there, with a higher video error; audio and text stay exact).
 - **Triton grouped MoE (`18.72×` faster) + safe fallback:** bit-exact W4A8 unpack (`max_diff = 0.000000`), pre-routed activation-side Hadamard rotation (`top_k=8×` less work), tile-mapped grouped matmul, fused `swiglu7` with graceful pure-PyTorch fallback if Triton JIT fails (e.g. missing `gcc`/`Python.h`), and automatic `comfy_kitchen` CUDA fallback when Triton is unavailable.
