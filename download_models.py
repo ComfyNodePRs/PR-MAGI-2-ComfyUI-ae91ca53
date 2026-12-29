@@ -42,6 +42,8 @@ def _build_plan(
         tok_dir = base / "text_encoder"
         vae_dir = base
 
+    if quant == "qtip":
+        quant = "qtip2"
     plan: list[dict] = []
     if quant == "qtip2":
         if fmt == "sharded":
@@ -172,12 +174,12 @@ def main() -> int:
     )
     ap.add_argument(
         "--quant",
-        choices=["qtip2", "w4a8", "lf-ternary", "lf-2bit", "lf-24bit"],
+        choices=["qtip2", "qtip", "w4a8", "lf-ternary", "lf-2bit", "lf-24bit"],
         default="qtip2",
         help=(
-            "Quantization variant: 'qtip2' (default, 127.84 GiB), 'w4a8' (256.09 GiB), "
-            "'lf-ternary' (LatentFlow 1.60 bpw, ~94 GiB MoE), 'lf-2bit' (2.00 bpw, ~115 GiB MoE), "
-            "or 'lf-24bit' (2+4-bit, ~230 GiB MoE)."
+            "Quantization variant: 'qtip2' (or 'qtip', default, 127.84 GiB), 'w4a8' (256.09 GiB), "
+            "'lf-2bit' (2.00 bpw, ~115 GiB MoE), 'lf-24bit' (2+4-bit, ~230 GiB MoE), "
+            "or legacy 'lf-ternary' (1.60 bpw, ~94 GiB MoE; not recommended for 4-6 step DMD2 LoRAs)."
         ),
     )
     ap.add_argument(
@@ -202,6 +204,8 @@ def main() -> int:
     ap.add_argument("--skip-aux", action="store_true", help="Skip tokenizer JSONs, TurboVAED, EAR_VAE, and Wan2.2_VAE.pth.")
     ap.add_argument("--dry-run", action="store_true", help="Show what would be downloaded without touching the network.")
     args = ap.parse_args()
+    if args.quant == "qtip":
+        args.quant = "qtip2"
 
     standard_layout = args.dir is None
     base = _default_models_root().resolve() if standard_layout else args.dir.expanduser().resolve()
@@ -251,10 +255,10 @@ def main() -> int:
             "lf-2bit": "2.0 bpw (2-bit Pure, 118GB)",
             "lf-24bit": "2.25 bpw (2+4-bit Max Quality)",
         }
-        print("\n[DONE] Ready! In ComfyUI -> 'MAGI-2 · Load Model' (open advanced inputs):")
-        print(f"  - model_path_override: {diff_dir / 'lf_progressive' / f'magi2_lf_non_moe_{nm}.safetensors'}")
-        print(f"  - progressive_experts_dir: {diff_dir / 'lf_progressive'}")
-        print(f"  - progressive_bpw: {bpw_map[args.quant]}")
+        print("\n[DONE] Ready! In ComfyUI -> 'MAGI-2 · Load Model':")
+        print(f"  - model: lf_progressive/magi2_lf_non_moe_{nm}.safetensors")
+        print("  - progressive_experts_dir: Auto")
+        print(f"  - progressive_bpw: Auto (or {bpw_map[args.quant]})")
         return 0
     if args.quant == "qtip2":
         selected = "qtip_2bit_sharded" if args.format == "sharded" else "magi2_qtip_2bit.safetensors"

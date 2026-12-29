@@ -1,9 +1,13 @@
 # MAGI-2 Few-Step Distillation LoRAs (4–6 Steps) — LatentFlow True DMD2
 
+> [!IMPORTANT]
+> **Recommended base quant for 4–6 step DMD2 LoRAs: `QTIP 2-bit` (`--quant qtip2`) or `W4A8`.**
+> Controlled A/B testing isolated chromatic/rainbow banding on complex scenes specifically to **`lf-ternary` (`1.60 bpw`)** under low-step distillation, while **`QTIP 2-bit`** produces clean, artifact-free 6-step outputs. A new trellis-based sub-2-bit quantization for low-hardware setups is in development, and **DMD2 v3** is currently finishing training and will be published here once validated on `QTIP 2-bit`.
+
 Accelerate **MAGI-2 (482B MoE)** generation by **`2.7×–4×`** (`16 steps → 6 or 4 steps`) with **[LatentFlow](https://github.com/alisson-anjos/LatentFlow)** **True DMD2** (Distribution Matching Distillation v2) — sharp hands, natural textures, synchronized stereo audio, and **zero blurry MSE Reflow artifacts**.
 
 - **LoRA Weights (Hugging Face):** [`Alissonerdx/MAGI-2-ComfyUI/loras/`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/tree/main/loras)
-- **Compatible With:** **All** MAGI-2 quantizations (`QTIP 2-bit`, `W4A8`, `lf-ternary`, `lf-2bit`, `lf-24bit`) and T2V / I2V / R2V workflows
+- **Compatible With:** Recommended with **`QTIP 2-bit`** and **`W4A8`** *(also works with `lf-2bit` / `lf-24bit`; avoid `lf-ternary 1.60 bpw` for 4–6 step distilled inference)* — T2V / I2V / R2V workflows
 - **Training Engine:** **[LatentFlow](https://github.com/alisson-anjos/LatentFlow)**
 
 ---

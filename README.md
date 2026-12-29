@@ -3,7 +3,7 @@
 Clean, low-VRAM ComfyUI custom nodes for running **Sand AI's 482B [MAGI-2](https://huggingface.co/sand-ai/MAGI-2)** audio-video diffusion transformer and **`Qwen3.5-27B`** text encoder quantized to **`QTIP 2-bit`** (`127.84 GiB`, recommended) or **`W4A8 int`** (`256.09 GiB`, highest fidelity) with **[LatentFlow](https://github.com/alisson-anjos/LatentFlow)** — built for **consumer PCs with ≤ 32 GB VRAM** (8–12 GB / 16 GB / 24 GB / 32 GB GPUs).
 
 - **Weights (Hugging Face):** [`Alissonerdx/MAGI-2-ComfyUI`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI)
-- **4–6 Step Distillation LoRAs (DMD2):** **[`DISTILL_LORAS.md`](DISTILL_LORAS.md)** *(preview `g0050` live — `+115%` sharpness at 6 steps!)*
+- **4–6 Step Distillation LoRAs (DMD2):** **[`DISTILL_LORAS.md`](DISTILL_LORAS.md)** *(preview `g0050` live — use with **`QTIP 2-bit`** or **`W4A8`**; `+115%` sharpness at 6 steps!)*
 - **Quantization Engine:** **[LatentFlow](https://github.com/alisson-anjos/LatentFlow)**
 - **Upstream Code & Models:** [`SandAI-org/MAGI-2`](https://github.com/SandAI-org/MAGI-2) · [`sand-ai/MAGI-2`](https://huggingface.co/sand-ai/MAGI-2)
 
@@ -15,11 +15,12 @@ All options run on **8–32 GB VRAM** via streaming (`O_DIRECT` / Windows `FILE_
 
 | Option | Model Disk | Best For | Speed / Quality | One-Line Download |
 | --- | ---: | --- | --- | --- |
-| **`lf-ternary`** *(1.60 bpw)* | `~113 GB` | **Smallest & fastest** (64 GB RAM / tight disk) | Fastest · great | `python download_models.py --quant lf-ternary` |
-| **`QTIP 2-bit`** *(default)* | `~128 GB` | **Recommended daily driver** (24–32 GB GPU, 64–128 GB RAM) | Fast · sharp | `python download_models.py --quant qtip` |
-| **`lf-2bit`** *(2.00 bpw)* | `~137–155 GB` | **Best new progressive sweet spot** (100+ GB RAM) | Fast · sharper | `python download_models.py --quant lf-2bit --non-moe bf16` |
-| **`lf-24bit`** *(2.25 bpw)* | `~255–274 GB` | **Highest quality progressive** (hot experts promoted to 4-bit) | Medium · near-lossless | `python download_models.py --quant lf-24bit --non-moe bf16` |
+| **`QTIP 2-bit`** *(default, recommended)* | `~128 GB` | **Recommended daily driver & verified with 4–6 step DMD2 LoRAs** (24–32 GB GPU, 64–128 GB RAM) | Fast · sharp | `python download_models.py --quant qtip2` |
+| **`lf-2bit`** *(2.00 bpw)* | `~134–150 GB` | **Best progressive sweet spot** (100+ GB RAM) | Fast · sharper | `python download_models.py --quant lf-2bit --non-moe bf16` |
+| **`lf-24bit`** *(2.25 bpw)* | `~249–265 GB` | **Highest quality progressive** (hot experts promoted to 4-bit) | Medium · near-lossless | `python download_models.py --quant lf-24bit --non-moe bf16` |
 | **`W4A8 int`** *(4-bit)* | `~256 GB` | **Max fidelity** (closest to 900 GB BF16) | Slower · best | `python download_models.py --quant w4a8` |
+
+> **Note on `lf-ternary` (`1.60 bpw`):** Deprecated for new downloads — controlled A/B testing showed chromatic/rainbow banding on complex scenes under 4–6 step DMD2 LoRAs, so please use **`QTIP 2-bit`** instead (`+15 GB` and nearly identical speed). Legacy `lf_experts_ternary_sharded` weights remain available on Hugging Face for backward compatibility while a new trellis-based sub-2-bit low-hardware quantization is in development.
 
 > **In ComfyUI (`MAGI-2 · Load Model`):** just pick your model from the **`model`** dropdown (including `lf_progressive/magi2_lf_non_moe_<w6a8|bf16>.safetensors`) and leave **`progressive_experts_dir = Auto`** and **`progressive_bpw = Auto`** — no manual paths needed!
 
@@ -36,7 +37,9 @@ All options run on **8–32 GB VRAM** via streaming (`O_DIRECT` / Windows `FILE_
 >
 > | Preset | MoE Size | Steady s/step | Denoise | Peak VRAM* | Peak RAM* | Sharpness | Audio (RMS / Peak) | Clip |
 > | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-> | **`1.60 bpw` Ternary** | `94 GB` | **`27.0s`** | **`9.6 min`** | `72.98 GiB` | `117.89 GiB` | **`261.01`** | `-28.1 / -9.2 dB` | [MP4](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/station_896x512_lf_t24_160_ternary.mp4) |
+> | **`1.60 bpw` Ternary** *(legacy)* | `94 GB` | **`27.0s`** | **`9.6 min`** | `72.98 GiB` | `117.89 GiB` | **`261.01`** | `-28.1 / -9.2 dB` | [MP4](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/station_896x512_lf_t24_160_ternary.mp4) |
+>
+> *Note: `1.60 bpw` Ternary is legacy/16-step only — not recommended with 4–6 step DMD2 LoRAs (use **`QTIP 2-bit`**).*
 > | **`2.00 bpw` 2-bit Pure** | `118 GB` | `29.2s` | `10.1 min` | `70.84 GiB` | `117.89 GiB` | `233.09` | `-26.8 / -7.4 dB` | [MP4](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/station_896x512_lf_t24_200_2bit.mp4) |
 > | **`2.25 bpw` 2+4-bit** | `236 GB` | `39.4s` | `15.4 min` | `70.84 GiB` | `117.89 GiB` | `220.80` | `-26.7 / -7.1 dB` | [MP4](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/station_896x512_lf_t24_225_24bit.mp4) |
 >
