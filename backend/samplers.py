@@ -29,6 +29,7 @@ MAGI2_SAMPLERS = [
     "ipndm",
     "er_sde",
     "sa_solver",
+    "lcm",
 ]
 
 MAGI2_SCHEDULERS = [
@@ -293,6 +294,36 @@ def _standalone_sample(model_wrap: _Magi2ModelWrap, x: Tensor, sigmas: Tensor, s
     return x
 
 
+def _lcm(velocity, videos, audios, sigmas: Tensor, video_shift: float, audio_shift: float, first_frame, guide_audio, film_cb, seed: int):
+    """LCM: after every step jump to the finished picture and sound, then add new noise for the next step.
+
+    The LCM of ComfyUI has one noise level. MAGI-2 has two, because sound and video follow different schedules."""
+    video_s = [float(s) for s in sigmas]
+    audio_s = [_shift_scalar(_unshift_scalar(s, video_shift), audio_shift) for s in video_s]
+    draws = [torch.Generator("cpu").manual_seed(int(seed) + b + 1_000_003) for b in range(len(videos))]
+
+    def hold(x: Tensor, clean: Tensor | None, dim: int) -> Tensor:
+        if clean is None:
+            return x
+        n = clean.shape[dim]
+        return torch.cat([clean.to(x), x.narrow(dim, n, x.shape[dim] - n)], dim=dim)
+
+    def noisy(x: Tensor, sigma: float, draw: torch.Generator) -> Tensor:
+        return (1.0 - sigma) * x + sigma * torch.randn(x.shape, generator=draw).to(x) if sigma > 0.0 else x
+
+    videos = [hold(v.float(), first_frame, 1) for v in videos]
+    audios = [hold(a.float(), guide_audio, 0) for a in audios]
+    for i in range(len(video_s) - 1):
+        dv, da = velocity(videos, video_s[i], audios, audio_s[i])
+        clean_v = [hold(v - video_s[i] * d.float(), first_frame, 1) for v, d in zip(videos, dv)]
+        clean_a = [hold(a - audio_s[i] * d.float(), guide_audio, 0) for a, d in zip(audios, da)]
+        if film_cb is not None:
+            film_cb(i + 1, clean_v[0])
+        videos = [hold(noisy(x, video_s[i + 1], g), first_frame, 1) for x, g in zip(clean_v, draws)]
+        audios = [hold(noisy(x, audio_s[i + 1], g), guide_audio, 0) for x, g in zip(clean_a, draws)]
+    return videos, audios
+
+
 def run_comfy_sampler(
     eval_velocity_fn: Callable[[list[Tensor], float, list[Tensor], float], tuple[list[Tensor], list[Tensor]]],
     videos: list[Tensor],
@@ -309,6 +340,9 @@ def run_comfy_sampler(
     film_cb: Callable | None = None,
 ) -> tuple[list[Tensor], list[Tensor]]:
     """Run any native ComfyUI SAMPLER (or pure-PyTorch fallback) on joint MAGI-2 video + audio latents."""
+    chosen = getattr(getattr(sampler_override, "sampler_function", None), "__name__", "") if sampler_override is not None else sampler_name
+    if chosen in ("lcm", "sample_lcm"):
+        return _lcm(eval_velocity_fn, videos, audios, sigmas, video_shift, audio_shift, first_frame, guide_audio, film_cb, seed)
     B = len(videos)
     vid_shape = tuple(videos[0].shape)
     aud_shape = tuple(audios[0].shape)

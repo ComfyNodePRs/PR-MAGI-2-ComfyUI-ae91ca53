@@ -14,6 +14,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from backend import advisor, film, lora, pipeline, samplers, times  # noqa: E402
 
 
+def test_reused_block_gives_the_same_result():
+    from backend.w4a8_ops import chunked_hyper_post
+
+    g = torch.Generator().manual_seed(0)
+    state = torch.randn(1000, 4, 32, generator=g).to(torch.bfloat16)
+    out, post, res = (torch.randn(*n, generator=g).to(torch.bfloat16) for n in ((1000, 32), (1000, 4), (1000, 4, 4)))
+    with torch.no_grad():
+        whole = chunked_hyper_post(state, out, post, res, chunk=4096)
+        kept = chunked_hyper_post(state, out, post, res, chunk=64)
+        reused = chunked_hyper_post(state, out, post, res, chunk=64, reuse=True)
+    assert torch.equal(whole, kept) and torch.equal(whole, reused) and reused is state
+
+
 def test_cache_leaves_room():
     from backend.pipeline import cache_that_fits as fit
 
@@ -21,6 +34,9 @@ def test_cache_leaves_room():
     assert 9 <= fit(21, 30.9, 61_600) <= 13  # 1280x720, 5 s
     assert fit(14, 23.3, 61_600) <= 6 and fit(14, 15.0, 61_600) == 0
     assert fit(21, 30.9, 61_600, clips=4) == 0
+    longest = pipeline.longest_seconds
+    assert 8 <= longest(30.9, 1280, 720, 12.5) <= 12 and longest(30.9, 640, 352, 12.5) > 30
+    assert pipeline.memory_needed(61_600) < 30.9 < pipeline.memory_needed(227_000)
 
 
 def test_skip_layers() -> None:
@@ -67,6 +83,35 @@ def test_sound_stays() -> None:
     mixed = pipeline._with_guide_audio(made, sound, 44100)
     assert mixed.shape == made.shape and bool((mixed[:, :3900] == 1).all()) and bool((mixed[:, 5000:] == 0).all())
     assert pipeline._with_guide_audio(made, None, 44100) is made
+
+
+def test_lcm() -> None:
+    """With a model that always knows the answer, LCM lands on it, and every step gets the right amount of noise."""
+    import types
+
+    want_v, want_a = torch.full((4, 3, 16, 16), 2.0), torch.full((400, 64), -3.0)
+    first, guide = torch.full((4, 1, 16, 16), 5.0), torch.full((50, 64), 7.0)
+    seen = []
+
+    def velocity(v, sv, a, sa):
+        seen.append((sv, float((v[0][:, 1:] - (1 - sv) * 2.0).std()), sa, float((a[0][50:] + (1 - sa) * 3.0).std())))
+        assert torch.equal(v[0][:, :1], first) and torch.equal(a[0][:50], guide)
+        return [(v[0] - want_v) / sv], [(a[0] - want_a) / sa]
+
+    ksampler = types.SimpleNamespace(sampler_function=type("f", (), {"__name__": "sample_lcm"})())
+    sigmas, runs = torch.tensor([1.0, 0.9, 0.6, 0.0]), []
+    for name, override in (("lcm", None), ("euler", ksampler)):
+        g = torch.Generator().manual_seed(1)
+        start = [torch.randn(4, 3, 16, 16, generator=g)], [torch.randn(400, 64, generator=g)]
+        v, a = samplers.run_comfy_sampler(
+            velocity, *start, sigmas, 7.0, 3.0, first, name, override, 0, torch.device("cpu"), guide_audio=guide)
+        assert torch.allclose(v[0][:, 1:], want_v[:, 1:], atol=1e-4) and torch.allclose(a[0][50:], want_a[50:], atol=1e-4)
+        assert torch.equal(v[0][:, :1], first) and torch.equal(a[0][:50], guide)
+        runs.append(list(seen))
+        seen.clear()
+    assert runs[0] == runs[1]
+    for sv, noise_v, sa, noise_a in runs[0]:
+        assert abs(noise_v - sv) < 0.05 and abs(noise_a - sa) < 0.05 and sa <= sv
 
 
 def test_other_ssd() -> None:

@@ -24,6 +24,8 @@ New workflows use *Load Model*, *Text Encode*, *Empty Latent*, *Sampler* and *De
 | Where | What it does |
 | --- | --- |
 | *Hardware Advisor* | Reads your card, RAM and models. **Apply to MAGI-2 Nodes** fills in the settings |
+| *Sampler*, `lcm` | Jumps to the finished video at every step and adds new noise. Made for fast LoRAs with few steps. It keeps sound and video on their own schedules, also when you connect ComfyUI's *KSamplerSelect*. `euler` stays the recommended choice for the DMD2 LoRA |
+| *Load Model*, *Load LoRA*: paths | `model_path_override` and `lora_path_override` take the full path of a file outside the ComfyUI folders. They are advanced inputs: show them from the node |
 | *Sampler* panel | A moving preview after every step, and the expected time once you have made a first video. The preview uses the small decoder [lighttaew2_2](https://huggingface.co/lightx2v/Autoencoders) by LightX2V |
 | *Load Model*, `ram_gb` | 0 is automatic: it uses most of the RAM that is free |
 | *Load LoRA*, `skip_layers` | `auto` leaves out layers 0, 1, 38 and 39 of the fast LoRAs, which cause coloured stains and dark pictures. `none` uses all layers |

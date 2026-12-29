@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import gc
 import hashlib
 import importlib.machinery
@@ -107,7 +108,7 @@ def ensure_magi2_imports(_code_dir: Path | str | None = None) -> None:
         magi2_mod._magi2_w4a8_sinks_patched = True
 
     if not getattr(magi2_mod, "_magi2_w4a8_mhc_patched", False):
-        magi2_mod.HyperConnection.post = staticmethod(chunked_hyper_post)
+        magi2_mod.HyperConnection.post = staticmethod(functools.partial(chunked_hyper_post, reuse=True))
         magi2_mod.HyperConnection.pre = chunked_hyper_pre
         magi2_mod._magi2_w4a8_mhc_patched = True
 
@@ -220,8 +221,19 @@ def resolve_swap(swap: SwapConfig, device: torch.device) -> tuple[float, int, in
 def cache_that_fits(cache_gb: float, free_gb: float, tokens: int, clips: int = 1) -> float:
     """The part of ``cache_gb`` that leaves room for the computation. Measured on an RTX 5090: 5.3 GiB for 15,400
     tokens (640x352, 5 s) and 14.0 GiB for 61,600 tokens (1280x720, 5 s), plus 1 GiB for the weights on their way."""
-    needed = 3.5 + tokens / 1000 * (0.21 + 0.1 * (max(1, clips) - 1))
-    return max(0.0, min(float(cache_gb), float(int(free_gb - needed - 1.5))))
+    return max(0.0, min(float(cache_gb), float(int(free_gb - memory_needed(tokens, clips) - 1.5))))
+
+
+def memory_needed(tokens: int, clips: int = 1) -> float:
+    """GiB on the card for the computation of one step, without the weights that stay there."""
+    return 3.5 + tokens / 1000 * (0.21 + 0.1 * (max(1, clips) - 1))
+
+
+def longest_seconds(free_gb: float, width: int, height: int, fps: float, clips: int = 1) -> float:
+    """About the longest video of this size that fits, rounded down to half a second."""
+    tokens = max(0.0, free_gb - 3.5) * 1000 / (0.21 + 0.1 * (max(1, clips) - 1))
+    frames = int(tokens / ((width // 16) * (height // 16))) * 4 - 3
+    return max(0.0, int(frames / fps * 2) / 2)
 
 
 _MAGI2_RULES = (
@@ -1245,6 +1257,11 @@ def sample_latents(
     if swap.vram_preset != "Manual" and device.type == "cuda":
         free_gb = (torch.cuda.mem_get_info(device)[0] + torch.cuda.memory_reserved(device)) / 2**30
         fitting = cache_that_fits(vram_cache_gb, free_gb, max(seq_lens), batch_n)
+        if memory_needed(max(seq_lens), batch_n) > free_gb:
+            print(
+                f"[MAGI2-W4A8] WARNING: this video needs about {memory_needed(max(seq_lens), batch_n):.0f} GB on the card and "
+                f"{free_gb:.0f} GB are free. At {width}x{height}, about {longest_seconds(free_gb, width, height, fps, batch_n):g} "
+                "seconds fit. If it stops with an out of memory error, choose a shorter or smaller video.", flush=True)
         if fitting < vram_cache_gb:
             print(f"[MAGI2-W4A8] This size needs more memory: vram_cache {vram_cache_gb:.0f}G -> {fitting:.0f}G", flush=True)
             wrapper.set_vram_cache_gb(fitting)

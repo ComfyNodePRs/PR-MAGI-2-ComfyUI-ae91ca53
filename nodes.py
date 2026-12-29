@@ -322,6 +322,7 @@ _MAGI2_SAMPLERS = [
     "ipndm",
     "er_sde",
     "sa_solver",
+    "lcm",
 ]
 
 _MAGI2_SCHEDULERS = [
@@ -1303,19 +1304,36 @@ class MAGI2Sampler:
             picture, sharp = film(x0, fps)
             notify(unique_id, film=picture, film_sharp=sharp, film_step=int(step))
 
-        out = sample_latents(
-            model, positive, width, height, seconds, fps,
-            int(steps), int(top_k), int(seed),
-            guide_audio=latent_image.get("guide_audio"), film_cb=_on_film if emit else None,
-            first_frame=first_frame, progress_cb=_on_progress, cache_mode=cache_mode, batch_size=batch_size,
-            sampler_name=sampler_name, scheduler=scheduler,
-            video_shift=float(video_shift), audio_shift=float(audio_shift),
-            sampler=sampler, sigmas=sigmas, ref_latents=ref_latents,
-            attention_backend=attention_backend,
-            save_resume_checkpoint=bool(save_resume_checkpoint),
-            preview_step=int(preview_step),
-            spark_keep_percent=float(spark_keep_percent),
-        )
+        import torch
+
+        try:
+            out = sample_latents(
+                model, positive, width, height, seconds, fps,
+                int(steps), int(top_k), int(seed),
+                guide_audio=latent_image.get("guide_audio"), film_cb=_on_film if emit else None,
+                first_frame=first_frame, progress_cb=_on_progress, cache_mode=cache_mode, batch_size=batch_size,
+                sampler_name=sampler_name, scheduler=scheduler,
+                video_shift=float(video_shift), audio_shift=float(audio_shift),
+                sampler=sampler, sigmas=sigmas, ref_latents=ref_latents,
+                attention_backend=attention_backend,
+                save_resume_checkpoint=bool(save_resume_checkpoint),
+                preview_step=int(preview_step),
+                spark_keep_percent=float(spark_keep_percent),
+            )
+        except torch.cuda.OutOfMemoryError as exc:
+            from .backend.pipeline import longest_seconds
+
+            card = torch.cuda.get_device_properties(0).total_memory / 2**30 - 1.0
+            fits = longest_seconds(card, width, height, fps, int(batch_size))
+            advice = (
+                f"About {fits:g} seconds fit on your card at {width}x{height} and {fps:g} fps."
+                if fits < seconds
+                else "Close other programs that use the card, or choose a shorter or smaller video."
+            )
+            raise torch.cuda.OutOfMemoryError(
+                f"The graphics card has too little memory for this video. {advice} Leave vram_preset at Auto. "
+                f"({str(exc).splitlines()[0]})"
+            ) from exc
         elapsed = time.time() - t0
         clips = int(out.get("batch_size", batch_size))
         if sampler is None and sigmas is None and ref_latents is None and not save_resume_checkpoint:

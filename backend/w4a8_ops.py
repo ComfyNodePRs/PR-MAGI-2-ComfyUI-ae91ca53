@@ -12,6 +12,7 @@ import torch
 from torch import Tensor
 
 from .attention import last_layer
+from .card_memory import tidy
 from .head_stream import HeadStream
 from .pread_safetensors import _DTYPE_MAP, AlignedPinnedBuffer, PreadSafetensors, alloc_exact_pinned
 
@@ -26,17 +27,20 @@ _H4 = ((1.0, 1.0, 1.0, -1.0), (1.0, 1.0, -1.0, 1.0), (1.0, -1.0, 1.0, 1.0), (-1.
 _HADAMARD_CACHE: dict[tuple[int, str], Tensor] = {}
 _TRITON_FAILED_DEVICES: set[str] = set()
 _SWIGLU_FALLBACK_WARNED = False
+LARGE_VIDEO = 30_000  # tokens; 1280x720 with 5 seconds has 61,000
 
 
 def chunked_hyper_post(
-    s: Tensor, out: Tensor, h_post: Tensor, h_res: Tensor, chunk: int = 4096
+    s: Tensor, out: Tensor, h_post: Tensor, h_res: Tensor, chunk: int = 4096, reuse: bool = False
 ) -> Tensor:
-    """Bit-exact FP32 HyperConnection.post chunked along T to cut transient activation VRAM."""
+    """Bit-exact FP32 HyperConnection.post chunked along T to cut transient activation VRAM.
+
+    ``reuse``: write the result over ``s``. Each row depends only on itself, and a long video saves a block of GBs."""
     t_len = s.shape[0]
     if t_len <= chunk:
         spread = torch.einsum("tn,tc->tnc", h_post.float(), out.float())
         return (torch.einsum("tij,tjc->tic", h_res.float(), s.float()) + spread).to(s.dtype)
-    res = torch.empty_like(s)
+    res = s if reuse and not torch.is_grad_enabled() else torch.empty_like(s)
     for c0 in range(0, t_len, chunk):
         c1 = min(c0 + chunk, t_len)
         spread = torch.einsum("tn,tc->tnc", h_post[c0:c1].float(), out[c0:c1].float())
@@ -1020,17 +1024,25 @@ def attention_with_sinks_sdpa(
 
     if q.is_cuda:
         try:
-            qh = qv.permute(1, 0, 2).unsqueeze(0).contiguous()
-            kh = kv.repeat_interleave(rep, dim=1).permute(1, 0, 2).unsqueeze(0).contiguous()
-            vh = vv.repeat_interleave(rep, dim=1).permute(1, 0, 2).unsqueeze(0).contiguous()
-            out_fa, lse_fa, *_ = torch.ops.aten._scaled_dot_product_flash_attention(
-                qh, kh, vh, 0.0, False, False, scale=scale
-            )
-            weight = torch.sigmoid(lse_fa[0].float() - sinks.float()[:, None])
-            out = (out_fa[0].float() * weight[..., None]).permute(1, 0, 2).to(q.dtype)
-            if S == valid:
-                return out
-            return torch.cat([out, q.new_zeros(S - valid, H, D)], dim=0)
+            # Heads do not depend on each other: a large video goes through in groups, with the same result.
+            groups = 8 // rep if valid > LARGE_VIDEO and rep in (1, 2, 4, 8) else G
+            out = torch.empty(S, H, D, dtype=q.dtype, device=q.device)
+            out[valid:] = 0
+            for g0 in range(0, G, groups):
+                g1 = min(g0 + groups, G)
+                heads = slice(g0 * rep, g1 * rep)
+                qh = qv[:, heads].permute(1, 0, 2).unsqueeze(0).contiguous()
+                kh = kv[:, g0:g1].repeat_interleave(rep, dim=1).permute(1, 0, 2).unsqueeze(0).contiguous()
+                vh = vv[:, g0:g1].repeat_interleave(rep, dim=1).permute(1, 0, 2).unsqueeze(0).contiguous()
+                out_fa, lse_fa, *_ = torch.ops.aten._scaled_dot_product_flash_attention(
+                    qh, kh, vh, 0.0, False, False, scale=scale
+                )
+                weight = torch.sigmoid(lse_fa[0].float() - sinks[heads].float()[:, None])
+                out[:valid, heads] = (out_fa[0].float() * weight[..., None]).permute(1, 0, 2).to(q.dtype)
+                del qh, kh, vh, out_fa, lse_fa, weight
+            return out
+        except torch.cuda.OutOfMemoryError:
+            raise  # the way below needs even more memory
         except Exception:
             pass
 
@@ -2570,6 +2582,8 @@ class StreamingMagi2Wrapper:
                     try:
                         if idx == 0:
                             self._start_heads()
+                        if args[0].shape[0] > LARGE_VIDEO:
+                            tidy(self.device, wanted_gb=0.2 * args[0].shape[0] / 1000)
                         self._load_layer(idx)
                         res = fn(*args, **kwargs)
                     except BaseException:
