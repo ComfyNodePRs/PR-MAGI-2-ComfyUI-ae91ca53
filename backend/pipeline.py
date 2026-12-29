@@ -1217,6 +1217,7 @@ def sample_latents(
         if progress_cb is not None:
             progress_cb(ticks[0], eff_steps * total_layers)
 
+    joined = batch_n > 1 and cache_mode == "Off (Exact)"  # all clips in one pass, see clips.py
     wrapper = StreamingMagi2Wrapper(
         model,
         model_path,
@@ -1233,7 +1234,7 @@ def sample_latents(
         direct_io=swap.direct_io,
         cache_mode=cache_mode,
         total_steps=eff_steps,
-        batch_size=batch_n,
+        batch_size=1 if joined else batch_n,
         loras=loras,
         progressive_experts_dir=model_bundle.get("progressive_experts_dir"),
         progressive_bpw=model_bundle.get("progressive_bpw", "Off"),
@@ -1244,14 +1245,17 @@ def sample_latents(
     run_model = [model.forward]
 
     rescues = [0]
+    run_clips = [None]  # JoinedClips, once the memory plan is known
 
     def _use_less_memory() -> bool:
         """The card is full: keep the finished steps and prepare to repeat only this one."""
-        if swap.vram_preset == "Manual" or batch_n != 1 or rescues[0] == 2:
+        if swap.vram_preset == "Manual" or (batch_n != 1 and not joined) or rescues[0] == 2:
             return False
         rescues[0] += 1
         wrapper.free_card()
-        if rescues[0] == 1 and cache_mode == "Off (Exact)":
+        if rescues[0] == 1 and joined:
+            run_clips[0].keep_state_on(None)
+        elif rescues[0] == 1 and cache_mode == "Off (Exact)":
             run_model[0] = long_video.enable(model)  # nothing new if the video already works this way
         else:
             wrapper.set_part_sizes(16, 512)
@@ -1273,6 +1277,18 @@ def sample_latents(
                     raise
         step_counter[0] += 1
         print(f"[MAGI2-W4A8] Step {step_counter[0]:02d}/{steps:02d} in {time.time() - t_s:.1f}s | {mem_str(device)}", flush=True)
+        return out
+
+    def _forward_clips(hiddens, ropes, ctxs):
+        if not joined:
+            return wrapper.run_batched_step(hiddens, ropes, ctxs)
+        out = None
+        while out is None:
+            try:
+                out = run_clips[0](hiddens, ropes, ctxs)
+            except torch.cuda.OutOfMemoryError:
+                if not _use_less_memory():
+                    raise
         return out
 
     model.forward = _timed_forward
@@ -1310,7 +1326,22 @@ def sample_latents(
     if device.type == "cuda":
         free_gb = card_memory.free_gb(device)
         card_memory.set_limit(device, free_gb - 0.7)
-    if auto and device.type == "cuda":
+    if joined:
+        from .clips import JoinedClips
+
+        tokens = sum(seq.total for seq in clip_seqs)
+        state_gb = tokens * 24576 * 2 / 2**30
+        needed = long_video.needed_gb(tokens) + state_gb + 2.0
+        on_card = device.type == "cuda" and needed <= free_gb
+        run_clips[0] = JoinedClips(model, device, device if on_card else None)
+        if not on_card:
+            wrapper.keep_ram_free(tokens * 24576 * 2)
+        fitting = min(vram_cache_gb, max(0.0, free_gb - needed - 1.0)) if on_card else 0.0
+        if auto and device.type == "cuda" and fitting < vram_cache_gb:
+            wrapper.set_vram_cache_gb(fitting)
+            vram_cache_gb = fitting
+        print(f"[MAGI2-W4A8] {batch_n} clips in one pass, {tokens} tokens" + ("" if on_card else f", {state_gb:.0f} GB of working memory in RAM"), flush=True)
+    elif auto and device.type == "cuda":
         tokens = max(seq_lens)
         fitting = cache_that_fits(vram_cache_gb, free_gb, tokens, batch_n)
         in_ram = batch_n == 1 and cache_mode == "Off (Exact)" and memory_needed(tokens) > free_gb
@@ -1487,7 +1518,7 @@ def sample_latents(
                 if pin_ok:
                     torch.cuda.current_stream(device).synchronize()
 
-                hiddens_cpu = wrapper.run_batched_step(hiddens_cpu, ropes, ctxs)
+                hiddens_cpu = _forward_clips(hiddens_cpu, ropes, ctxs)
                 vv_out: list[torch.Tensor] = []
                 av_out: list[torch.Tensor] = []
                 for b in range(batch_n):
@@ -1610,7 +1641,7 @@ def sample_latents(
                     torch.cuda.current_stream(device).synchronize()
 
                 # Run ALL B clips through every layer loading each layer/head from SSD ONCE!
-                hiddens_cpu = wrapper.run_batched_step(hiddens_cpu, ropes, ctxs)
+                hiddens_cpu = _forward_clips(hiddens_cpu, ropes, ctxs)
 
                 # Post-adapter & Euler update per clip
                 dv = (video_ts[i] - video_ts[i + 1]).to(device)

@@ -14,6 +14,7 @@ from torch import Tensor
 from .attention import _tell_once, last_layer, without_flash
 from .card_memory import tidy
 from .head_stream import HeadStream
+from .kitchen import function as kitchen
 from .pread_safetensors import _DTYPE_MAP, AlignedPinnedBuffer, PreadSafetensors, alloc_exact_pinned
 
 try:
@@ -978,10 +979,9 @@ def dequant_w4a8(
     total_rows = q_flat.shape[0]
 
     if bits == 4 and q_flat.is_cuda:
-        import comfy_kitchen as ck
 
         cb = codebook.to(device=q_flat.device, dtype=torch.float32) if codebook is not None else None
-        out = ck.dequantize_w4a8_int8_weight(
+        out = kitchen("dequantize_w4a8_int8_weight", q_flat.device)(
             q_flat, sr_flat, sc_flat, codebook=cb,
             group_size=group_size, convrot_groupsize=convrot_groupsize, output_dtype=out_dtype,
         )
@@ -1890,7 +1890,6 @@ class StreamingMagi2Wrapper:
         self._next_head0_fut = self._io_pool.submit(_job)
 
     def _load_layer(self, layer_idx: int) -> None:
-        import comfy_kitchen as ck
 
         layer = self.model.block.layers[layer_idx]
         last_layer.set(layer_idx == len(self.model.block.layers) - 1)
@@ -1958,7 +1957,7 @@ class StreamingMagi2Wrapper:
 
                 def _w4a8_linear(rows: Tensor, q_: Tensor, sr_: Tensor, sc_: Tensor, cb_: Tensor | None, gs_: int, rot_: int) -> Tensor:
                     if rows.shape[0] <= LARGE_VIDEO:
-                        return ck.w4a8_int8_linear(rows, q_, sr_, sc_, codebook=cb_, group_size=gs_, convrot_groupsize=rot_, out_dtype=rows.dtype)
+                        return kitchen("w4a8_int8_linear", rows.device)(rows, q_, sr_, sc_, codebook=cb_, group_size=gs_, convrot_groupsize=rot_, out_dtype=rows.dtype)
                     res = rows.new_empty(rows.shape[0], q_.shape[0])  # its INT32 copy of a long video would take GBs
                     for lo in range(0, rows.shape[0], LARGE_VIDEO):
                         res[lo : lo + LARGE_VIDEO] = _w4a8_linear(rows[lo : lo + LARGE_VIDEO], q_, sr_, sc_, cb_, gs_, rot_)
@@ -2351,7 +2350,7 @@ class StreamingMagi2Wrapper:
                             sub_outputs = None
                             if not self._triton_warned:
                                 self._triton_warned = True
-                                print(f"[MAGI2-W4A8] Triton grouped MoE failed ({exc}); falling back to ck.w4a8_int8_linear.", flush=True)
+                                print(f"[MAGI2-W4A8] Triton grouped MoE failed ({exc}); falling back to comfy-kitchen.", flush=True)
 
                     if sub_outputs is None:
                         sub_inputs = head_x.index_select(0, sub_toks)
@@ -2376,12 +2375,12 @@ class StreamingMagi2Wrapper:
                             for e, n in enumerate(sub_counts):
                                 if n:
                                     rows = sub_inputs[start : start + n]
-                                    gu_out = ck.w4a8_int8_linear(
+                                    gu_out = kitchen("w4a8_int8_linear", dev)(
                                         rows, gu_q[e], gu_sr[e], gu_sc[e], codebook=gu_cb,
                                         group_size=gu_gs, convrot_groupsize=gu_rot, out_dtype=x.dtype,
                                     )
                                     hidden = swiglu7(gu_out).to(x.dtype)
-                                    sub_outputs[start : start + n] = ck.w4a8_int8_linear(
+                                    sub_outputs[start : start + n] = kitchen("w4a8_int8_linear", dev)(
                                         hidden, dn_q[e], dn_sr[e], dn_sc[e], codebook=dn_cb,
                                         group_size=dn_gs, convrot_groupsize=dn_rot, out_dtype=x.dtype,
                                     )
@@ -2994,7 +2993,6 @@ class StreamingMagi2Wrapper:
         clip_ids: list[Tensor],
     ) -> None:
         """Stream each MoE head ONCE from SSD/cache and apply to all B clips (in-place into contiguous ``[lH, S, d]`` ``clip_heads``)."""
-        import comfy_kitchen as ck
         from .native.transformer import swiglu7, swiglu7_pair
 
         B = len(clip_heads)
@@ -3285,9 +3283,9 @@ class StreamingMagi2Wrapper:
                                 hidden_rot = rotate_groups(hidden, dn_rot)
                                 sub_out[cur_o : cur_o + n] = hidden_rot @ w_dn[e].t()
                             elif use_ck_w4:
-                                gu_out = ck.w4a8_int8_linear(rows, gu_q[lo + e], gu_sr[lo + e], gu_sc[lo + e], codebook=gu_cb, group_size=gu_gs, convrot_groupsize=gu_rot, out_dtype=dtype)
+                                gu_out = kitchen("w4a8_int8_linear", rows.device)(rows, gu_q[lo + e], gu_sr[lo + e], gu_sc[lo + e], codebook=gu_cb, group_size=gu_gs, convrot_groupsize=gu_rot, out_dtype=dtype)
                                 hidden = swiglu7(gu_out).to(dtype)
-                                sub_out[cur_o : cur_o + n] = ck.w4a8_int8_linear(hidden, dn_q[lo + e], dn_sr[lo + e], dn_sc[lo + e], codebook=dn_cb, group_size=dn_gs, convrot_groupsize=dn_rot, out_dtype=dtype)
+                                sub_out[cur_o : cur_o + n] = kitchen("w4a8_int8_linear", hidden.device)(hidden, dn_q[lo + e], dn_sr[lo + e], dn_sc[lo + e], codebook=dn_cb, group_size=dn_gs, convrot_groupsize=dn_rot, out_dtype=dtype)
                             else:
                                 hidden = swiglu7_pair(rows @ w_gu[e, :f_dim].t(), rows @ w_gu[e, f_dim:].t()).to(dtype)
                                 sub_out[cur_o : cur_o + n] = hidden @ w_dn[e].t()

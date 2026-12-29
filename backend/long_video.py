@@ -46,7 +46,13 @@ def attention_forward(self, x: Tensor, rope: Tensor, ctx) -> Tensor:
         v[at] = pv.reshape(-1, G, D).to(v.dtype)
     token = over_queries.set(True)
     try:
-        out = T.attention_with_sinks(q, k, v, self.sinks, ctx.valid)
+        clips = getattr(ctx, "clips", None)
+        if clips is None:
+            out = T.attention_with_sinks(q, k, v, self.sinks, ctx.valid)
+        else:  # several clips in one state: each one sees only itself
+            out = q
+            for first, last, valid in clips:
+                out[first:last] = T.attention_with_sinks(q[first:last], k[first:last], v[first:last], self.sinks, valid)
     finally:
         over_queries.reset(token)
     del q, k, v
@@ -122,4 +128,8 @@ def enable(model, card: torch.device | None = None):
         layer.mlp.pre_norm.forward = types.MethodType(norm_forward, layer.mlp.pre_norm)
         if hasattr(layer.mlp, "moe_mlp"):
             layer.mlp.moe_mlp._route = types.MethodType(route, layer.mlp.moe_mlp)
-    return lambda *a, **k: model_forward(model, buffer, *a, **k)
+    def forward(*args, **kwargs):
+        return model_forward(model, buffer, *args, **kwargs)
+
+    forward.buffer = buffer
+    return forward

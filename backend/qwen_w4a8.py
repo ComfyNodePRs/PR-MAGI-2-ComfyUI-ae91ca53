@@ -37,7 +37,7 @@ class _MetaLinearW4A8:
     ) -> Callable:
         orig_fwd = mod.forward
         if use_cuda_ck and bits == 4:
-            import comfy_kitchen as ck
+            from .kitchen import function as kitchen
 
             cb_f = cb.float() if cb is not None else None
             bias_dev = bias
@@ -47,7 +47,7 @@ class _MetaLinearW4A8:
                 x2 = x.reshape(-1, orig_shape[-1])
                 if x2.dtype != torch.bfloat16:
                     x2 = x2.to(torch.bfloat16)
-                out = ck.w4a8_int8_linear(
+                out = kitchen("w4a8_int8_linear", x.device)(
                     x2, q, sr, sc, codebook=cb_f, bias=bias_dev,
                     group_size=gs, convrot_groupsize=rot, out_dtype=x.dtype,
                 )
