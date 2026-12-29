@@ -38,6 +38,26 @@ class Windows(unittest.TestCase):
         again = windows.join(windows.split(sound, p.audio, p.window_audio, 0), p.audio, p.audio_rows, 0)
         self.assertLess((again - sound).abs().max().item(), 1e-5)
 
+    def test_anchor(self):
+        for seconds, size, overlap, fps, anchor in ((30, 10, 2.5, 12.5, 1), (60, 10, 2.5, 12.5, 2), (45, 5, 1, 25, 0.1)):
+            p = windows.plan(seconds, size, overlap, fps, 4, anchor)
+            self.assertEqual(p.video[-1] + p.own(p.count - 1), p.frames)
+            ends = [v + p.own(i) for i, v in enumerate(p.video)]
+            self.assertTrue(all(end - later >= max(1, round(overlap * fps / 4)) for end, later in zip(ends, p.video[1:])))
+            whole = torch.randn(3, p.frames, 2, 2)
+            parts = windows.split(whole, p.video, p.window_frames, 1, p.anchor)
+            self.assertTrue(all(torch.equal(q[:, : p.anchor], whole[:, : p.anchor]) for q in parts))
+            for q in parts[1:]:
+                q[:, : p.anchor] = 99.0  # must not matter
+            self.assertLess((windows.join(parts, p.video, p.frames, 1, p.anchor) - whole).abs().max().item(), 1e-5)
+            clock = _Clock(SimpleNamespace(time_pos_fps=4.0, audio_latent_fps=44100 / 1024), 4, "cpu")
+            for i in range(p.count):
+                video, audio = windows.positions(clock, p, i, fps)
+                self.assertEqual((len(video), len(audio)), (p.window_frames, p.window_audio))
+                self.assertTrue(torch.all(video[1:] > video[:-1]))
+                self.assertLessEqual(video[-1].item(), 30.5 * 4)
+                self.assertLess(abs(audio[-1].item() - video[-1].item()), 2.0)
+
     def test_join_changes_gradually(self):
         parts = [torch.zeros(1, 10), torch.ones(1, 10)]
         out = windows.join(parts, (0, 6), 16, 1)[0]

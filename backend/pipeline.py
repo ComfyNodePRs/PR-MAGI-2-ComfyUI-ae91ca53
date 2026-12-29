@@ -1170,7 +1170,8 @@ def sample_latents(
     prompt_texts = list(cond.get("texts") or [cond["text"]])
     from . import windows
 
-    parts = windows.plan(float(seconds), float(window[0]), float(window[1]), float(fps), ec.vae_stride[0]) if window else None
+    parts = windows.plan(float(seconds), float(window[0]), float(window[1]), float(fps), ec.vae_stride[0],
+                         float(window[2]) if len(window) > 2 else 0.0) if window else None
     if parts is not None:
         if not use_official_euler or cache_mode != "Off (Exact)":
             raise ValueError("Long Video works with sampler_name euler, scheduler magi2_shifted, the default shifts and speed_mode Exact.")
@@ -1182,7 +1183,7 @@ def sample_latents(
             prompt_texts = prompt_texts * parts.count
         T, A, save_resume_checkpoint, preview_step = parts.window_frames, parts.window_audio, False, 0
         print("[MAGI2-W4A8] Long video in windows: " + ", ".join(
-            f"{s:.1f}-{s + T * ec.vae_stride[0] / fps:.1f} s" for s in parts.starts), flush=True)
+            f"{s:.1f}-{s + parts.own(n) * ec.vae_stride[0] / fps:.1f} s" for n, s in enumerate(parts.starts)), flush=True)
     per_prompt_batch = max(1, int(batch_size))
     clip_prompt_idx = [u for u in range(len(prompt_texts)) for _ in range(per_prompt_batch)]
     batch_n = len(clip_prompt_idx)
@@ -1584,7 +1585,7 @@ def sample_latents(
             text_rows_list = [trows_u[u] for u in clip_prompt_idx]
             if parts is not None:  # one noise for the whole video: windows agree where they overlap
                 noise = sample_noise((1, ec.z_dim, parts.frames, *grid[1:]), seed=int(seed), stream="base_video", device=device)[0]
-                videos = windows.split(noise, parts.video, T, 1)
+                videos = windows.split(noise, parts.video, T, 1, parts.anchor)
                 noise = sample_noise((1, parts.audio_rows, 64), seed=int(seed), stream="base_audio", device=device)[0]
                 audios = windows.split(noise, parts.audio, A, 0)
                 del noise
@@ -1666,9 +1667,9 @@ def sample_latents(
                     del hid_b, out_b, v_vel, a_vel
                 del hiddens_cpu
                 if parts is not None:
-                    whole_video = windows.join(videos, parts.video, parts.frames, 1)
+                    whole_video = windows.join(videos, parts.video, parts.frames, 1, parts.anchor)
                     whole_audio = windows.join(audios, parts.audio, parts.audio_rows, 0)
-                    videos = windows.split(whole_video, parts.video, T, 1)
+                    videos = windows.split(whole_video, parts.video, T, 1, parts.anchor)
                     audios = windows.split(whole_audio, parts.audio, A, 0)
                 if want_preview and x0_hats:
                     try:

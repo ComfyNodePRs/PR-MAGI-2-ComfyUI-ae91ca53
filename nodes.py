@@ -1469,11 +1469,15 @@ class MAGI2LongVideo:
                 "seconds": ("FLOAT", {"default": 30.0, "min": 5.0, "max": 120.0, "step": 0.5, "tooltip": "Length of the whole video. Replaces the seconds of Empty Latent."}),
                 "window_seconds": ("FLOAT", {"default": 10.0, "min": 1.0, "max": 20.0, "step": 0.5, "tooltip": "Length of one window. Longer windows keep people and places more alike, and need more memory."}),
                 "overlap_seconds": ("FLOAT", {"default": 2.5, "min": 0.3, "max": 10.0, "step": 0.1, "tooltip": "How much of a window is shared with the next one. More overlap hides the joins and takes longer."}),
-            }
+            },
+            "optional": {
+                "anchor_seconds": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 5.0, "step": 0.1, "tooltip": "Every window also sees this much from the start of the video, so that people and places stay the same. 0 = off."}),
+            },
         }
 
-    def apply(self, latent, seconds, window_seconds, overlap_seconds):
-        return ({**latent, "seconds": float(seconds), "window": (float(window_seconds), float(overlap_seconds))},)
+    def apply(self, latent, seconds, window_seconds, overlap_seconds, anchor_seconds=1.0):
+        window = (float(window_seconds), float(overlap_seconds), float(anchor_seconds))
+        return ({**latent, "seconds": float(seconds), "window": window},)
 
 
 class MAGI2HardwareAdvisor:
