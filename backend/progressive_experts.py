@@ -21,7 +21,7 @@ from typing import Sequence
 import torch
 from torch import Tensor
 
-from .pread_safetensors import AlignedPinnedBuffer, PreadSafetensors
+from .pread_safetensors import AlignedPinnedBuffer, PreadSafetensors, alloc_exact_pinned
 
 try:
     import triton
@@ -166,29 +166,26 @@ if triton is not None:
         K_FIVE: tl.constexpr,
         K_ORIG: tl.constexpr,
         GS: tl.constexpr,
-        BLOCK_B: tl.constexpr,
+        BLOCK_K: tl.constexpr,
     ):
         row = tl.program_id(0)
         bb = tl.program_id(1)
         if row >= N_ROWS:
             return
-        j = bb * BLOCK_B + tl.arange(0, BLOCK_B)
-        mask_b = j < K_FIVE
+        col = bb * BLOCK_K + tl.arange(0, BLOCK_K)
+        mask = col < K_ORIG
         r64 = row.to(tl.int64)
-        byte = tl.load(PK_ptr + r64 * K_FIVE + j, mask=mask_b, other=0).to(tl.int32)
+        byte_idx = col // 5
+        lane = col - byte_idx * 5
+        byte = tl.load(PK_ptr + r64 * K_FIVE + byte_idx, mask=mask, other=0).to(tl.int32)
+        pow3 = tl.where(lane == 0, 1, tl.where(lane == 1, 3, tl.where(lane == 2, 9, tl.where(lane == 3, 27, 81))))
+        d = (byte // pow3) % 3
+        lv = (d - 1).to(tl.float32)
         ng = K_ORIG // GS
+        gid = tl.minimum(col // GS, ng - 1)
+        sr = tl.load(SR_ptr + r64 * ng + gid, mask=mask, other=0.0).to(tl.float32)
         sc = tl.load(SC_ptr + r64).to(tl.float32) * 1.2240
-        out_base = OUT_ptr + r64 * K_ORIG
-        cur = byte
-        for lane in tl.static_range(5):
-            col = j * 5 + lane
-            mask_c = mask_b & (col < K_ORIG)
-            d = cur % 3
-            cur = cur // 3
-            gid = tl.minimum(col // GS, ng - 1)
-            sr = tl.load(SR_ptr + r64 * ng + gid, mask=mask_c, other=0.0).to(tl.float32)
-            lv = tl.where(d == 1, 0.0, tl.where(d == 0, -1.0, 1.0))
-            tl.store(out_base + col, (lv * sr * sc).to(tl.bfloat16), mask=mask_c)
+        tl.store(OUT_ptr + r64 * K_ORIG + col, (lv * sr * sc).to(tl.bfloat16), mask=mask)
 
     @triton.jit
     def _unpack_lf_1bit_batch_kernel(
@@ -199,25 +196,25 @@ if triton is not None:
         N_ROWS,
         K_EIGHT: tl.constexpr,
         GS: tl.constexpr,
-        BLOCK_B: tl.constexpr,
+        BLOCK_K: tl.constexpr,
     ):
         row = tl.program_id(0)
         bb = tl.program_id(1)
         if row >= N_ROWS:
             return
-        j = bb * BLOCK_B + tl.arange(0, BLOCK_B)
-        mask = j < K_EIGHT
-        byte = tl.load(PK_ptr + row.to(tl.int64) * K_EIGHT + j, mask=mask, other=0).to(tl.int32)
-        ng = (K_EIGHT * 8) // GS
-        gid = (j * 8) // GS
-        sr = tl.load(SR_ptr + row.to(tl.int64) * ng + gid, mask=mask, other=0.0).to(tl.float32)
-        sc = tl.load(SC_ptr + row.to(tl.int64)).to(tl.float32)
+        k_orig = K_EIGHT * 8
+        col = bb * BLOCK_K + tl.arange(0, BLOCK_K)
+        mask = col < k_orig
+        r64 = row.to(tl.int64)
+        byte = tl.load(PK_ptr + r64 * K_EIGHT + (col >> 3), mask=mask, other=0).to(tl.int32)
+        pos = ((byte >> (col & 7)) & 1) != 0
+        ng = k_orig // GS
+        gid = col // GS
+        sr = tl.load(SR_ptr + r64 * ng + gid, mask=mask, other=0.0).to(tl.float32)
+        sc = tl.load(SC_ptr + r64).to(tl.float32)
         scale = sr * sc * 0.7978845608028654
-        out_base = OUT_ptr + row.to(tl.int64) * (K_EIGHT * 8) + j * 8
-        for lane in tl.static_range(8):
-            pos = ((byte >> lane) & 1) != 0
-            val = tl.where(pos, scale, -scale)
-            tl.store(out_base + lane, val.to(tl.bfloat16), mask=mask)
+        val = tl.where(pos, scale, -scale)
+        tl.store(OUT_ptr + r64 * k_orig + col, val.to(tl.bfloat16), mask=mask)
 
     @triton.jit
     def _unpack_lf_2bit_batch_kernel(
@@ -228,25 +225,24 @@ if triton is not None:
         N_ROWS,
         K_QUARTER: tl.constexpr,
         GS: tl.constexpr,
-        BLOCK_B: tl.constexpr,
+        BLOCK_K: tl.constexpr,
     ):
         row = tl.program_id(0)
         bb = tl.program_id(1)
         if row >= N_ROWS:
             return
-        j = bb * BLOCK_B + tl.arange(0, BLOCK_B)
-        mask = j < K_QUARTER
-        byte = tl.load(PK_ptr + row.to(tl.int64) * K_QUARTER + j, mask=mask, other=0).to(tl.int32)
-        ng = (K_QUARTER * 4) // GS
-        gid = (j * 4) // GS
-        sr = tl.load(SR_ptr + row.to(tl.int64) * ng + gid, mask=mask, other=0.0).to(tl.float32)
-        sc = tl.load(SC_ptr + row.to(tl.int64)).to(tl.float32)
-        scale = sr * sc
-        out_base = OUT_ptr + row.to(tl.int64) * (K_QUARTER * 4) + j * 4
-        for lane in tl.static_range(4):
-            c = (byte >> (2 * lane)) & 3
-            lv = tl.where(c < 2, tl.where(c == 0, -1.5104176, -0.4527800), tl.where(c == 2, 0.4527800, 1.5104176))
-            tl.store(out_base + lane, (lv * scale).to(tl.bfloat16), mask=mask)
+        k_orig = K_QUARTER * 4
+        col = bb * BLOCK_K + tl.arange(0, BLOCK_K)
+        mask = col < k_orig
+        r64 = row.to(tl.int64)
+        byte = tl.load(PK_ptr + r64 * K_QUARTER + (col >> 2), mask=mask, other=0).to(tl.int32)
+        c = (byte >> ((col & 3) << 1)) & 3
+        lv = tl.where(c < 2, tl.where(c == 0, -1.5104176, -0.4527800), tl.where(c == 2, 0.4527800, 1.5104176))
+        ng = k_orig // GS
+        gid = col // GS
+        sr = tl.load(SR_ptr + r64 * ng + gid, mask=mask, other=0.0).to(tl.float32)
+        sc = tl.load(SC_ptr + r64).to(tl.float32)
+        tl.store(OUT_ptr + r64 * k_orig + col, (lv * sr * sc).to(tl.bfloat16), mask=mask)
 
     @triton.jit
     def _unpack_lf_4bit_batch_kernel(
@@ -256,29 +252,29 @@ if triton is not None:
         N_ROWS,
         K_QUARTER: tl.constexpr,
         GS: tl.constexpr,
-        BLOCK_B: tl.constexpr,
+        BLOCK_K: tl.constexpr,
     ):
         row = tl.program_id(0)
         bb = tl.program_id(1)
         if row >= N_ROWS:
             return
-        j = bb * BLOCK_B + tl.arange(0, BLOCK_B)
-        mask = j < K_QUARTER
+        k_orig = K_QUARTER * 4
+        col = bb * BLOCK_K + tl.arange(0, BLOCK_K)
+        mask = col < k_orig
         r64 = row.to(tl.int64)
-        b2 = tl.load(PK2_ptr + r64 * K_QUARTER + j, mask=mask, other=0).to(tl.int32)
-        br = tl.load(PKR_ptr + r64 * K_QUARTER + j, mask=mask, other=0).to(tl.int32)
-        ng = (K_QUARTER * 4) // GS
-        gid = (j * 4) // GS
+        byte_idx = col >> 2
+        shift = (col & 3) << 1
+        b2 = tl.load(PK2_ptr + r64 * K_QUARTER + byte_idx, mask=mask, other=0).to(tl.int32)
+        br = tl.load(PKR_ptr + r64 * K_QUARTER + byte_idx, mask=mask, other=0).to(tl.int32)
+        c2 = (b2 >> shift) & 3
+        cr = (br >> shift) & 3
+        v2 = tl.where(c2 < 2, tl.where(c2 == 0, -1.5104176, -0.4527800), tl.where(c2 == 2, 0.4527800, 1.5104176))
+        vr = tl.where(cr < 2, tl.where(cr == 0, -1.5104176, -0.4527800), tl.where(cr == 2, 0.4527800, 1.5104176))
+        ng = k_orig // GS
+        gid = col // GS
         s2 = tl.load(SR2_ptr + r64 * ng + gid, mask=mask, other=0.0).to(tl.float32) * tl.load(SC2_ptr + r64).to(tl.float32)
         sr = tl.load(SRR_ptr + r64 * ng + gid, mask=mask, other=0.0).to(tl.float32) * tl.load(SCR_ptr + r64).to(tl.float32)
-        out_base = OUT_ptr + r64 * (K_QUARTER * 4) + j * 4
-        for lane in tl.static_range(4):
-            c2 = (b2 >> (2 * lane)) & 3
-            cr = (br >> (2 * lane)) & 3
-            v2 = tl.where(c2 < 2, tl.where(c2 == 0, -1.5104176, -0.4527800), tl.where(c2 == 2, 0.4527800, 1.5104176))
-            vr = tl.where(cr < 2, tl.where(cr == 0, -1.5104176, -0.4527800), tl.where(cr == 2, 0.4527800, 1.5104176))
-            val = v2 * s2 + vr * sr
-            tl.store(out_base + lane, val.to(tl.bfloat16), mask=mask)
+        tl.store(OUT_ptr + r64 * k_orig + col, (v2 * s2 + vr * sr).to(tl.bfloat16), mask=mask)
 
 
 def unpack_lf_ternary(pk: Tensor, sr_f8: Tensor, sc_f32: Tensor, k_orig: int, gs: int = GS_DEFAULT) -> Tensor:
@@ -287,9 +283,9 @@ def unpack_lf_ternary(pk: Tensor, sr_f8: Tensor, sc_f32: Tensor, k_orig: int, gs
     k_five = int(pk.shape[-1])
     n_rows = int(pk.numel() // k_five)
     out = torch.empty((*pk.shape[:-1], k_orig), device=pk.device, dtype=torch.bfloat16)
-    block_b = 64 if k_five >= 64 else 32
-    _unpack_lf_ternary_batch_kernel[(n_rows, triton.cdiv(k_five, block_b))](
-        pk, sr_f8, sc_f32, out, n_rows, K_FIVE=k_five, K_ORIG=k_orig, GS=gs, BLOCK_B=block_b, num_warps=4,
+    block_k = 512 if k_orig >= 512 else 256
+    _unpack_lf_ternary_batch_kernel[(n_rows, triton.cdiv(k_orig, block_k))](
+        pk, sr_f8, sc_f32, out, n_rows, K_FIVE=k_five, K_ORIG=k_orig, GS=gs, BLOCK_K=block_k, num_warps=4,
     )
     return out
 
@@ -301,9 +297,9 @@ def unpack_lf_1bit(pk: Tensor, sr_f8: Tensor, sc_f32: Tensor, gs: int = GS_DEFAU
     k = k_eight * 8
     n_rows = int(pk.numel() // k_eight)
     out = torch.empty((*pk.shape[:-1], k), device=pk.device, dtype=torch.bfloat16)
-    block_b = 64 if k_eight >= 64 else 32
-    _unpack_lf_1bit_batch_kernel[(n_rows, triton.cdiv(k_eight, block_b))](
-        pk, sr_f8, sc_f32, out, n_rows, K_EIGHT=k_eight, GS=gs, BLOCK_B=block_b, num_warps=4,
+    block_k = 512 if k >= 512 else 256
+    _unpack_lf_1bit_batch_kernel[(n_rows, triton.cdiv(k, block_k))](
+        pk, sr_f8, sc_f32, out, n_rows, K_EIGHT=k_eight, GS=gs, BLOCK_K=block_k, num_warps=4,
     )
     return out
 
@@ -315,9 +311,9 @@ def unpack_lf_2bit(pk: Tensor, sr_f8: Tensor, sc_f32: Tensor, gs: int = GS_DEFAU
     k = k_q * 4
     n_rows = int(pk.numel() // k_q)
     out = torch.empty((*pk.shape[:-1], k), device=pk.device, dtype=torch.bfloat16)
-    block_b = 64 if k_q >= 64 else 32
-    _unpack_lf_2bit_batch_kernel[(n_rows, triton.cdiv(k_q, block_b))](
-        pk, sr_f8, sc_f32, out, n_rows, K_QUARTER=k_q, GS=gs, BLOCK_B=block_b, num_warps=4,
+    block_k = 512 if k >= 512 else 256
+    _unpack_lf_2bit_batch_kernel[(n_rows, triton.cdiv(k, block_k))](
+        pk, sr_f8, sc_f32, out, n_rows, K_QUARTER=k_q, GS=gs, BLOCK_K=block_k, num_warps=4,
     )
     return out
 
@@ -333,15 +329,15 @@ def unpack_lf_4bit(
     k = k_q * 4
     n_rows = int(pk2.numel() // k_q)
     out = torch.empty((*pk2.shape[:-1], k), device=pk2.device, dtype=torch.bfloat16)
-    block_b = 64 if k_q >= 64 else 32
-    _unpack_lf_4bit_batch_kernel[(n_rows, triton.cdiv(k_q, block_b))](
-        pk2, sr2, sc2, pkr, srr, scr, out, n_rows, K_QUARTER=k_q, GS=gs, BLOCK_B=block_b, num_warps=4,
+    block_k = 512 if k >= 512 else 256
+    _unpack_lf_4bit_batch_kernel[(n_rows, triton.cdiv(k, block_k))](
+        pk2, sr2, sc2, pkr, srr, scr, out, n_rows, K_QUARTER=k_q, GS=gs, BLOCK_K=block_k, num_warps=4,
     )
     return out
 
 
 def _build_tile_table_indexed(pairs: list[tuple[int, int]], device: torch.device) -> tuple[Tensor, int]:
-    """Build ``(start, end, expert_local_idx)`` int32 tile table for ``_grouped_mm_triton``."""
+    """Build ``(start, end, expert_local_idx)`` int32 tile table without per-call ``cudaHostAlloc``."""
     total_rows = sum(cnt for _, cnt in pairs)
     bm = 32 if total_rows <= max(1, len(pairs)) * 32 else 64
     tiles: list[tuple[int, int, int]] = []
@@ -352,8 +348,9 @@ def _build_tile_table_indexed(pairs: list[tuple[int, int]], device: torch.device
             for start in range(offset, end, bm):
                 tiles.append((start, end, ep_i))
             offset = end
-    tab = torch.tensor(tiles, dtype=torch.int32, device="cpu", pin_memory=device.type == "cuda")
-    return tab.to(device, non_blocking=device.type == "cuda"), bm
+    # Avoid pin_memory=True here: repeated cudaHostAlloc/cudaFreeHost stalls the GPU globally!
+    tab = torch.tensor(tiles, dtype=torch.int32, device="cpu")
+    return tab.to(device), bm
 
 
 class ProgressiveExpertsReader:
@@ -404,11 +401,16 @@ class ProgressiveExpertsReader:
         self._cache_1: dict[int, dict[str, Tensor]] = {}
         self._cache_2: dict[int, dict[str, Tensor]] = {}
         self._cache_4: dict[int, dict[str, Tensor]] = {}
-        self._abufs: dict[str, list[AlignedPinnedBuffer]] = {}
+        # Double-buffered pinned direct-I/O staging slots per plane suffix so async head prefetch
+        # never overwrites a buffer currently being copied to GPU on self._copy_stream.
+        self._abufs: dict[tuple[str, int], list[AlignedPinnedBuffer]] = {}
+        self._slot_events: dict[tuple[str, int], torch.cuda.Event] = {}
+        self._slot_pending: dict[tuple[str, int], bool] = {}
+        self._copy_stream = torch.cuda.Stream(device=device) if device.type == "cuda" else None
         self._cache_used = 0
         self._gpu_budget = int(max(vram_cache_gb, 0) * 2**30) if device.type == "cuda" else 0
         self._gpu_used = 0
-        self._fetch_pool = ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4))
+        self._fetch_pool = ThreadPoolExecutor(max_workers=1)
 
         print(
             f"[MAGI2-LF-PROG] Opened {self.dir} | target_bpw={self.target_bpw:.2f} | "
@@ -420,10 +422,14 @@ class ProgressiveExpertsReader:
 
     def close(self) -> None:
         self._fetch_pool.shutdown(wait=True)
+        if self._copy_stream is not None:
+            self._copy_stream.synchronize()
         for bufs in self._abufs.values():
             for ab in bufs:
                 ab.release()
         self._abufs.clear()
+        self._slot_events.clear()
+        self._slot_pending.clear()
         if self.r1 is not None:
             self.r1.close()
         if self.r2 is not None:
@@ -455,7 +461,21 @@ class ProgressiveExpertsReader:
             self._gpu_used += size
             return cache[li]
         if self._cache_used + size <= self.ram_cache_bytes:
-            cache[li] = {k: reader.read_tensor(k, "cpu") for k in ks}
+            packed: dict[str, Tensor] = {}
+            for k in ks:
+                if self.device.type == "cuda" and reader.has_direct_io:
+                    packed[k] = reader.read_tensor_direct(k)
+                else:
+                    t = reader.read_tensor(k, "cpu")
+                    if self.device.type == "cuda":
+                        try:
+                            pt = alloc_exact_pinned(t.shape, t.dtype, pin_memory=True)
+                            pt.copy_(t)
+                            t = pt
+                        except (RuntimeError, OSError):
+                            pass
+                    packed[k] = t
+            cache[li] = packed
             self._cache_used += size
             return cache[li]
         return None
@@ -468,16 +488,23 @@ class ProgressiveExpertsReader:
         sfx: str,
         g_base: int,
         num_experts: int,
+        slot: int = 0,
     ) -> dict[str, Tensor]:
         ks = self._plane_keys(li, sfx)
         g_end = g_base + num_experts
         if cached is not None:
             return {k: cached[k][g_base:g_end] for k in ks}
         if reader.has_direct_io:
-            bufs = self._abufs.get(sfx)
+            skey = (sfx, slot)
+            if self._slot_pending.get(skey):
+                ev = self._slot_events.get(skey)
+                if ev is not None:
+                    ev.synchronize()
+                self._slot_pending[skey] = False
+            bufs = self._abufs.get(skey)
             if bufs is None:
                 bufs = [AlignedPinnedBuffer(pin_memory=self.device.type == "cuda") for _ in range(len(ks))]
-                self._abufs[sfx] = bufs
+                self._abufs[skey] = bufs
             reqs = [(k, g_base, g_end, bufs[i]) for i, k in enumerate(ks)]
             tensors = reader.read_slice0_batch_direct(reqs)
             return dict(zip(ks, tensors))
@@ -493,7 +520,7 @@ class ProgressiveExpertsReader:
             else:
                 runs.append((e, e + 1))
         # Fixed row slots avoid a high-water allocation per variable-size run.
-        buffers = self._abufs.setdefault("sparse4", [])
+        buffers = self._abufs.setdefault(("sparse4", 0), [])
         while len(buffers) < len(selected) * len(keys):
             buffers.append(AlignedPinnedBuffer(pin_memory=False))
         reqs = [(k, base + i, base + j, buffers[r * len(keys) + t])
@@ -501,15 +528,39 @@ class ProgressiveExpertsReader:
         parts = self.r4.read_slice0_batch_direct(reqs)
         return {k: torch.cat(parts[t::len(keys)], dim=0) for t, k in enumerate(keys)}
 
-    def _slice_head_pack(self, h_pack: dict[str, Tensor], li: int, sfx: str, local_ids: list[int]) -> tuple[Tensor, ...]:
+    def _slice_head_pack(
+        self,
+        h_pack: dict[str, Tensor],
+        li: int,
+        sfx: str,
+        local_ids: list[int],
+        copy_stream: torch.cuda.Stream | None = None,
+    ) -> tuple[Tensor, ...]:
         if not local_ids:
             return tuple()
         ks = self._plane_keys(li, sfx)
-        if local_ids[-1] - local_ids[0] + 1 == len(local_ids):
-            # Sorted IDs. Blocking transfer protects reusable direct I/O buffers.
-            return tuple(h_pack[k][local_ids[0]:local_ids[-1]+1].to(self.device) for k in ks)
-        idx_t = torch.tensor(local_ids, dtype=torch.long, device=h_pack[ks[0]].device)
-        return tuple(h_pack[k].index_select(0, idx_t).to(self.device) for k in ks)
+        is_cont = local_ids[-1] - local_ids[0] + 1 == len(local_ids)
+        src_dev = h_pack[ks[0]].device
+        idx_t = None if is_cont else torch.tensor(local_ids, dtype=torch.long, device=src_dev)
+
+        def _gather(t: Tensor) -> Tensor:
+            return t[local_ids[0] : local_ids[-1] + 1] if is_cont else t.index_select(0, idx_t)
+
+        if copy_stream is not None and src_dev.type == "cpu" and self.device.type == "cuda":
+            with torch.cuda.stream(copy_stream):
+                return tuple(_gather(h_pack[k]).to(self.device, non_blocking=h_pack[k].is_pinned()) for k in ks)
+        return tuple(_gather(h_pack[k]).to(self.device) for k in ks)
+
+    def _record_slot_event(self, sfx: str, slot: int) -> None:
+        if self._copy_stream is None:
+            return
+        skey = (sfx, slot)
+        ev = self._slot_events.get(skey)
+        if ev is None:
+            ev = torch.cuda.Event()
+            self._slot_events[skey] = ev
+        ev.record(self._copy_stream)
+        self._slot_pending[skey] = True
 
     def run_layer_experts(
         self,
@@ -540,9 +591,19 @@ class ProgressiveExpertsReader:
         from .w4a8_ops import _grouped_mm_triton, rotate_groups
 
         use_triton = bool(self.fast_grouped_mm and triton is not None and dev.type == "cuda")
-        hot_limit = max(4096, self.token_chunk * 8)
+        hot_limit = max(32768, self.token_chunk * 32)
+        copy_stream = self._copy_stream
+        is_pure_base = (not self.has_2bit) or (self.target_bpw <= self.base_bpw + 0.01)
+        is_pure_2bit = (1.99 <= self.target_bpw <= 2.01) and (self.r2 is not None)
+        pf_reader = self.r2 if (self.target_bpw >= 1.99 and self.r2 is not None) else self.r1
+        pf_cache = c2 if (self.target_bpw >= 1.99 and self.r2 is not None) else c1
+        pf_sfx = "2bit" if (self.target_bpw >= 1.99 and self.r2 is not None) else self.base_sfx
+        pf_fut = None
+        pf_slot = 0
 
         for idx_h, h in enumerate(active_heads):
+            slot = idx_h & 1
+            next_slot = (idx_h + 1) & 1
             g_base = (head_start + h) * num_experts
             hx_rot = x_rot_by_head[idx_h]
             fi = ids[h].flatten()
@@ -556,33 +617,73 @@ class ProgressiveExpertsReader:
             for e_i, c_i in enumerate(counts):
                 starts[e_i] = run
                 run += c_i
-            mass = torch.zeros(num_experts, dtype=torch.float32, device=dev)
-            mass.scatter_add_(0, fi.long(), fp.float())
             active_e = [e for e, c in enumerate(counts) if c > 0]
             if not active_e:
+                if pf_fut is not None:
+                    pf_fut.result()
+                    pf_fut = None
                 continue
-            bmap = allocate_expert_bits(mass, active_e, self.target_bpw, self.has_2bit, self.has_4bit, base_bpw=self.base_bpw)
+
+            if is_pure_base:
+                bmap = {e: 1 for e in active_e}
+            elif is_pure_2bit:
+                bmap = {e: 2 for e in active_e}
+            else:
+                mass = torch.zeros(num_experts, dtype=torch.float32, device=dev)
+                mass.scatter_add_(0, fi.long(), fp.float())
+                bmap = allocate_expert_bits(mass, active_e, self.target_bpw, self.has_2bit, self.has_4bit, base_bpw=self.base_bpw)
 
             need_1 = self.r1 is not None and any(b == 1 for b in bmap.values())
             need_2 = self.r2 is not None and any(b >= 2 for b in bmap.values())
             need_4 = self.r4 is not None and any(b == 4 for b in bmap.values())
-            h1 = self._read_head_slice(self.r1, c1, li, self.base_sfx, g_base, num_experts) if need_1 else None
-            h2 = self._read_head_slice(self.r2, c2, li, "2bit", g_base, num_experts) if need_2 else None
+
+            prefetched = pf_fut.result() if pf_fut is not None else None
+            pf_fut = None
+
+            if prefetched is not None and pf_sfx == self.base_sfx and need_1:
+                h1 = prefetched
+            else:
+                h1 = self._read_head_slice(self.r1, c1, li, self.base_sfx, g_base, num_experts, slot=slot) if need_1 else None
+
+            if prefetched is not None and pf_sfx == "2bit" and need_2:
+                h2 = prefetched
+            else:
+                h2 = self._read_head_slice(self.r2, c2, li, "2bit", g_base, num_experts, slot=slot) if need_2 else None
+
             compact = need_4 and c4 is None and self.target_bpw >= 1.99
             if compact:
                 selected = [e for e in active_e if bmap[e] == 4]
                 row4 = {e: i for i, e in enumerate(selected)}
                 h4 = self._read_residual(li, g_base, selected)
             else:
-                h4 = self._read_head_slice(self.r4, c4, li, "res2bit", g_base, num_experts) if need_4 else None
-            # Move the common plane once. Gather mixed subsets on device.
-            if h2 is not None and self.target_bpw >= 1.99 and dev.type == "cuda":
-                h2 = {k: t.to(dev) for k, t in h2.items()}
+                h4 = self._read_head_slice(self.r4, c4, li, "res2bit", g_base, num_experts, slot=slot) if need_4 else None
 
-            h_out = torch.zeros(S, d, dtype=torch.float32, device=dev)
-            for c0 in range(0, len(active_e), self.experts_per_batch):
-                chunk = active_e[c0 : c0 + self.experts_per_batch]
-                n_chunk = len(chunk)
+            # Overlap disk read of next head's primary plane (in ping-pong slot) with current head's GPU compute.
+            if (
+                idx_h + 1 < len(active_heads)
+                and pf_reader is not None
+                and pf_cache is None
+                and pf_reader.has_direct_io
+            ):
+                next_g_base = (head_start + active_heads[idx_h + 1]) * num_experts
+                pf_slot = next_slot
+                pf_fut = self._fetch_pool.submit(
+                    self._read_head_slice, pf_reader, pf_cache, li, pf_sfx, next_g_base, num_experts, pf_slot
+                )
+
+            # Move the common plane once on copy_stream. Gather mixed subsets on device.
+            if h2 is not None and self.target_bpw >= 1.99 and dev.type == "cuda" and not next(iter(h2.values())).is_cuda:
+                if copy_stream is not None:
+                    with torch.cuda.stream(copy_stream):
+                        h2 = {k: t.to(dev, non_blocking=t.is_pinned()) for k, t in h2.items()}
+                    self._record_slot_event("2bit", slot)
+                    torch.cuda.current_stream(dev).wait_stream(copy_stream)
+                else:
+                    h2 = {k: t.to(dev) for k, t in h2.items()}
+
+            chunks = [active_e[c0 : c0 + self.experts_per_batch] for c0 in range(0, len(active_e), self.experts_per_batch)]
+
+            def _prep_chunk(chunk: list[int]):
                 t1_pos: list[int] = []
                 t1_loc: list[int] = []
                 t2_pos: list[int] = []
@@ -600,11 +701,24 @@ class ProgressiveExpertsReader:
                     else:
                         t4_pos.append(loc_i)
                         t4_loc.append(e)
+                p1_c = self._slice_head_pack(h1, li, self.base_sfx, t1_loc, copy_stream=copy_stream) if (h1 is not None and t1_loc) else ()
+                p2_c = self._slice_head_pack(h2, li, "2bit", t2_loc, copy_stream=copy_stream) if (h2 is not None and t2_loc) else ()
+                p24_c = self._slice_head_pack(h2, li, "2bit", t4_loc, copy_stream=copy_stream) if (h2 is not None and t4_loc) else ()
+                p4_c = self._slice_head_pack(h4, li, "res2bit", [row4[e] for e in t4_loc] if compact else t4_loc, copy_stream=copy_stream) if (h4 is not None and t4_loc) else ()
+                return (chunk, t1_pos, t2_pos, t4_pos, p1_c, p2_c, p24_c, p4_c)
 
-                p1 = self._slice_head_pack(h1, li, self.base_sfx, t1_loc) if (h1 is not None and t1_loc) else ()
-                p2 = self._slice_head_pack(h2, li, "2bit", t2_loc) if (h2 is not None and t2_loc) else ()
-                p2_for4 = self._slice_head_pack(h2, li, "2bit", t4_loc) if (h2 is not None and t4_loc) else ()
-                p4 = self._slice_head_pack(h4, li, "res2bit", [row4[e] for e in t4_loc] if compact else t4_loc) if (h4 is not None and t4_loc) else ()
+            h_out = torch.zeros(S, d, dtype=torch.float32, device=dev)
+            cur_pack = _prep_chunk(chunks[0]) if chunks else None
+            p1 = p2 = p2_for4 = p4 = ()
+            for ch_i in range(len(chunks)):
+                if copy_stream is not None:
+                    torch.cuda.current_stream(dev).wait_stream(copy_stream)
+                    # Issue #2 / Xid 31 guard: keep previous chunk's GPU buffers alive until compute reads finish.
+                    copy_stream.wait_stream(torch.cuda.current_stream(dev))
+                chunk, t1_pos, t2_pos, t4_pos, p1, p2, p2_for4, p4 = cur_pack  # type: ignore[misc]
+                if ch_i + 1 < len(chunks):
+                    cur_pack = _prep_chunk(chunks[ch_i + 1])
+                n_chunk = len(chunk)
 
                 def _unpack_base(pack_b: tuple[Tensor, ...]) -> tuple[Tensor, Tensor]:
                     if self.base_sfx == "ternary":
@@ -711,6 +825,15 @@ class ProgressiveExpertsReader:
                     _run_pytorch_fallback()
 
                 del w_gu, w_dn
+
+            if copy_stream is not None:
+                copy_stream.wait_stream(torch.cuda.current_stream(dev))  # same for the last chunk
+                if h1 is not None and self.r1 is not None and c1 is None and self.r1.has_direct_io:
+                    self._record_slot_event(self.base_sfx, slot)
+                if h2 is not None and self.r2 is not None and c2 is None and self.r2.has_direct_io:
+                    self._record_slot_event("2bit", slot)
+                if h4 is not None and self.r4 is not None and c4 is None and not compact and self.r4.has_direct_io:
+                    self._record_slot_event("res2bit", slot)
 
             out[:, h] = h_out
 
