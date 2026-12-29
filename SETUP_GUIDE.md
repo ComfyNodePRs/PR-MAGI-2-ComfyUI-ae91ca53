@@ -1,87 +1,82 @@
-# MAGI-2-ComfyUI — Start Here: Quant Picker, Model Folders & RAM/VRAM Guide
+# Setup guide
 
-New to MAGI-2-ComfyUI and overwhelmed by the options? Start with this single page.
+You only need this page if the [3 steps](https://github.com/alisson-anjos/MAGI-2-ComfyUI#start-in-3-steps) are not enough.
 
----
+## Which version of the model?
 
-## 1. Which Quant Should I Download?
+**Take QTIP 2-bit.** Change only for one of these reasons:
 
-Pick one of these three — ignore everything else:
+| Reason | Version | Size | Download |
+| --- | --- | ---: | --- |
+| None: the recommended one | **QTIP 2-bit** | 128 GiB | `python download_models.py` |
+| Low-end PC, little disk space or RAM | QTIP-1.5-Mix | 105 GiB | [see below](#qtip-15-mix) |
+| Low-end PC, slow SSD | Ternary | 115 GiB | `python download_models.py --quant lf-ternary` |
+| Closest to the original, fast SSD | W4A8 | 256 GiB | `python download_models.py --quant w4a8` |
 
-| Quant | Disk Size | Best For | Recommended? |
-| --- | ---: | --- | --- |
-| **`QTIP 2-bit`** (`qtip_2bit_sharded/`) | **`~128 GiB`** | **Almost everyone** — 12–32 GB GPUs, 64–256 GB RAM. Best balance of speed, sharpness, and 4–6 step DMD2 LoRA quality. | **Yes (Default)** |
-| **`QTIP-1.5-Mix`** *(coming soon)* | `~105 GiB` | Tighter disk/RAM budgets — new ternary-free Hessian TCQ quant currently in final validation (replaces legacy `lf-ternary`). | Coming soon |
-| **`W4A8 int`** (`w4a8_sharded/`) | `~256 GiB` | Maximum fidelity, closest to the 900 GB BF16 model (best with fast NVMe and/or large RAM). | Optional |
+Every version also needs about 20 GB for the text encoder and the decoders.
 
-> **Skip the older split format:** New users should **ignore** `lf_progressive/`, `magi2_lf_non_moe_w6a8`, and `lf_experts_*` folders. Those are legacy multi-folder layouts — **`qtip_2bit_sharded/`** is a single self-contained folder with zero extra expert-folder wiring.
+- **QTIP-1.5-Mix** is a little softer. With the LoRA, use 8 steps.
+- **Ternary** has the lowest quality: fur and fabric can show a woven pattern, and the LoRA can leave coloured bands. Use 16 steps without the LoRA.
 
----
+## Memory
 
-## 2. Where Do the Models Go?
+In *MAGI-2 · Load Model*:
 
-### Option A — One Command (Easiest, Recommended)
-Run this inside `ComfyUI/custom_nodes/MAGI-2-ComfyUI/` and it downloads every file into the exact right folder:
+| Your RAM | `ram_gb` |
+| --- | ---: |
+| 32 GB | 8 |
+| 64 GB | 40 |
+| 128 GB | 100 |
+| 256 GB | 160 |
 
-```bash
-python download_models.py --quant qtip2
-```
+With 256 GB of RAM, QTIP 2-bit fits completely, and nothing is read from the SSD after the first step.
 
-### Option B — Manual Folder Layout
-Place files **directly** inside ComfyUI's standard folders (**do not** nest an extra `magi-2/` subfolder under `diffusion_models/`):
+Leave `vram_preset` at *Auto (Detect GPU)*. For 1280×720, choose *Manual* and set `vram_cache_gb` to 2, choose *Flash H8* as attention in the sampler, and set `tile_size` to 512 in *Decode*.
+
+## Folders
+
+`download_models.py` puts everything here:
 
 ```text
 ComfyUI/models/
 ├── diffusion_models/
-│   ├── qtip_2bit_sharded/                            # all shards + model.safetensors.index.json
+│   ├── qtip_2bit_sharded/                     the model, the whole folder
 │   └── audio_latent_stats.safetensors
 ├── text_encoders/
-│   ├── qwen3.5_27b_w4a8_int.safetensors              # ~18 GB Qwen3.5-27B
-│   └── Qwen3.5-27B/                                  # config.json + tokenizer files
+│   ├── qwen3.5_27b_w4a8_int.safetensors       reads the prompt
+│   └── Qwen3.5-27B/                           its tokenizer and config files
 ├── vae/
-│   ├── turbo_vae/                                    # video decoder
-│   ├── ear_vae/                                      # 44.1 kHz stereo audio decoder
-│   └── Wan2.2_VAE.pth                                # only needed for Image-to-Video (I2V)
+│   ├── turbo_vae/                             makes the picture
+│   ├── ear_vae/                               makes the sound
+│   └── Wan2.2_VAE.pth                         only for pictures and references
 └── loras/
-    └── magi2_dmd2_v3_4-6step_WIP_g0042.safetensors   # optional (updated 109 MB clean build for 4–6 steps)
+    └── magi2_dmd2_v3_4-6step_WIP_g0042.safetensors   optional, for 6 to 8 steps
 ```
 
-*(Dedicated `ComfyUI/models/magi2/` folders are also supported automatically by the loader if you already keep everything there.)*
+The model on another SSD? Put its path in `model_path_override` of *Load Model* (advanced).
 
----
+## Download by hand
 
-## 3. Recommended Settings by GPU VRAM & System RAM
+Run these in the `ComfyUI` folder.
 
-Set **`ram_gb`** in the clean V2 **`MAGI-2 · Load Model`** node *(or **`ram_cache_gb`** in the legacy **`Memory & Swap`** node)*. The default is `0` / `16`, which leaves most RAM unused — raising it eliminates SSD thrashing.
+```bash
+# The model
+hf download Alissonerdx/MAGI-2-ComfyUI --include "qtip_2bit_sharded/*" "audio_latent_stats.safetensors" --local-dir models/diffusion_models
 
-| Your Hardware | Model | `ram_gb` / `ram_cache_gb` | `vram_preset` | Notes |
-| --- | --- | ---: | --- | --- |
-| **12–16 GB VRAM + 32–64 GB RAM** | `qtip_2bit_sharded` | **`16–36`** | `Auto (Detect GPU)` | Keep `direct_io = True`, `prefetch = True` |
-| **24 GB VRAM (RTX 3090 / 4090) + 64 GB RAM** | `qtip_2bit_sharded` | **`36–40`** | `Auto (Detect GPU)` | Leaves safe headroom out of 64 GB. For `1280×720`: `Flash H8`, `tile_size = 512`, `vram_cache_gb = 2–4` |
-| **24–32 GB VRAM + 128 GB RAM** | `qtip_2bit_sharded` | **`96–105`** | `Auto (Detect GPU)` | Caches nearly the entire model in RAM |
-| **24–32 GB VRAM + 256 GB RAM** *(0% SSD after step 1)* | `qtip_2bit_sharded` | **`160–180`** | `Auto (Detect GPU)` | Step 1 fills pinned RAM; **steps 2+ run 100% from RAM with zero SSD reads.** |
+# The text encoder and its tokenizer
+hf download Alissonerdx/MAGI-2-ComfyUI qwen3.5_27b_w4a8_int.safetensors --local-dir models/text_encoders
+hf download Qwen/Qwen3.5-27B --include "*.jinja" "*.json" "*.txt" --exclude "*.safetensors.index.json" --local-dir models/text_encoders/Qwen3.5-27B
 
-> **Why `qtip_2bit_sharded` (not `w4a8_sharded`) for zero SSD streaming on 256 GB RAM?**
-> `w4a8_sharded` is `~256 GiB` on disk, so it cannot fit 100% inside 256 GB RAM once the OS, Qwen3.5, and denoising activations are accounted for. `qtip_2bit_sharded` (`~128 GiB`) fits completely in RAM with generous headroom.
+# The decoders
+hf download sand-ai/MAGI-2-TurboVAED --local-dir models/vae/turbo_vae
+hf download earlab/EAR_VAE --include "pretrained_weight/ear_vae_44k.pyt" "*.json" "config/*" --local-dir models/vae/ear_vae
+hf download Wan-AI/Wan2.2-TI2V-5B Wan2.2_VAE.pth --local-dir models/vae
+```
 
----
+### QTIP-1.5-Mix
 
-## 4. Fast 6–8 Step Inference (DMD2 v3 LoRA) & `1280×720` Checklist
+Use this in place of the first command above, then run the others:
 
-- **Use the updated `109 MB` LoRA:** [`magi2_dmd2_v3_4-6step_WIP_g0042.safetensors`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/loras/magi2_dmd2_v3_4-6step_WIP_g0042.safetensors) *(dense edge layers `0, 1, 38, 39` stripped to fix `1280×720` colored stains while keeping full sharpness)*. If you downloaded the earlier `176 MB` copy, re-download it.
-- **Recommended DMD2 v3 settings:** `strength = 1.0`, **`steps = 6–8`** *(`6` balanced, `8` sharpest / best for `1280×720`; **avoid `4 steps` at `1280×720` on `v3`** — causes motion ghosting halos; keep `4 steps` only for quick `640×352` drafts)*, `sampler_name = euler`, `scheduler = magi2_shifted`, `video_shift = 7.0`, `audio_shift = 3.0`.
-- **For `1280×720` on 24–32 GB GPUs:** set `attention_backend = Flash H8`, `tile_size = 512`, and lower `vram_cache_gb` to **`2–4`**.
-- **For `25 fps`:** run `git pull` and reload the latest workflow (or verify `Decode.fps` is linked to `CreateVideo.fps` so it doesn't stay at `12.5`).
-
----
-
-## 5. Recommended Starter Workflows
-
-Run `git pull` in `ComfyUI/custom_nodes/MAGI-2-ComfyUI/`, restart ComfyUI, and drag one of these onto the canvas:
-
-- **Fast 4–6 steps (with DMD2 LoRA):** [`examples/t2v_dmd2_6step_clean.json`](examples/t2v_dmd2_6step_clean.json)
-- **Full 16 steps (no LoRA):** [`examples/t2v_clean.json`](examples/t2v_clean.json)
-
-*(All older `MAGI2W4A8*` workflows remain 100% compatible under `MAGI-2/legacy`.)*
-
-See [`DISTILL_LORAS.md`](DISTILL_LORAS.md) for full DMD2 details and [`README.md`](README.md) for benchmarks, prompting tips, and CLI tools.
+```bash
+hf download Alissonerdx/MAGI-2-ComfyUI --include "qtip_15_mix_sharded/*" "audio_latent_stats.safetensors" --local-dir models/diffusion_models
+```
