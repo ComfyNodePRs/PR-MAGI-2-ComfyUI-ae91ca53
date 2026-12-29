@@ -12,6 +12,8 @@ layout = ContextVar("magi2_attention_layout", default=None)
 BLOCK = 64
 # part of the key blocks every Spark query block reads exactly
 spark_keep = ContextVar("magi2_spark_keep", default=0.2)
+# long videos: write the result over the queries, which nobody needs afterwards
+over_queries = ContextVar("magi2_over_queries", default=False)
 # whether the running layer is the last one, where Spark's error is highest
 last_layer = ContextVar("magi2_last_layer", default=False)
 
@@ -149,11 +151,11 @@ def grouped(q, k, v, sinks, valid, mode, tau=-4.0):
                 "SageAttention requires the 'sageattention' package; switch attention_backend back to Default or Flash H8."
             ) from exc
 
-    out = torch.empty_like(q)
+    out = q if over_queries.get() else torch.empty_like(q)
     out[valid:].zero_()
     for lo in range(0, heads, 8):
         hi = min(lo + 8, heads)
-        x = q[:valid, lo:hi].transpose(0, 1).contiguous()
+        x = q[:valid, lo:hi].transpose(0, 1).contiguous()  # a copy: its place in q is free for the result
         def expand(t):
             if repeat == 8:
                 head = t[:valid, lo // 8].unsqueeze(0)

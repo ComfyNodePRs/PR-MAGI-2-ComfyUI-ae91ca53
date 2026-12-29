@@ -2141,8 +2141,10 @@ class StreamingMagi2Wrapper:
             def _batched_experts(x: Tensor, probs: Tensor, ids: Tensor) -> Tensor:
                 S, lH, d = x.shape
                 E = moe.num_experts
-                out = torch.zeros(S, lH, d, dtype=x.dtype, device=x.device)
                 active_heads = [h for h in range(lH) if moe.head_start + h < moe.num_heads]
+                # A long video has no room for a second tensor of this size. Every head reads only its own part of x and
+                # is written when it is finished, so the result can take the place of the input.
+                out = x if S > LARGE_VIDEO and len(active_heads) == lH else torch.zeros(S, lH, d, dtype=x.dtype, device=x.device)
                 if not active_heads:
                     return out
 

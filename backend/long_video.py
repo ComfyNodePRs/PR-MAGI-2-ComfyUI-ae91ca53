@@ -9,7 +9,12 @@ import torch
 from torch import Tensor
 
 PART = 4096  # rows on the card at a time
-GB_PER_1000_TOKENS = 0.08  # on the card, with 2.5 more; measured: 19.1 GiB for 233,000 tokens
+GB_PER_1000_TOKENS = 0.046  # on the card, with 2.5 more; measured: 12.7 GiB for 231,000 tokens
+
+
+def needed_gb(tokens: int) -> float:
+    """GiB on the card for one step with the state in RAM."""
+    return 2.5 + tokens / 1000 * GB_PER_1000_TOKENS
 
 
 def segments(sizes, part: int = PART):
@@ -24,6 +29,7 @@ def segments(sizes, part: int = PART):
 
 def attention_forward(self, x: Tensor, rope: Tensor, ctx) -> Tensor:
     """``Attention.forward`` without full-length FP32 copies. ``x`` is written over: nobody needs it afterwards."""
+    from .attention import over_queries
     from .native import transformer as T
 
     rows, H, G, D = x.shape[0], self.num_heads_q, self.num_heads_kv, self.head_dim
@@ -38,7 +44,11 @@ def attention_forward(self, x: Tensor, rope: Tensor, ctx) -> Tensor:
         q[at] = T.apply_rope(self.q_norm(pq.reshape(-1, H, D), sizes), rope[at]).to(q.dtype)
         k[at] = T.apply_rope(self.k_norm(pk.reshape(-1, G, D), sizes), rope[at]).to(k.dtype)
         v[at] = pv.reshape(-1, G, D).to(v.dtype)
-    out = T.attention_with_sinks(q, k, v, self.sinks, ctx.valid)
+    token = over_queries.set(True)
+    try:
+        out = T.attention_with_sinks(q, k, v, self.sinks, ctx.valid)
+    finally:
+        over_queries.reset(token)
     del q, k, v
     for lo, hi, sizes in segments(ctx.sizes):
         part = (out[ctx.perm[lo:hi]].float() * gate[lo:hi, :, None]).flatten(1).bfloat16()
@@ -47,10 +57,11 @@ def attention_forward(self, x: Tensor, rope: Tensor, ctx) -> Tensor:
 
 
 def norm_forward(self, x: Tensor, sizes) -> Tensor:
-    """``RMSNorm.forward`` in parts: the FP32 copies of a whole long video do not fit."""
+    """``RMSNorm.forward`` in parts and over ``x``: the FP32 copies of a whole long video do not fit."""
     from .native.transformer import rms_norm
 
-    out = torch.empty_like(x, dtype=self.out_dtype or x.dtype)
+    dtype = self.out_dtype or x.dtype
+    out = x if dtype == x.dtype else torch.empty_like(x, dtype=dtype)
     for lo, hi, part in segments(sizes):
         out[lo:hi] = rms_norm(x[lo:hi], self.weight, part, self.eps, out.dtype)
     return out
@@ -90,8 +101,9 @@ def model_forward(self, buffer, x, text, coords, modality, time_features, valid)
     return out
 
 
-def enable(model):
-    """Give the attention of ``model`` the function above and return the forward to use."""
+def enable(model, card: torch.device | None = None):
+    """Give the attention of ``model`` the function above and return the forward to use. The state goes to ``card``,
+    if there is room for it, or to RAM."""
     import types
 
     from .pread_safetensors import alloc_exact_pinned
@@ -101,7 +113,8 @@ def enable(model):
     def buffer(rows: int, width: int) -> Tensor:
         if kept.get("shape") != (rows, width):
             kept.clear()
-            kept.update(shape=(rows, width), state=alloc_exact_pinned((rows, width), torch.bfloat16))
+            state = torch.empty(rows, width, dtype=torch.bfloat16, device=card) if card is not None else None
+            kept.update(shape=(rows, width), state=alloc_exact_pinned((rows, width), torch.bfloat16) if state is None else state)
         return kept["state"]
 
     for layer in model.block.layers:

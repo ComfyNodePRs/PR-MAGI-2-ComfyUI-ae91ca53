@@ -1296,13 +1296,16 @@ def sample_latents(
         fitting = cache_that_fits(vram_cache_gb, free_gb, tokens, batch_n)
         in_ram = batch_n == 1 and cache_mode == "Off (Exact)" and memory_needed(tokens) > free_gb
         if in_ram:
-            run_model[0] = long_video.enable(model)
+            state_gb = tokens * 24576 * 2 / 2**30
+            on_card = long_video.needed_gb(tokens) + state_gb + 2.0 <= free_gb
+            run_model[0] = long_video.enable(model, device if on_card else None)
             fitting = 0.0
-            wrapper.keep_ram_free(tokens * 24576 * 2)
+            if not on_card:
+                wrapper.keep_ram_free(tokens * 24576 * 2)
             epb, tchunk = min(epb, 64), 4096  # there is room now, and small parts would be slow
             wrapper.set_part_sizes(epb, tchunk)
-            print(f"[MAGI2-W4A8] Long video: {tokens * 24576 * 2 / 2**30:.0f} GB of working memory go to RAM. It fits, but every step takes longer", flush=True)
-        needed = 2.5 + tokens / 1000 * long_video.GB_PER_1000_TOKENS if in_ram else memory_needed(tokens, batch_n)
+            print("[MAGI2-W4A8] Long video: computed in parts" + ("" if on_card else f", and {state_gb:.0f} GB of working memory go to RAM. It fits, but every step takes longer"), flush=True)
+        needed = long_video.needed_gb(tokens) if in_ram else memory_needed(tokens, batch_n)
         if needed > free_gb:
             print(
                 f"[MAGI2-W4A8] WARNING: this video needs about {needed:.0f} GB on the card and "
