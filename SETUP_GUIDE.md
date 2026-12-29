@@ -13,12 +13,22 @@ You only need this page if the [3 steps](https://github.com/alisson-anjos/MAGI-2
 | Low-end PC, slow SSD | Ternary | 115 GiB | `python download_models.py --quant lf-ternary` |
 | Closest to the original, fast SSD | W4A8 | 256 GiB | `python download_models.py --quant w4a8` |
 
-**Prefer one file to a folder with many parts?** Add `--format single` to the command of QTIP 2-bit, QTIP-1.5-Mix or W4A8. The model is the same; you need one or the other, not both.
-
 Every version also needs about 20 GB for the text encoder and the decoders.
 
 - **QTIP-1.5-Mix** is a little softer. With the LoRA, use 8 steps.
 - **Ternary** is called `lf_progressive/magi2_lf_non_moe_w6a8.safetensors` in the list of *Load Model*. It has the lowest quality: fur and fabric can show a woven pattern, and the LoRA can leave coloured bands. Use 16 steps without the LoRA.
+
+## One file or a folder?
+
+The commands above download a **folder** with many parts. Rather have **one single file**, with no folders or parts to deal with? Add `--format single`:
+
+```bash
+python download_models.py --format single                   # QTIP 2-bit, one file
+python download_models.py --quant qtip15 --format single    # QTIP-1.5-Mix, one file
+python download_models.py --quant w4a8 --format single      # W4A8, one file
+```
+
+The model is exactly the same. You need the folder **or** the file, not both. Ternary only comes as folders.
 
 ## Memory
 

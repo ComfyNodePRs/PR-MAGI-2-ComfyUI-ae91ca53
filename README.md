@@ -24,6 +24,8 @@ pip install -r requirements.txt
 python download_models.py
 ```
 
+Rather have one single file than a folder with many parts? Use `python download_models.py --format single`. A smaller version for a low-end PC, or another SSD: see the [setup guide](SETUP_GUIDE.md).
+
 **3. Make a video.** Restart ComfyUI, drag [`t2v_clean.json`](examples/t2v_clean.json) onto it, write your prompt and press Run.
 
 Set `ram_gb` in *Load Model* to your RAM minus 24, for example 40 with 64 GB. It makes the video faster.
