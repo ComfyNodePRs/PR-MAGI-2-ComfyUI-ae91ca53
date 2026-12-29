@@ -22,6 +22,17 @@ def _default_models_root() -> Path:
     return Path.cwd() / "models"
 
 
+FOLDERS = ("diffusion_models", "text_encoders", "vae", "vae_approx", "loras")
+
+
+def _is_flat(base: Path) -> bool:
+    """An earlier version of this script put everything directly in the --dir folder. Keep that, so nothing downloads twice."""
+    names = ("audio_latent_stats.safetensors", "qwen3.5_27b_w4a8_int.safetensors", "lf_progressive", "turbo_vae",
+             "qtip_2bit_sharded", "qtip_15_mix_sharded", "w4a8_sharded",
+             "magi2_qtip_2bit.safetensors", "magi2_qtip_15_mix.safetensors", "magi2_w4a8_int.safetensors")
+    return any((base / n).exists() for n in names)
+
+
 def _preview_decoder(base: Path, standard_layout: bool) -> dict:
     return {
         "kind": "file",
@@ -47,7 +58,7 @@ def _build_plan(
         tok_dir = te_dir / "Qwen3.5-27B"
         vae_dir = base / "vae"
     else:
-        # Flat layout for external NVMe folders passed via model_path_override
+        # Everything directly in one folder, as earlier versions of this script did for --dir
         diff_dir = base
         te_dir = base
         tok_dir = base / "text_encoder"
@@ -211,18 +222,20 @@ def _name_in_list(quant: str, fmt: str, non_moe: str) -> str:
     return folder if fmt == "sharded" else single
 
 
-def _tell_comfyui(folder: Path, comfy: Path | None = None) -> bool:
+def _tell_comfyui(folder: Path, comfy: Path | None = None, flat: bool = False) -> bool:
     """Add ``folder`` to ComfyUI's extra_model_paths.yaml, so that its models show up in the lists."""
     comfy = comfy or _default_models_root().resolve().parent
     config = comfy / "extra_model_paths.yaml"
     old = config.read_text(encoding="utf-8") if config.is_file() else ""
     path = json.dumps(folder.as_posix(), ensure_ascii=False)
-    if f"base_path: {path}" in old:
+    entries = ("magi2: .",) if flat else tuple(f"{f}: {f}" for f in FOLDERS)
+    body = f"    base_path: {path}\n" + "".join(f"    {e}\n" for e in entries)
+    if body in old:
         return True
     name, n = "magi2_models", 2
     while f"{name}:" in old:
         name, n = f"magi2_models_{n}", n + 1
-    lines = f"{name}:\n    base_path: {path}\n    magi2: .\n"
+    lines = f"{name}:\n{body}"
     if (comfy / "main.py").is_file():
         with config.open("a", encoding="utf-8") as f:
             f.write(("\n" if old and not old.endswith("\n") else "") + lines)
@@ -262,7 +275,7 @@ def main() -> int:
         "--dir",
         type=Path,
         default=None,
-        help="Custom flat destination folder (e.g. external NVMe SSD). Omit to use standard ComfyUI/models/{diffusion_models,text_encoders,vae}.",
+        help="Another models folder, for example on a faster SSD. It gets the same folders as ComfyUI/models: diffusion_models, text_encoders, vae.",
     )
     ap.add_argument("--skip-text-encoder", action="store_true", help="Skip qwen3.5_27b_w4a8_int.safetensors.")
     ap.add_argument("--skip-aux", action="store_true", help="Skip tokenizer JSONs, TurboVAED, EAR_VAE, and Wan2.2_VAE.pth.")
@@ -272,13 +285,14 @@ def main() -> int:
     if args.quant == "qtip":
         args.quant = "qtip2"
 
-    standard_layout = args.dir is None
-    base = _default_models_root().resolve() if standard_layout else args.dir.expanduser().resolve()
+    base = _default_models_root().resolve() if args.dir is None else args.dir.expanduser().resolve()
+    other_drive = base != _default_models_root().resolve()
+    standard_layout = not (other_drive and _is_flat(base))
     plan = _build_plan(base, standard_layout, args.quant, args.format, args.non_moe, args.skip_text_encoder, args.skip_aux)
     if args.preview:
         plan = [_preview_decoder(base, standard_layout)]
 
-    layout_label = "standard ComfyUI folders" if standard_layout else "custom flat folder"
+    layout_label = "standard ComfyUI folders" if standard_layout else "all in one folder, as in your earlier download"
     print(f"MAGI-2 ({args.quant}/{args.format}) download plan ({layout_label}) -> {base}")
     for i, item in enumerate(plan, 1):
         print(f"  [{i}/{len(plan)}] {item['label']}")
@@ -315,8 +329,8 @@ def main() -> int:
             snapshot_download(**kwargs)
 
     print("\nDone.")
-    if not standard_layout:
-        _tell_comfyui(base)
+    if other_drive:
+        _tell_comfyui(base, flat=not standard_layout)
     if args.preview:
         print("The next video shows a sharp moving preview in the sampler.")
         return 0

@@ -85,10 +85,15 @@ def test_other_ssd() -> None:
         cfg = comfy / "extra_model_paths.yaml"
         cfg.write_text("mine:\n    base_path: /x\n    loras: l", encoding="utf-8")
         for folder in (ssd, ssd, ssd / "b"):
-            assert d._tell_comfyui(folder, comfy)
+            assert d._tell_comfyui(folder, comfy, flat=folder != ssd)
         got = yaml.safe_load(cfg.read_text(encoding="utf-8"))
         assert got["mine"] == {"base_path": "/x", "loras": "l"} and len(got) == 3
-        assert got["magi2_models"] == {"base_path": ssd.as_posix(), "magi2": "."}
+        assert got["magi2_models"] == {"base_path": ssd.as_posix(), **{f: f for f in d.FOLDERS}}
+        assert got["magi2_models_2"] == {"base_path": (ssd / "b").as_posix(), "magi2": "."}
+        ssd.mkdir()
+        assert not d._is_flat(ssd)
+        (ssd / "qtip_2bit_sharded").mkdir()  # an earlier download: stays as it is
+        assert d._is_flat(ssd)
     assert d._name_in_list("qtip15", "sharded", "auto") == "qtip_15_mix_sharded"
     assert d._name_in_list("lf-ternary", "sharded", "auto") == "lf_progressive/magi2_lf_non_moe_w6a8.safetensors"
 

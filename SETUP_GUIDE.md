@@ -71,17 +71,23 @@ ComfyUI/models/
 python download_models.py --dir D:/magi2
 ```
 
-This downloads everything to that folder and adds it to ComfyUI's `extra_model_paths.yaml`. After a restart, the model is in the list of *MAGI-2 · Load Model*. You never have to type a path in a node.
+This makes the same folders as above in `D:/magi2`, downloads the files into them and adds them to ComfyUI's `extra_model_paths.yaml`. After a restart, the model is in the list of *MAGI-2 · Load Model*. You never have to type a path in a node.
 
 ComfyUI Desktop, or files that you moved by hand? Put these lines in `extra_model_paths.yaml` yourself:
 
 ```yaml
 magi2_models:
     base_path: "D:/magi2"
-    magi2: .
+    diffusion_models: diffusion_models
+    text_encoders: text_encoders
+    vae: vae
+    vae_approx: vae_approx
+    loras: loras
 ```
 
-`base_path` is the folder with the model files in it. Restart ComfyUI afterwards. The files are also found in folders you listed as `diffusion_models` or `checkpoints`, up to two folders deeper.
+Restart ComfyUI afterwards.
+
+Are all your files together in one folder, from an earlier download? That works too, no need to move them: write `magi2: .` in place of the five folder lines.
 
 ## Download by hand
 
