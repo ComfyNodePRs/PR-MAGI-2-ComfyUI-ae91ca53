@@ -45,7 +45,7 @@ To compare them, make the same video twice, with the same prompt and seed, and c
 
 ## Sigmas used in training
 
-v3 and v4 were trained with Euler steps, video shift 7 and audio shift 3. Each training iteration used 4 steps (55% of the time) or 6 steps (45%).
+v3 and v4 were trained with Euler steps, video shift 7 and audio shift 3. Each training iteration used 4 or 6 steps: 60% and 40% of the time for v3, 55% and 45% for v4.
 
 | Steps | Video sigmas | Audio sigmas |
 | --- | --- | --- |
