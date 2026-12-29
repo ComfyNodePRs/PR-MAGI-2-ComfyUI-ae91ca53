@@ -62,6 +62,23 @@ def _build_plan(
                 "filename": "magi2_qtip_2bit.safetensors",
                 "local_dir": diff_dir,
             })
+    elif quant == "qtip15":
+        if fmt == "sharded":
+            plan.append({
+                "kind": "snapshot",
+                "label": "MAGI-2 QTIP-1.5-Mix sharded (41 shards + model.safetensors.index.json, ~105 GiB)",
+                "repo_id": MAIN_REPO,
+                "allow_patterns": ["qtip_15_mix_sharded/**"],
+                "local_dir": diff_dir,
+            })
+        else:
+            plan.append({
+                "kind": "file",
+                "label": "MAGI-2 QTIP-1.5-Mix single file (105.34 GiB)",
+                "repo_id": MAIN_REPO,
+                "filename": "magi2_qtip_15_mix.safetensors",
+                "local_dir": diff_dir,
+            })
     elif quant in ("lf-ternary", "lf-2bit", "lf-24bit"):
         nm = ("w6a8" if quant == "lf-ternary" else "bf16") if non_moe == "auto" else non_moe
         nm_file = f"lf_progressive/magi2_lf_non_moe_{nm}.safetensors"
@@ -174,12 +191,12 @@ def main() -> int:
     )
     ap.add_argument(
         "--quant",
-        choices=["qtip2", "qtip", "w4a8", "lf-ternary", "lf-2bit", "lf-24bit"],
+        choices=["qtip2", "qtip", "qtip15", "w4a8", "lf-ternary", "lf-2bit", "lf-24bit"],
         default="qtip2",
         help=(
-            "Quantization variant: 'qtip2' (or 'qtip', default, 127.84 GiB), 'w4a8' (256.09 GiB), "
+            "Quantization variant: 'qtip2' (or 'qtip', default, 127.84 GiB), 'qtip15' (105.34 GiB, softer picture), 'w4a8' (256.09 GiB), "
             "'lf-2bit' (2.00 bpw, ~115 GiB MoE), 'lf-24bit' (2+4-bit, ~230 GiB MoE), "
-            "or legacy 'lf-ternary' (1.60 bpw, ~94 GiB MoE; not recommended for 4-6 step DMD2 LoRAs)."
+            "or legacy 'lf-ternary' (1.60 bpw, ~94 GiB MoE; for low-end PCs, lower quality)."
         ),
     )
     ap.add_argument(
