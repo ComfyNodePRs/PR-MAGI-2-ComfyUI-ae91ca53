@@ -47,6 +47,23 @@ Clean, low-VRAM ComfyUI custom nodes for running **Sand AI's 482B [MAGI-2](https
 
 ## Sample Showcase
 
+### QTIP TCQ 2-bit (`127.84 GiB`) vs W4A8 (`256.09 GiB`) — Same-Seed Side-by-Side (`3×` Faster, `24.5 GiB` VRAM)
+
+Quantized with **[LatentFlow](https://github.com/alisson-anjos/LatentFlow)** (`7.03×` smaller than `965 GB` BF16). On a simulated consumer PC (`32 GB VRAM + 128 GB RAM`, `vram_cache=22G, ram_cache=95G`, `Flash H8`, `Off (Exact)`), all `127.84 GiB` stay resident in RAM + VRAM with **zero SSD reads after step 1** (`13.9s/step` steady, `24.46 GiB` peak VRAM, `98.5 GiB` peak RAM):
+
+- **Barista Portrait & Hands (Seed 77, `640×352`, `5.0s`, `16 steps`):** `W4A8` (`11m34s`, `43.3s/step`, `66.9 GiB` VRAM) vs `QTIP 2-bit` (`4m20s`, `13.9s/step` steady, `24.5 GiB` VRAM, `98.5 GiB` RAM) — `PSNR 14.73 dB · SSIM 0.6797 · Audio corr 0.891` (clean 5-finger hands & latte art physics).
+- **Red Fox in Snow (Seed 42, `640×352`, `5.0s`, `16 steps`):** `W4A8` (`13m04s`, `49.0s/step`, `66.9 GiB` VRAM) vs `QTIP 2-bit` (`4m17s`, `13.9s/step` steady, `24.5 GiB` VRAM, `98.4 GiB` RAM) — `PSNR 17.76 dB · SSIM 0.7657 · Audio corr 0.930`.
+
+<p align="center">
+  <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/fh_w4a8_vs_qtip2.mp4"><img src="assets/samples/fh_w4a8_vs_qtip2.jpg" width="90%" alt="Barista Face and Hands Side-by-Side: W4A8 vs QTIP TCQ 2-bit (HUD Metrics)" /></a><br />
+  <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/fh_w4a8_vs_qtip2.mp4"><strong>Play Barista Side-by-Side with Audio (HF)</strong></a> · <a href="https://github.com/alisson-anjos/MAGI-2-ComfyUI/releases/download/samples-batch10/fh_w4a8_vs_qtip2.mp4"><strong>Download (GitHub Release)</strong></a>
+</p>
+
+<p align="center">
+  <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/fox_w4a8_vs_qtip2.mp4"><img src="assets/samples/fox_w4a8_vs_qtip2.jpg" width="90%" alt="Red Fox Side-by-Side: W4A8 vs QTIP TCQ 2-bit (HUD Metrics)" /></a><br />
+  <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/fox_w4a8_vs_qtip2.mp4"><strong>Play Red Fox Side-by-Side with Audio (HF)</strong></a> · <a href="https://github.com/alisson-anjos/MAGI-2-ComfyUI/releases/download/samples-batch10/fox_w4a8_vs_qtip2.mp4"><strong>Download (GitHub Release)</strong></a>
+</p>
+
 ### 12-Second Multi-Shot Crossover — Goku Kamehameha vs Will Smith (`13.4 min`, `W4A16` audio protection)
 
 Single-pass `12.24s` (`153 frames`, `35,368` tokens, `44.1 kHz` stereo) anime + photorealistic live-action generation (`Turbo 1.9x`, `3` audio-guarded cache hits in `4.7–4.8s`, `76.38 GiB` VRAM, `-23.8 dB` mean / `-6.1 dB` peak).
