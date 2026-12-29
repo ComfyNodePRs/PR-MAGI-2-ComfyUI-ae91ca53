@@ -5,6 +5,7 @@ from __future__ import annotations
 import gc
 import hashlib
 import importlib.machinery
+import math
 import os
 import re
 try:
@@ -23,7 +24,7 @@ from typing import Callable
 
 import numpy as np
 import torch
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from .paths import find_audio_stats, find_tokenizer_dir
 from .prompt_format import maybe_render_enhancer_json, normalize_r2v_tags
@@ -749,6 +750,16 @@ def _default_checkpoint_dir() -> Path:
         return Path.home() / ".cache" / "magi2_checkpoints"
 
 
+def _hash_tensor(h, t: torch.Tensor) -> None:
+    tc = t.detach().cpu().contiguous()
+    h.update(str(tuple(tc.shape)).encode())
+    raw = tc.view(-1).view(torch.uint8)
+    if raw.numel() > 4096:
+        step = max(1, raw.numel() // 4096)
+        raw = raw[::step]
+    h.update(raw.numpy().tobytes())
+
+
 def _make_checkpoint_path(
     model_path: Path,
     width: int,
@@ -762,26 +773,43 @@ def _make_checkpoint_path(
     first_frame: torch.Tensor | None,
     cache_mode: str,
     checkpoint_dir: str | Path | None = None,
+    video_shift: float = 7.0,
+    audio_shift: float = 3.0,
+    sampler_name: str = "euler",
+    scheduler: str = "magi2_shifted",
+    top_k: int = 8,
+    attention_backend: str = "Default",
+    ref_latents: dict | None = None,
+    loras: list | None = None,
 ) -> Path:
     h = hashlib.sha256()
-    h.update(f"{Path(model_path).name}|{width}x{height}|{seconds:g}|{fps:g}|{steps}|{seed}|{batch_n}|{cache_mode}".encode())
+    h.update(
+        (
+            f"{Path(model_path).name}|{width}x{height}|{seconds:g}|{fps:g}|{steps}|{seed}|{batch_n}|{cache_mode}"
+            f"|vshift={float(video_shift):g}|ashift={float(audio_shift):g}"
+            f"|sampler={sampler_name}|sched={scheduler}|topk={int(top_k)}|attn={attention_backend}"
+        ).encode()
+    )
     for t in prompt_texts:
-        tc = t.detach().cpu().contiguous()
-        h.update(str(tuple(tc.shape)).encode())
-        # Hash evenly strided bytes for fast deterministic prompt fingerprinting
-        raw = tc.view(-1).view(torch.uint8)
-        if raw.numel() > 4096:
-            step = max(1, raw.numel() // 4096)
-            raw = raw[::step]
-        h.update(raw.numpy().tobytes())
+        _hash_tensor(h, t)
     if first_frame is not None:
-        fc = first_frame.detach().cpu().contiguous()
-        h.update(str(tuple(fc.shape)).encode())
-        fraw = fc.view(-1).view(torch.uint8)
-        if fraw.numel() > 4096:
-            step = max(1, fraw.numel() // 4096)
-            fraw = fraw[::step]
-        h.update(fraw.numpy().tobytes())
+        _hash_tensor(h, first_frame)
+    if ref_latents:
+        for rk in ("ref_audios", "ref_images", "ref_videos"):
+            items = ref_latents.get(rk) or []
+            h.update(f"|{rk}={len(items)}".encode())
+            for rt in items:
+                if torch.is_tensor(rt):
+                    _hash_tensor(h, rt)
+        h.update(f"|ap={list(ref_latents.get('audio_parents') or [])}".encode())
+    if loras:
+        for item in loras:
+            if isinstance(item, dict):
+                lpath = Path(str(item.get("path", ""))).name
+                lstr = item.get("strength", item.get("scale", 1.0))
+                h.update(f"|lora={lpath}:{float(lstr):g}".encode())
+            else:
+                h.update(f"|lora={item!r}".encode())
     base = Path(checkpoint_dir) if checkpoint_dir else _default_checkpoint_dir()
     base.mkdir(parents=True, exist_ok=True)
     return base / f"magi2_ckpt_{h.hexdigest()[:16]}.pt"
@@ -906,6 +934,81 @@ def _render_step_preview(
         except Exception:
             pass
     return img
+
+
+def _render_batch_preview(
+    x0_videos: list[torch.Tensor],
+    seeds: list[int],
+    code_dir: Path,
+    device: torch.device,
+    step_num: int,
+    out_dir: str | Path | None = None,
+) -> Image.Image:
+    """Render all clips of a multi-clip batch into one labeled contact-sheet preview image."""
+    if len(x0_videos) == 1:
+        return _render_step_preview(x0_videos[0], code_dir, device, step_num, out_dir=out_dir)
+
+    tiles: list[Image.Image] = []
+    turbo = None
+    try:
+        if device.type == "cuda":
+            try:
+                free_b, _ = torch.cuda.mem_get_info(device)
+                if free_b >= 3 * (1024**3):
+                    from .paths import resolve_asset
+
+                    ensure_magi2_imports(code_dir)
+                    from inference.model.turbo_vaed import get_turbo_vaed  # type: ignore
+
+                    vid_dec = resolve_asset("video_decoder", "auto")
+                    turbo = get_turbo_vaed(str(vid_dec), device, torch.bfloat16)
+            except Exception:
+                turbo = None
+
+        for idx, x0_v in enumerate(x0_videos):
+            t_mid = max(0, int(x0_v.shape[1]) // 2)
+            frame_c1hw = x0_v[:, t_mid : t_mid + 1].detach()
+            img: Image.Image | None = None
+            if turbo is not None:
+                try:
+                    with torch.inference_mode():
+                        px = turbo.decode(frame_c1hw.unsqueeze(0).to(device=device, dtype=torch.bfloat16))
+                    fr = ((px[0, :, 0].float().clamp(-1.0, 1.0) + 1.0) * 127.5).round().to(torch.uint8)
+                    img = Image.fromarray(fr.permute(1, 2, 0).cpu().numpy(), mode="RGB")
+                except Exception:
+                    img = None
+            if img is None:
+                img = _latent_preview_rgb(frame_c1hw[:, 0])
+            draw = ImageDraw.Draw(img)
+            lbl = f"#{idx} s={seeds[idx]}"
+            draw.rectangle((4, 4, 8 + len(lbl) * 7, 22), fill=(0, 0, 0))
+            draw.text((8, 7), lbl, fill=(255, 255, 0))
+            tiles.append(img)
+    finally:
+        if turbo is not None:
+            del turbo
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
+
+    n_b = len(tiles)
+    cols = math.ceil(math.sqrt(n_b))
+    rows = math.ceil(n_b / cols)
+    tw, th = tiles[0].size
+    grid = Image.new("RGB", (cols * tw, rows * th), (16, 16, 16))
+    for idx, tile in enumerate(tiles):
+        if tile.size != (tw, th):
+            tile = tile.resize((tw, th), Image.Resampling.BILINEAR)
+        r_i, c_i = divmod(idx, cols)
+        grid.paste(tile, (c_i * tw, r_i * th))
+
+    if out_dir is not None:
+        try:
+            pdir = Path(out_dir)
+            pdir.mkdir(parents=True, exist_ok=True)
+            grid.save(str(pdir / f"magi2_preview_step{int(step_num):02d}.jpg"), format="JPEG", quality=90)
+        except Exception:
+            pass
+    return grid
 
 
 def _emit_preview(
@@ -1100,6 +1203,10 @@ def sample_latents(
         ckpt_path = _make_checkpoint_path(
             model_path, width, height, seconds, fps, eff_steps, seed, batch_n,
             prompt_texts, first_frame, cache_mode, checkpoint_dir=checkpoint_dir,
+            video_shift=float(video_shift), audio_shift=float(audio_shift),
+            sampler_name=sampler_name, scheduler=scheduler, top_k=int(top_k),
+            attention_backend=attention_backend, ref_latents=ref_latents,
+            loras=model_bundle.get("loras"),
         )
     preview_out_dir: Path | None = Path(checkpoint_dir) if checkpoint_dir else (ckpt_path.parent if ckpt_path is not None else None)
     try:
@@ -1347,27 +1454,44 @@ def sample_latents(
                 # Post-adapter & Euler update per clip
                 dv = (video_ts[i] - video_ts[i + 1]).to(device)
                 da = (audio_ts[i] - audio_ts[i + 1]).to(device)
+                want_preview = int(preview_step) > 0 and (
+                    i + 1 == int(preview_step)
+                    or (i + 1 > int(preview_step) and (i + 1 - int(preview_step)) % 2 == 0)
+                )
+                x0_hats: list[torch.Tensor] = []
                 for b in range(batch_n):
                     seq_b = clip_seqs[b]
                     hid_b = hiddens_cpu[b].to(device)[ctxs[b].inv_perm]
                     out_b = model.post_adapter(hid_b, seq_b.modality)
                     v_vel = out_b[: seq_b.V, : videos[b].shape[0]].reshape(t_grid, h_grid, w_grid, -1).permute(3, 0, 1, 2)
                     a_vel = out_b[seq_b.V : seq_b.V + seq_b.A]
-                    if b == 0 and int(preview_step) > 0 and (
-                        i + 1 == int(preview_step)
-                        or (i + 1 > int(preview_step) and (i + 1 - int(preview_step)) % 2 == 0)
-                    ):
-                        try:
-                            x0_hat = _hold(videos[0] - v_vel * video_ts[i].to(device))
-                            p_img = _render_step_preview(x0_hat, code_dir, device, i + 1, out_dir=preview_out_dir)
-                            _emit_preview(progress_cb, preview_cb, ticks[0], eff_steps * total_layers, ("JPEG", p_img, 512))
-                            print(f"[MAGI2-W4A8] Preview rendered at step {i + 1:02d}/{steps:02d}", flush=True)
-                        except Exception as exc:
-                            print(f"[MAGI2-W4A8] Preview failed at step {i + 1:02d} (non-fatal): {exc}", flush=True)
+                    if want_preview:
+                        x0_hats.append(_hold(videos[b] - v_vel * video_ts[i].to(device)).detach().cpu())
                     videos[b] = _hold(videos[b] - v_vel * dv)
                     audios[b] = audios[b] - a_vel * da
                     del hid_b, out_b, v_vel, a_vel
                 del hiddens_cpu
+                if want_preview and x0_hats:
+                    try:
+                        p_img = _render_batch_preview(
+                            x0_hats,
+                            [int(seed) + b for b in range(batch_n)],
+                            code_dir,
+                            device,
+                            i + 1,
+                            out_dir=preview_out_dir,
+                        )
+                        _emit_preview(
+                            progress_cb,
+                            preview_cb,
+                            ticks[0],
+                            eff_steps * total_layers,
+                            ("JPEG", p_img, 768 if batch_n > 1 else 512),
+                        )
+                        print(f"[MAGI2-W4A8] Preview rendered ({batch_n} clip(s)) at step {i + 1:02d}/{steps:02d}", flush=True)
+                    except Exception as exc:
+                        print(f"[MAGI2-W4A8] Preview failed at step {i + 1:02d} (non-fatal): {exc}", flush=True)
+                del x0_hats
 
                 if ckpt_path is not None:
                     _save_step_checkpoint(

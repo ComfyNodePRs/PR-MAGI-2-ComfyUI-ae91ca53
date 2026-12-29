@@ -183,9 +183,65 @@ def test_nodes_sampler_optional_inputs() -> None:
     print("[PASS] MAGI2W4A8Sampler optional inputs backward-compatible")
 
 
+def test_checkpoint_hash_changes_on_sampling_params() -> None:
+    from backend import pipeline as pl
+
+    with tempfile.TemporaryDirectory() as td:
+        prompt = [torch.zeros(4, 16)]
+        base = pl._make_checkpoint_path(
+            Path("magi2_qtip_2bit.safetensors"), 640, 352, 5.0, 12.5, 16, 42, 1,
+            prompt, None, "Off (Exact)", checkpoint_dir=td,
+            video_shift=7.0, audio_shift=3.0, sampler_name="euler",
+            scheduler="magi2_shifted", top_k=8, attention_backend="Default",
+        )
+        same = pl._make_checkpoint_path(
+            Path("magi2_qtip_2bit.safetensors"), 640, 352, 5.0, 12.5, 16, 42, 1,
+            prompt, None, "Off (Exact)", checkpoint_dir=td,
+            video_shift=7.0, audio_shift=3.0, sampler_name="euler",
+            scheduler="magi2_shifted", top_k=8, attention_backend="Default",
+        )
+        assert base == same, "Identical params must produce identical checkpoint hash"
+
+        variants = [
+            {"video_shift": 5.0},
+            {"audio_shift": 4.0},
+            {"top_k": 4},
+            {"scheduler": "beta"},
+            {"sampler_name": "res_multistep"},
+            {"attention_backend": "Sol Sparse"},
+            {"loras": [{"path": "foo.safetensors", "strength": 0.8}]},
+        ]
+        for kw in variants:
+            other = pl._make_checkpoint_path(
+                Path("magi2_qtip_2bit.safetensors"), 640, 352, 5.0, 12.5, 16, 42, 1,
+                prompt, None, "Off (Exact)", checkpoint_dir=td, **kw,
+            )
+            assert other != base, f"Checkpoint hash failed to change for {kw}"
+    print("[PASS] checkpoint hash sensitivity (shift, scheduler, sampler, top_k, attention, lora)")
+
+
+def test_batch_preview_grid() -> None:
+    from backend import pipeline as pl
+
+    torch.manual_seed(1)
+    xs = [torch.randn(48, 3, 8, 12, dtype=torch.float32) for _ in range(4)]
+    with tempfile.TemporaryDirectory() as td:
+        grid = pl._render_batch_preview(
+            xs, [42, 43, 44, 45], Path("/home/alissonerdx/MAGI-2"),
+            torch.device("cpu"), 5, out_dir=td,
+        )
+        tile = pl._latent_preview_rgb(xs[0][:, 1])
+        assert isinstance(grid, Image.Image) and grid.mode == "RGB"
+        assert grid.size == (2 * tile.size[0], 2 * tile.size[1]), f"Unexpected grid size {grid.size} vs tile {tile.size}"
+        assert (Path(td) / "magi2_preview_step05.jpg").is_file()
+    print("[PASS] multi-clip batch preview 2x2 contact sheet")
+
+
 if __name__ == "__main__":
     test_lazy_import_no_torch()
     test_exact_pinned_linux_and_win_structure()
     test_euler_parity_and_checkpoint_resume_and_preview()
     test_nodes_sampler_optional_inputs()
+    test_checkpoint_hash_changes_on_sampling_params()
+    test_batch_preview_grid()
     print("\nALL CHECKPOINT/PREVIEW/PIN TESTS PASSED!")
