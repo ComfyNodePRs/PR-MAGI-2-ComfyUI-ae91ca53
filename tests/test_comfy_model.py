@@ -74,6 +74,13 @@ class ComfyModelTests(unittest.TestCase):
             x = x + torch.tanh(x) * (b - a)
         self.assertLess(float((audio - x).norm() / x.norm()), 0.02)
 
+    def test_simple_is_the_official_schedule(self):
+        for steps in (4, 6, 16):
+            _, _, calls = sample(steps)
+            u = torch.linspace(1, 0, steps + 1)[:-1]
+            for (times, _), s in zip(calls, (7 * u / (1 + 6 * u)).tolist()):
+                self.assertAlmostEqual(times[-1], s, places=5)
+
     def test_first_frame_is_held(self):
         frame = torch.full((48, 1, 4, 4), 0.7)
         _, (video, _), calls = sample(4, first_frame=frame)

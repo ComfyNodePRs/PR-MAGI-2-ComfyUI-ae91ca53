@@ -132,6 +132,9 @@ class Magi2(comfy.model_base.BaseModel):
             sampling_settings={"shift": video_shift, "audio_shift": audio_shift, "multiplier": 1000})
         super().__init__(config, comfy.model_base.ModelType.FLOW_AV)
         self.diffusion_model = diffusion
+        # 10080 divides by every step count up to 10 and by 12, 14, 15, 16, 18, 20, 24, 28, 30, 32: "simple" then gives
+        # the official schedule exactly, where 1000 entries round it
+        self.model_sampling.set_parameters(shift=video_shift, audio_shift=audio_shift, timesteps=10080)
 
     def memory_required(self, input_shape, cond_shapes={}):
         # the streaming fills the card by its own settings: let ComfyUI unload everything else
