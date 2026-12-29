@@ -185,7 +185,7 @@ app.registerExtension({
           ["ram_gb", `${rec.ram_gb ?? 0} GiB`],
           ["vram_preset", rec.vram_preset === "Manual" ? `Manual (${rec.vram_cache_gb}G)` : rec.vram_preset],
           ["attention", rec.attention_backend || "Default"],
-          ["tile_size", String(rec.tile_size ?? 512)],
+          ["tile_size", (rec.tile_size ?? -1) < 0 ? "automatic" : String(rec.tile_size)],
           ["resolution", `${rec.width}×${rec.height}`],
           ["steps", `${rec.steps} with LoRA, 16 without`],
         ];

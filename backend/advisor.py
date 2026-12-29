@@ -286,43 +286,23 @@ def recommend_config(
         storage_mode = "Reads from the SSD in every step"
         storage_short = "STREAM"
 
-    # VRAM / attention / decode / resolution presets
+    # Auto measures the free memory in every run and leaves room for the video that was asked for. A fixed preset
+    # chosen here cannot know the video, and stops with an out of memory error when it is too large.
+    vram_preset, vram_cache_gb, tile_size = "Auto (Detect GPU)", 0.0, -1
+    if vram_gb < 14.0:
+        experts_per_batch, token_chunk = 16, 512
+    elif vram_gb < 20.0:
+        experts_per_batch, token_chunk = 64, 512
+    else:
+        experts_per_batch, token_chunk = 64 if vram_gb < 28.0 else 128, 1024
     if goal == "720p HD (1280x720)":
         width, height = 1280, 720
         attention_backend = "Flash H8"
-        tile_size = 512
-        vram_preset = "Manual"
-        if vram_gb >= 48.0:
-            vram_cache_gb = 24.0
-        elif vram_gb >= 28.0:
-            vram_cache_gb = 4.0
-        elif vram_gb >= 20.0:
-            vram_cache_gb = 2.0
-        else:
-            vram_cache_gb = 0.0
-        experts_per_batch = 32 if vram_gb < 16.0 else 64
-        token_chunk = 512 if vram_gb < 16.0 else 1024
         if 0.0 < vram_gb < 12.0:
             warnings.append("1280x720 on <12 GB VRAM may be slow or OOM; 640x352 or 896x512 is safer.")
     else:
         width, height = (896, 512) if (vram_gb >= 28.0 and goal == "Balanced (Recommended)") else (640, 352)
         attention_backend = "Flash H8" if vram_gb < 24.0 else "Default"
-        if vram_gb < 14.0:
-            vram_preset = "8-12 GB (Ultra Low VRAM)"
-            vram_cache_gb, experts_per_batch, token_chunk, tile_size = 0.0, 16, 512, 256
-        elif vram_gb < 20.0:
-            vram_preset = "16 GB (Low VRAM)"
-            vram_cache_gb, experts_per_batch, token_chunk, tile_size = 0.0, 64, 512, 512
-        elif vram_gb < 28.0:
-            vram_preset = "24 GB (Balanced)"
-            vram_cache_gb, experts_per_batch, token_chunk, tile_size = 7.0, 64, 1024, 512
-        elif vram_gb < 44.0:
-            vram_preset = "32 GB (Fast)"
-            vram_cache_gb, experts_per_batch, token_chunk, tile_size = 21.0, 128, 1024, 512
-        else:
-            vram_preset = "Manual"
-            vram_cache_gb = float(min(65.0, max(24.0, round(vram_gb - 18.0))))
-            experts_per_batch, token_chunk, tile_size = 128, 1024, 0
 
     installed_models = list(hw.get("installed_models") or [])
     installed_loras = list(hw.get("installed_loras") or [])
@@ -380,9 +360,9 @@ def recommend_config(
         f"MAGI-2 Hardware Advisor — {hw.get('gpu_name', 'GPU')} ({vram_gb:.1f} GiB VRAM | {ram_total:.0f} GiB RAM)",
         f"Goal: {goal}",
         f"Recommended Quant: {picked_quant} [{storage_mode}]",
-        f"Load Model: ram_gb={ram_gb:g}, vram_preset={vram_preset}, vram_cache_gb={vram_cache_gb:g}, epb={experts_per_batch}, chunk={token_chunk}, direct_io=True, prefetch=True",
+        f"Load Model: ram_gb={ram_gb:g}, vram_preset={vram_preset}, direct_io=True, prefetch=True",
         f"Sampler: {width}x{height}, steps={steps} (DMD2 109 MB g0042) | 16 (no LoRA), attention={attention_backend}, v_shift=7.0, a_shift=3.0",
-        f"Decode: tile_size={tile_size}",
+        f"Decode: tile_size={tile_size} (automatic)",
         f"Download: {qinfo['download_cmd']}",
     ]
     if warnings:

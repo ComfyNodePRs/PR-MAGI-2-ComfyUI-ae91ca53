@@ -43,15 +43,14 @@ def main() -> int:
 
     # 1. 12 GB + 32 GB RAM
     r12 = rec_fn({**base, "gpu_name": "RTX 4070", "vram_gb": 12.0, "ram_total_gb": 32.0})
-    assert r12["vram_preset"] == "8-12 GB (Ultra Low VRAM)"
+    assert r12["vram_preset"] == "Auto (Detect GPU)"  # a fixed preset does not know the size of the video
     assert r12["ram_gb"] == 8.0
-    assert r12["tile_size"] == 256
+    assert r12["tile_size"] == -1
     assert r12["attention_backend"] == "Flash H8"
 
     # 2. RTX 3090 (24 GB) + 64 GB RAM (Balanced & 720p HD)
     r3090 = rec_fn({**base, "gpu_name": "RTX 3090", "vram_gb": 24.0, "ram_total_gb": 64.0}, goal="Balanced (Recommended)")
-    assert r3090["vram_preset"] == "24 GB (Balanced)"
-    assert r3090["vram_cache_gb"] == 7.0  # 14 filled a 4090 on Windows
+    assert r3090["vram_preset"] == "Auto (Detect GPU)"
     busy = rec_fn({"gpu_name": "RTX 4090", "vram_gb": 24.0, "ram_total_gb": 63.9, "ram_avail_gb": 31.4, "disk_free_gb": 500.0})
     assert busy["ram_gb"] == 19.0  # never more than what is free now
     assert r3090["ram_gb"] == 40.0
@@ -59,13 +58,16 @@ def main() -> int:
     r3090_hd = rec_fn({**base, "gpu_name": "RTX 3090", "vram_gb": 24.0, "ram_total_gb": 64.0}, goal="720p HD (1280x720)")
     assert r3090_hd["width"] == 1280 and r3090_hd["height"] == 720
     assert r3090_hd["attention_backend"] == "Flash H8"
-    assert r3090_hd["vram_cache_gb"] == 2.0
-    assert r3090_hd["tile_size"] == 512
+    assert r3090_hd["vram_preset"] == "Auto (Detect GPU)" and r3090_hd["tile_size"] == -1
 
     # 3. RTX 5090 (32 GB) + 128 GB RAM
     r5090 = rec_fn({**base, "gpu_name": "RTX 5090", "vram_gb": 32.0, "ram_total_gb": 128.0})
-    assert r5090["vram_preset"] == "32 GB (Fast)"
+    assert r5090["vram_preset"] == "Auto (Detect GPU)"
     assert 90.0 <= r5090["ram_gb"] <= 105.0
+
+    # A user's report: 896x512, 5 s with the 32 GB preset. The computation needs its room, the cache gets the rest.
+    pipe = __import__(f"{mod.__name__}.backend.pipeline", fromlist=["cache_that_fits"])
+    assert pipe.cache_that_fits(21.0, 30.0, 31400) + pipe.memory_needed(31400) <= 30.0
 
     # 4. 32 GB + 256 GB RAM (Zero SSD Streaming -> QTIP 2-bit, >= 160 GiB RAM, 0% SSD)
     r256 = rec_fn({**base, "gpu_name": "RTX 5090", "vram_gb": 32.0, "ram_total_gb": 256.0}, goal="Zero SSD Streaming (Max RAM)")
@@ -96,7 +98,7 @@ def main() -> int:
         override_ram_gb=256.0,
     )
     assert swap.ram_cache_gb == ram_gb and ram_gb >= 160.0
-    assert isinstance(tile_size, int) and tile_size >= 0
+    assert tile_size == -1 and swap.vram_preset == "Auto (Detect GPU)"
     assert "All in RAM" in summary
     assert swap.direct_io is True and swap.prefetch is True
     assert isinstance(vram_cache_gb, float)
