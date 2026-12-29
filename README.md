@@ -27,7 +27,7 @@ pip install -r requirements.txt
 | Low-end PC with a slow SSD | Ternary, 115 GiB. Lowest quality | `python download_models.py --quant lf-ternary` |
 | RTX 5090 with 256 GB of RAM and a fast SSD | W4A8, 256 GiB. Closest to the original | `python download_models.py --quant w4a8` |
 
-More RAM makes every version faster. Each also needs about 20 GB for the text encoder and the decoders; everything goes into the right folders.
+Other cards and 32, 64, 128 or 256 GB of RAM, with our times: [Your PC](docs/YOUR_PC.md). More RAM makes every version faster. Each also needs about 20 GB for the text encoder and the decoders; everything goes into the right folders.
 
 **One single file instead of a folder with many parts?** Add `--format single` to the command (not for Ternary).
 
@@ -73,6 +73,7 @@ Still stuck? [Open an issue](https://github.com/alisson-anjos/MAGI-2-ComfyUI/iss
 
 ## More
 
+- [Your PC](docs/YOUR_PC.md): what to download for your card and RAM, and times
 - [Setup guide](SETUP_GUIDE.md): other model versions, low-end PCs, folders, memory
 - [How to write prompts](docs/PROMPTS.md)
 - [Every node](docs/NODES.md) and [attention options](ATTENTION.md)
