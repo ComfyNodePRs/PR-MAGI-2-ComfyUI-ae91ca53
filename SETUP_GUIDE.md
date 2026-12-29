@@ -16,7 +16,7 @@ You only need this page if the [3 steps](https://github.com/alisson-anjos/MAGI-2
 Every version also needs about 20 GB for the text encoder and the decoders.
 
 - **QTIP-1.5-Mix** is a little softer. With the LoRA, use 8 steps.
-- **Ternary** has the lowest quality: fur and fabric can show a woven pattern, and the LoRA can leave coloured bands. Use 16 steps without the LoRA.
+- **Ternary** is called `lf_progressive/magi2_lf_non_moe_w6a8.safetensors` in the list of *Load Model*. It has the lowest quality: fur and fabric can show a woven pattern, and the LoRA can leave coloured bands. Use 16 steps without the LoRA.
 
 ## Memory
 
@@ -53,7 +53,21 @@ ComfyUI/models/
     └── magi2_dmd2_v3_4-6step_WIP_g0042.safetensors   optional, for 6 to 8 steps
 ```
 
-The model on another SSD? Put its path in `model_path_override` of *Load Model* (advanced).
+## The model on another SSD
+
+```bash
+python download_models.py --dir D:/magi2
+```
+
+This downloads everything to that folder and adds it to ComfyUI's `extra_model_paths.yaml`. After a restart, the model is in the list of *MAGI-2 · Load Model*. You never have to type a path in a node.
+
+ComfyUI Desktop, or files that you moved by hand? Put these lines in `extra_model_paths.yaml` yourself:
+
+```yaml
+magi2_models:
+    base_path: "D:/magi2"
+    magi2: .
+```
 
 ## Download by hand
 
