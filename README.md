@@ -18,13 +18,20 @@ cd MAGI-2-ComfyUI
 pip install -r requirements.txt
 ```
 
-**2. Download the model** (150 GB, everything goes into the right folders)
+**2. Download the model.** Find your PC and run its command in the same folder:
 
-```bash
-python download_models.py
-```
+| Your PC | Version | Command |
+| --- | --- | --- |
+| RTX 4090 or 5090, 64 GB of RAM or more. **Also if you are not sure** | QTIP 2-bit, 128 GiB | `python download_models.py` |
+| 12 to 16 GB card, or 32 to 48 GB of RAM | QTIP-1.5-Mix, 105 GiB. A little softer | `python download_models.py --quant qtip15` |
+| Low-end PC with a slow SSD | Ternary, 115 GiB. Lowest quality | `python download_models.py --quant lf-ternary` |
+| RTX 5090 with 256 GB of RAM and a fast SSD | W4A8, 256 GiB. Closest to the original | `python download_models.py --quant w4a8` |
 
-Rather have one single file than a folder with many parts? Use `python download_models.py --format single`. A smaller version for a low-end PC, or another SSD: see the [setup guide](SETUP_GUIDE.md).
+More RAM makes every version faster. Each also needs about 20 GB for the text encoder and the decoders; everything goes into the right folders.
+
+**One single file instead of a folder with many parts?** Add `--format single` to the command (not for Ternary).
+
+The model on another SSD: add `--dir D:/magi2`. Details in the [setup guide](SETUP_GUIDE.md).
 
 **3. Make a video.** Restart ComfyUI, drag [`t2v_clean.json`](examples/t2v_clean.json) onto it, write your prompt and press Run.
 
