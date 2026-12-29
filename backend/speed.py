@@ -172,7 +172,7 @@ def estimate(width: int, height: int, seconds: float, fps: float, steps: int, at
         "tokens": size, "attention": attention, "steps": steps,
         "seconds": round(total * fix + other, 0), "first_step": round(first * fix, 1), "step": round((compute + read) * fix, 1),
         "compute": round(compute * fix, 1), "reading": round(read * fix, 1), "vram_needed_gb": round(needed, 1),
-        "fits": needed <= vram_gb, "longest_seconds": min(30.0, longest_seconds(vram_gb, width, height, fps)),
+        "fits": needed <= vram_gb, "longest_seconds": longest_seconds(vram_gb, width, height, fps),
         "from_runs": fix != 1.0, "measured": disk > 0 and tflops > 0,
     }
 

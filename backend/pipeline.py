@@ -240,7 +240,7 @@ def longest_seconds(free_gb: float, width: int, height: int, fps: float, clips: 
     else:
         tokens = max(0.0, free_gb - 3.5) * 1000 / (0.21 + 0.1 * (clips - 1))
     frames = int(tokens / ((width // 16) * (height // 16))) * 4 - 3
-    return max(0.0, int(frames / fps * 2) / 2)
+    return min(30.0, max(0.0, int(frames / fps * 2) / 2))  # the nodes make up to 30 s
 
 
 _MAGI2_RULES = (
