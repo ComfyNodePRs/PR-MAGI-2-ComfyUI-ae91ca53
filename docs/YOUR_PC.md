@@ -21,7 +21,7 @@ Commands, in the folder `ComfyUI/custom_nodes/MAGI-2-ComfyUI`:
 | W4A8, 256 GiB | `python download_models.py --quant w4a8` |
 | Ternary, 115 GiB | `python download_models.py --quant lf-ternary` |
 
-Ternary has the lowest quality. Try it only if the others are too slow on your PC.
+Ternary is the low-end PC version: the lightest to run, with less fine detail.
 
 ## Why RAM matters
 
