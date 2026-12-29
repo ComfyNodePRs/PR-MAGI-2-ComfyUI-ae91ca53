@@ -24,13 +24,13 @@ def test_skip_layers() -> None:
         raise AssertionError(f"{wrong!r} was accepted")
     v3, v4 = ({"path": f"/x/magi2_dmd2_{v}.safetensors", "skip_layers": "auto"} for v in ("v3_g0042", "v4_g0040"))
     assert lora.layers_to_skip(v3, 1280, 720) == {0, 1, 38, 39}
-    assert lora.layers_to_skip(v3, 640, 352) == set() == lora.layers_to_skip(v4, 1280, 720)
+    assert lora.layers_to_skip(v3, 640, 352) == {0, 1, 38, 39} and lora.layers_to_skip(v4, 1280, 720) == set()
     assert lora.layers_to_skip({**v3, "skip_layers": "none"}, 1280, 720) == set()
     with tempfile.TemporaryDirectory() as d:
         path = Path(d) / "dmd2_v3.safetensors"
         save_file({f"block.layers.{i}.mlp.down_proj.lora_{k}": torch.ones(2, 2) for i in (0, 1, 2, 38, 39) for k in "AB"}, str(path))
         spec = {"path": path, "strength": 1.0, "skip_layers": "auto"}
-        assert len(lora.load_lora_entries(lora.for_size([spec], 640, 352))) == 5
+        assert len(lora.load_lora_entries(lora.for_size([{**spec, "skip_layers": "none"}], 640, 352))) == 5
         assert list(lora.load_lora_entries(lora.for_size([spec], 1280, 720))) == ["block.layers.2.mlp.down_proj"]
         assert lora.load_lora_entries(lora.for_size([{**spec, "skip_layers": "0-39"}], 640, 352)) == {}
 

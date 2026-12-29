@@ -19,9 +19,8 @@ import torch.nn.functional as F
 from torch import Tensor
 
 
-# Without these layers the first DMD2 v3 file no longer leaves coloured stains on large pictures.
+# Without these layers the first DMD2 v3 file no longer leaves coloured stains or a mosaic along the edges.
 _EDGE_LAYERS = (0, 1, 38, 39)
-_EDGE_PIXELS = 400_000  # the v3 LoRA was trained at 640x352 (225,280) and below
 
 
 def parse_layers(text: str) -> set[int]:
@@ -50,7 +49,7 @@ def layers_to_skip(spec: dict, width: int, height: int) -> set[int]:
     if text != "auto":
         return parse_layers(text)
     is_v3 = "dmd2_v3" in Path(spec["path"]).name.lower()
-    return set(_EDGE_LAYERS) if is_v3 and int(width) * int(height) > _EDGE_PIXELS else set()
+    return set(_EDGE_LAYERS) if is_v3 else set()
 
 
 def for_size(lora_specs: Sequence[dict] | None, width: int, height: int) -> list[dict]:

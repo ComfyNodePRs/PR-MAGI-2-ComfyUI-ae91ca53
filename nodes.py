@@ -888,8 +888,8 @@ class MAGI2W4A8LoadLoRA:
                 "skip_layers": ("STRING", {
                     "default": "auto",
                     "advanced": True,
-                    "tooltip": "Layers that the LoRA leaves alone. auto = what works best for this file and size "
-                               "(0,1,38,39 for DMD2 v3 on pictures such as 896x512 and 1280x720, else none). Or none, or numbers such as 0,1,38-39.",
+                    "tooltip": "Layers that the LoRA leaves alone. auto = what works best for this file "
+                               "(0,1,38,39 for DMD2 v3, else none). Or none, or numbers such as 0,1,38-39.",
                 }),
             },
         }

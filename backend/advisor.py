@@ -24,6 +24,7 @@ MODEL_CHOICES = [
     "QTIP 2-bit (~128 GB)",
     "QTIP-1.5-Mix (~105 GB)",
     "W4A8 int (~256 GB)",
+    "Ternary, low-end PC (~115 GB)",
 ]
 
 _QUANT_INFO = {
@@ -44,6 +45,12 @@ _QUANT_INFO = {
         "folder": "w4a8_sharded",
         "size_gb": 256.0,
         "download_cmd": "python download_models.py --quant w4a8",
+    },
+    "Ternary, low-end PC (~115 GB)": {
+        "key": "lf-ternary",
+        "folder": "magi2_lf_non_moe_w6a8",
+        "size_gb": 115.0,
+        "download_cmd": "python download_models.py --quant lf-ternary",
     },
 }
 
@@ -212,13 +219,16 @@ def detect_hardware() -> dict[str, Any]:
 def _pick_quant(hw: dict[str, Any], goal: str, model_choice: str) -> str:
     if model_choice in _QUANT_INFO:
         return model_choice
-    # The 1.5-Mix loses visible quality, so it is only used when the user picks it.
-    # Without the 2-bit weights, W4A8 weights that are already on disk need no new download.
+    # The same choice as the table in docs/YOUR_PC.md. Weights that are already on the disk need no new download.
+    vram, ram = float(hw.get("vram_gb", 0.0) or 0.0), float(hw.get("ram_total_gb", 0.0) or 0.0)
+    small = 0.0 < ram < 50.0 or (0.0 < vram < 20.0 and 0.0 < ram < 100.0)
+    best = "QTIP-1.5-Mix (~105 GB)" if small else "QTIP 2-bit (~128 GB)"
     installed = [str(m).lower() for m in (hw.get("installed_models") or [])]
-    has_2bit = any("qtip_2bit" in m or "qtip2" in m for m in installed)
-    if goal != "Zero SSD Streaming (Max RAM)" and not has_2bit and any("w4a8_sharded" in m for m in installed):
-        return "W4A8 int (~256 GB)"
-    return "QTIP 2-bit (~128 GB)"
+    order = [best, "QTIP 2-bit (~128 GB)", "QTIP-1.5-Mix (~105 GB)", "W4A8 int (~256 GB)", "Ternary, low-end PC (~115 GB)"]
+    for name in order:
+        if any(_QUANT_INFO[name]["folder"] in m or _QUANT_INFO[name]["key"] in m for m in installed):
+            return name
+    return best
 
 
 def recommend_config(

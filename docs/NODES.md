@@ -26,7 +26,7 @@ New workflows use *Load Model*, *Text Encode*, *Empty Latent*, *Sampler* and *De
 | *Hardware Advisor* | Reads your card, RAM and models. **Apply to MAGI-2 Nodes** fills in the settings |
 | *Sampler* panel | A moving preview after every step, and the expected time once you have made a first video. The preview uses the small decoder [lighttaew2_2](https://huggingface.co/lightx2v/Autoencoders) by LightX2V |
 | *Load Model*, `ram_gb` | 0 is automatic: it uses most of the RAM that is free |
-| *Load LoRA*, `skip_layers` | `auto` leaves out the layers that stain large pictures with the v3 LoRA. `none` uses all layers |
+| *Load LoRA*, `skip_layers` | `auto` leaves out the layers that leave coloured stains with the first v3 LoRA file. `none` uses all layers |
 | *Empty Latent*, `guide_audio` | Connect *Load Audio*: the video follows your sound. In our test, three drum hits landed within one frame of the sound |
 
 `skip_layers`, the guide sound, the moving preview and the time estimate were inspired by [ComfyUI-MAGI2-Mamad](https://github.com/mamad8c/ComfyUI-MAGI2-Mamad). The code here is our own.

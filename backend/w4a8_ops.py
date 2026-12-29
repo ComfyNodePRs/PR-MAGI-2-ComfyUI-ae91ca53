@@ -879,6 +879,12 @@ def _grouped_mm_triton(x: Tensor, w: Tensor, tile_table: Tensor, bm: int) -> Ten
     return out
 
 
+def _small_to_card(values: list, dtype: torch.dtype, device: torch.device) -> Tensor:
+    """A short list on the card without waiting for the work queued there. The driver copies unpinned memory before
+    the call returns, so the list may be freed at once."""
+    return torch.tensor(values, dtype=dtype).to(device, non_blocking=True)
+
+
 def _build_tile_table(counts: list[int], device: torch.device) -> tuple[Tensor, int]:
     total_rows = sum(counts)
     bm = 32 if total_rows <= max(1, len(counts)) * 32 else 64
@@ -1312,6 +1318,7 @@ class StreamingMagi2Wrapper:
         self._first_step_done = False
         # From the second step on it is known which layers stay in memory: a thread then loads the others ahead.
         self._heads: HeadStream | None = None
+        self._small_card = device.type != "cuda" or torch.cuda.get_device_properties(device).total_memory < 20 * 1024**3
         if (
             self.prefetch
             and self._prog_reader is None
@@ -1319,8 +1326,7 @@ class StreamingMagi2Wrapper:
             and self.cache_mode == "Off (Exact)"
             and os.environ.get("MAGI2_HEAD_STREAM", "1") != "0"
         ):
-            small_card = torch.cuda.get_device_properties(device).total_memory < 20 * 1024**3
-            self._heads = HeadStream(device, self._copy_stream, self._describe_head, self._fill_head, slots=3 if small_card else 5)
+            self._heads = HeadStream(device, self._copy_stream, self._describe_head, self._fill_head, slots=3 if self._small_card else 5)
 
         # First-Block Residual Caching state (kept on CPU -> 0.00 GiB extra VRAM!)
         moe_indices = [i for i, lyr in enumerate(self.model.block.layers) if hasattr(lyr.mlp, "moe_mlp")]
@@ -1903,9 +1909,10 @@ class StreamingMagi2Wrapper:
                 raise RuntimeError(f"Unsupported quantization format '{fmt}' at {prefix}")
             gs = int(marker.get("group_size", 16))
             rot = int(marker.get("convrot_groupsize", 256))
-            q = non_moe[f"{prefix}.weight"].to(dev, non_blocking=False)
-            sr = non_moe[f"{prefix}.weight_s_rel"].to(dev, non_blocking=False)
-            sc = non_moe[f"{prefix}.weight_s_channel"].to(dev, non_blocking=False)
+            q, sr, sc = (
+                t.to(dev, non_blocking=not t.is_pinned())  # unpinned memory is copied before the call returns
+                for t in (non_moe[f"{prefix}.{part}"] for part in ("weight", "weight_s_rel", "weight_s_channel"))
+            )
             cb_t = non_moe.get(f"{prefix}.weight_codebook")
             cb = cb_t.to(dev, non_blocking=False) if cb_t is not None else None
 
@@ -2186,7 +2193,7 @@ class StreamingMagi2Wrapper:
                     head_x_rot = rotate_groups(head_x, gu_rot).contiguous() if use_triton_now else None
                     head_routing[h] = (tokens, weights, head_x, head_x_rot, counts)
 
-                hot_limit = max(2048, self.token_chunk * 8)
+                hot_limit = max(2048, self.token_chunk * (8 if self._small_card else 32))
 
                 for t_idx, (h, e0, e1) in enumerate(tasks):
                     if self.interrupt_cb is not None:
@@ -2264,7 +2271,7 @@ class StreamingMagi2Wrapper:
                                     dsn = dn_sgn[lo:hi] if dn_sgn is not None else None
                                     act_rel = None
                                 else:
-                                    idx_t = torch.tensor([lo + a for a in active_local], dtype=torch.long, device=dev)
+                                    idx_t = _small_to_card([lo + a for a in active_local], torch.long, dev)
                                     gq, gsr, gsc = gu_q.index_select(0, idx_t), gu_sr.index_select(0, idx_t), gu_sc.index_select(0, idx_t)
                                     dq, dsr, dsc = dn_q.index_select(0, idx_t), dn_sr.index_select(0, idx_t), dn_sc.index_select(0, idx_t)
                                     gsn = gu_sgn.index_select(0, idx_t) if gu_sgn is not None else None

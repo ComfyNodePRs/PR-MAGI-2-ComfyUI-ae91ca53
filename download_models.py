@@ -243,7 +243,7 @@ def main() -> int:
         help=(
             "Quantization variant: 'qtip2' (or 'qtip', default, 127.84 GiB), 'qtip15' (105.34 GiB, softer picture), 'w4a8' (256.09 GiB), "
             "'lf-2bit' (2.00 bpw, ~115 GiB MoE), 'lf-24bit' (2+4-bit, ~230 GiB MoE), "
-            "or legacy 'lf-ternary' (1.60 bpw, ~94 GiB MoE; for low-end PCs, lower quality)."
+            "or legacy 'lf-ternary' (1.60 bpw, ~94 GiB MoE; the low-end PC version)."
         ),
     )
     ap.add_argument(
