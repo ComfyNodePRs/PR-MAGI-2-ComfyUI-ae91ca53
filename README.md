@@ -233,6 +233,23 @@ Optional path fields (`model_path_override`, `tokenizer_dir`, `audio_stats_overr
 
 ## Step-by-Step: Download & Where Every Model Goes
 
+### Which Quantization Should I Download? (By RAM & VRAM)
+
+All variants run from **8–12 GB VRAM** via `Auto (Detect GPU)`. **System RAM + NVMe space** determines which one gives you the best experience:
+
+| Your PC (VRAM + RAM) | Best Variant | Total Size | One-Line Download |
+| --- | --- | ---: | --- |
+| **Simplest 1-click default** *(no advanced fields)* | `QTIP 2-bit` *(default)* | `~128 GiB` | `python download_models.py` |
+| **8–32 GB VRAM + 32–64 GB RAM** *(lightest & fastest)* | `lf-ternary` (`1.60 bpw` + `W6A8`) | **`~113 GiB`** | `python download_models.py --quant lf-ternary` |
+| **32 GB VRAM + 128 GB RAM** *(0 SSD reads after step 1!)* | `lf-ternary` or `lf-2bit --non-moe w6a8` | `113 / 134 GiB` | `python download_models.py --quant lf-2bit --non-moe w6a8` |
+| **16–32 GB VRAM + 128 GB RAM** *(sharpest 2-bit)* | `lf-2bit` (`2.00 bpw` + `BF16`) | `~150 GiB` | `python download_models.py --quant lf-2bit` |
+| **24–32 GB VRAM + fast NVMe** *(max fidelity)* | `lf-24bit` (`2.25 bpw` + `BF16`) | `~265 GiB` | `python download_models.py --quant lf-24bit` |
+
+**3 clicks for `lf-*` in `MAGI-2 · Load Model` (open advanced inputs):**
+1. `model_path_override` → `.../diffusion_models/lf_progressive/magi2_lf_non_moe_<w6a8|bf16>.safetensors`
+2. `progressive_experts_dir` → `.../diffusion_models/lf_progressive`
+3. `progressive_bpw` → `1.60 bpw (Ternary 94GB, Fast)` / `2.0 bpw (2-bit Pure, 118GB)` / `2.25 bpw (2+4-bit Max Quality)`
+
 ### Option 1 — One-Command Downloader (Recommended, Linux & Windows)
 
 ```bash
