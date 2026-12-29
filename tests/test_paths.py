@@ -67,3 +67,9 @@ def test_unreadable_folder_is_skipped(root):
         assert paths.discover_models("text_encoder") == {}
     finally:
         locked.chmod(0o700)
+
+
+def test_lora_list_names_no_missing_file(root):
+    assert not any(name.endswith(".safetensors") for name in paths.choices_for("lora"))
+    (root / "mine.safetensors").touch()
+    assert paths.choices_for("lora") == ["mine.safetensors"]

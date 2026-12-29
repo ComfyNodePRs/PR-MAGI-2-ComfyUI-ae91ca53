@@ -338,7 +338,10 @@ class MAGI2W4A8Sampler:
                 "model": ("MAGI2_MODEL",),
                 "cond": ("MAGI2_COND",),
                 **_dimension_inputs(),
-                "seconds": ("FLOAT", {"default": 5.0, "min": 1.0, "max": 15.0, "step": 0.5}),
+                "seconds": ("FLOAT", {
+                    "default": 5.0, "min": 0.0, "max": 30.0, "step": 0.5,
+                    "tooltip": "Clip length. 0 makes a single image (connect Decode images to Save Image). Clips above 15 s work but were tested less.",
+                }),
                 "fps": ([12.5, 25.0], {"default": 12.5}),
                 "steps": ("INT", {"default": 16, "min": 1, "max": 32}),
                 "top_k": ("INT", {"default": 8, "min": 1, "max": 8}),
@@ -427,6 +430,8 @@ class MAGI2W4A8Sampler:
     ):
         from .backend.pipeline import sample_latents
 
+        if float(seconds) == 0:  # one frame at either fps
+            seconds, fps = 0.04, 12.5
         pbar = None
         try:
             from comfy.utils import ProgressBar  # type: ignore
@@ -843,7 +848,7 @@ class MAGI2W4A8LoadLoRA:
     RETURN_TYPES = ("MAGI2_MODEL",)
     RETURN_NAMES = ("model",)
     FUNCTION = "load_lora"
-    DESCRIPTION = "Attach a MAGI-2 LoRA (e.g. 6-step Reflow distillation LoRA) in activation space. Chain multiple nodes to stack LoRAs."
+    DESCRIPTION = "Attach a MAGI-2 LoRA in activation space. Chain multiple nodes to stack LoRAs."
 
     @classmethod
     def INPUT_TYPES(cls):

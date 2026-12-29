@@ -11,7 +11,7 @@ DEFAULTS = {
     "video_decoder": "turbo_vae",
     "audio_decoder": "ear_vae",
     "vae": "Wan2.2_VAE.pth",
-    "lora": "magi2_reflow_6step.safetensors",
+    "lora": "No LoRA found in models/loras",
 }
 
 

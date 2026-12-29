@@ -58,3 +58,9 @@ def test_newer_packages_are_accepted():
 def test_native_code_does_not_compile():
     for path in (ROOT / "backend" / "native").glob("*.py"):
         assert "@torch.compile" not in path.read_text(encoding="utf-8"), path
+
+
+def test_one_latent_makes_one_image():
+    from backend.native.sampling import latent_lengths, tail_frames
+
+    assert latent_lengths(0.04, 12.5, 4)[0] == 1 and tail_frames(12.5) == 0

@@ -197,6 +197,24 @@ These presets were measured with W4A8 at `640×352`. Leave a few GiB of VRAM fre
 | `640×352`, 25 fps, 8 s | `15` / `52` | `~48 s` | `14.0 min` |
 | `896×512`, 25 fps, 5 s | `7` / `52` | `~63 s` | `17.4 min` |
 
+### Single Images and Clips up to 30 s
+
+- **Single image:** set `seconds` to `0` in `MAGI-2 · Sampler`, then connect the decoded images to `Save Image`. Sizes up to `2048×2048` look good. At 4K the scene repeats side by side.
+- **Long clips:** `seconds` goes up to `30`. Write the prompt as timed shots, for example `Shot 1, 0 to 4 seconds: ...`. Clips above 15 s were tested less.
+
+Measured with QTIP 2-bit on an RTX 5090 (32 GB) with 80 GB RAM, 16 steps, `Off (Exact)`, `SageAttention`, `ram_cache_gb=44`:
+
+| Output | `vram_cache_gb` | Step | Total time |
+| --- | ---: | ---: | ---: |
+| 4 images, `1280×720` | `8` | `~34 s` | `10.0 min` (`2.5` each) |
+| 4 images, `1920×1088` | `6` | `~46 s` | `13.2 min` (`3.3` each) |
+| 2 images, `2048×2048` | `4` | `~45 s` | `12.7 min` (`6.4` each) |
+| `640×352`, 12.5 fps, 15 s | `8` | `~41 s` | `11.7 min` |
+| `640×352`, 25 fps, 15 s | `3` | `~70 s` | `19.2 min` |
+| `896×512`, 12.5 fps, 15 s | `3` | `~72 s` | `19.6 min` |
+| `448×256`, 12.5 fps, 30 s | `8` | `~42 s` | `11.8 min` |
+| `640×352`, 12.5 fps, 30 s | `3` | `~70 s` | `19.5 min` |
+
 ---
 
 ## Install in ComfyUI
