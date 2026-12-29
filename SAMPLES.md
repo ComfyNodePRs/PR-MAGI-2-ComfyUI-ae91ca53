@@ -19,6 +19,14 @@ Comedy, cinematic, photorealistic, one continuous tracking shot. On a bright sun
 
 </details>
 
+## 1280×720 with the smallest file
+
+QTIP-1.5-Mix (105 GiB) with the [6-step LoRA](DISTILL_LORAS.md), 8 steps, RTX 5090.
+
+<p align="center">
+  <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/lab_720p_qtip15_mix_8_steps.mp4"><img src="assets/samples/lab_720p.jpg" width="100%" alt="Play lab_720p_qtip15_mix_8_steps.mp4" /></a>
+</p>
+
 ## QTIP 2-bit next to W4A8
 
 Same prompt and seed, 640×352, 16 steps. QTIP 2-bit is half the size of W4A8.
