@@ -1,117 +1,87 @@
 {
   "1": {
-    "class_type": "MAGI2W4A8BlockSwap",
+    "class_type": "MAGI2LoadModel",
     "inputs": {
+      "model": "qtip_2bit_sharded",
+      "ram_gb": 0.0,
       "vram_preset": "Auto (Detect GPU)",
+      "vram_cache_gb": 0.0,
       "experts_per_batch": 64,
       "token_chunk": 1024,
       "prefetch": true,
       "fast_grouped_mm": true,
-      "ram_cache_gb": 16.0,
-      "vram_cache_gb": 0.0,
-      "direct_io": true
-    }
-  },
-  "2": {
-    "class_type": "MAGI2W4A8ModelLoader",
-    "inputs": {
-      "model": "qtip_2bit_sharded",
-      "swap": [
-        "1",
-        0
-      ],
+      "direct_io": true,
       "model_path_override": "",
       "progressive_experts_dir": "Auto",
       "progressive_bpw": "Auto"
     }
   },
-  "8": {
-    "class_type": "LoadImage",
-    "inputs": {
-      "image": "reference_character.png",
-      "upload": "image"
-    }
-  },
-  "9": {
-    "class_type": "MAGI2W4A8ReferenceMedia",
-    "inputs": {
-      "image": [
-        "8",
-        0
-      ],
-      "image_path": "",
-      "video_path": "",
-      "audio_path": "",
-      "include_video_audio": true
-    }
-  },
-  "3": {
+  "2": {
     "class_type": "MAGI2W4A8TextEncode",
     "inputs": {
       "text_encoder": "auto",
       "prompt": "ref_1 walks slowly through a misty pine forest at sunrise, looks toward the camera, and speaks calmly in a warm clear voice. Natural stereo wind and gentle footsteps. No music.",
+      "tokenizer_dir": "",
       "references": [
-        "9",
+        "21",
         0
-      ],
-      "tokenizer_dir": ""
+      ]
     }
   },
-  "10": {
-    "class_type": "MAGI2W4A8EncodeReferences",
+  "3": {
+    "class_type": "MAGI2EmptyLatent",
     "inputs": {
-      "references": [
-        "9",
-        0
-      ],
-      "vae": "Wan2.2_VAE.pth",
-      "audio_decoder": "ear_vae",
-      "audio_stats_override": ""
-    }
-  },
-  "4": {
-    "class_type": "MAGI2W4A8Sampler",
-    "inputs": {
-      "model": [
-        "2",
-        0
-      ],
-      "cond": [
-        "3",
-        0
-      ],
-      "ref_latents": [
-        "10",
-        0
-      ],
       "width": 640,
       "height": 352,
       "seconds": 5.0,
       "fps": 12.5,
-      "steps": 16,
-      "top_k": 8,
-      "seed": 42,
-      "cache_mode": "Off (Exact)",
       "batch_size": 1,
+      "vae_name": "auto"
+    }
+  },
+  "4": {
+    "class_type": "MAGI2Sampler",
+    "inputs": {
+      "model": [
+        "1",
+        0
+      ],
+      "positive": [
+        "2",
+        0
+      ],
+      "latent_image": [
+        "3",
+        0
+      ],
+      "seed": 42,
+      "steps": 16,
       "sampler_name": "euler",
       "scheduler": "magi2_shifted",
+      "speed_mode": "Exact",
+      "live_metrics": true,
+      "top_k": 8,
       "video_shift": 7.0,
       "audio_shift": 3.0,
       "attention_backend": "Default",
-      "save_resume_checkpoint": false,
+      "spark_keep_percent": 20.0,
       "preview_step": 0,
-      "spark_keep_percent": 20.0
+      "save_resume_checkpoint": false,
+      "ref_latents": [
+        "22",
+        0
+      ]
     }
   },
   "5": {
-    "class_type": "MAGI2W4A8Decode",
+    "class_type": "MAGI2Decode",
     "inputs": {
       "samples": [
         "4",
         0
       ],
-      "video_decoder": "turbo_vae",
-      "audio_decoder": "ear_vae",
+      "video_decoder": "auto",
+      "audio_decoder": "auto",
       "tile_size": -1,
       "audio_stats_override": "",
       "clip_index": 0
@@ -144,6 +114,38 @@
       "filename_prefix": "video/MAGI-2/r2v_w4a8",
       "format": "mp4",
       "codec": "auto"
+    }
+  },
+  "20": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "reference_character.png",
+      "upload": "image"
+    }
+  },
+  "21": {
+    "class_type": "MAGI2W4A8ReferenceMedia",
+    "inputs": {
+      "image": [
+        "20",
+        0
+      ],
+      "image_path": "",
+      "video_path": "",
+      "audio_path": "",
+      "include_video_audio": true
+    }
+  },
+  "22": {
+    "class_type": "MAGI2W4A8EncodeReferences",
+    "inputs": {
+      "references": [
+        "21",
+        0
+      ],
+      "vae": "Wan2.2_VAE.pth",
+      "audio_decoder": "ear_vae",
+      "audio_stats_override": ""
     }
   }
 }

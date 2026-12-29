@@ -188,6 +188,8 @@ class _Magi2ModelWrap:
         video_shift: float,
         audio_shift: float,
         first_frame: Tensor | None,
+        guide_audio: Tensor | None = None,
+        film_cb: Callable | None = None,
     ) -> None:
         self.eval_velocity_fn = eval_velocity_fn
         self.vid_shape = vid_shape
@@ -202,6 +204,9 @@ class _Magi2ModelWrap:
         self.video_shift = float(video_shift)
         self.audio_shift = float(audio_shift)
         self.first_frame = first_frame
+        self.guide_audio = guide_audio
+        self.film_cb = film_cb
+        self._films = 0
         self.inner_model = _Magi2InnerModel()
         self.model_patcher = _DummyPatcher(self.inner_model.model_sampling)
         self.cfg = 1.0
@@ -230,6 +235,8 @@ class _Magi2ModelWrap:
             ab = flat[b, self.n_vid : self.n_vid + self.n_aud].reshape(self.aud_shape).float()
             if self.first_frame is not None:
                 vb = torch.cat([self.first_frame.to(vb), vb[:, 1:]], dim=1)
+            if self.guide_audio is not None:
+                ab = torch.cat([self.guide_audio.to(ab), ab[self.guide_audio.shape[0] :]], dim=0)
             videos.append(vb)
             audios.append(ab)
 
@@ -242,6 +249,11 @@ class _Magi2ModelWrap:
                 # Hold clean opening frame at x0 so k-diffusion updates never drift frame 0
                 dv = torch.cat([self.first_frame.to(dv), dv[:, 1:]], dim=1)
             da = audios[b] - sigma_v * (a_vels[b].float() * audio_ratio)
+            if self.guide_audio is not None:
+                da = torch.cat([self.guide_audio.to(da), da[self.guide_audio.shape[0] :]], dim=0)
+            if b == 0 and self.film_cb is not None:
+                self._films += 1
+                self.film_cb(self._films, dv)
             out[b, : self.n_vid] = dv.reshape(-1)
             out[b, self.n_vid : self.n_vid + self.n_aud] = da.reshape(-1)
         return out.reshape(x_packed.shape).to(x_packed.dtype)
@@ -293,6 +305,8 @@ def run_comfy_sampler(
     sampler_override,
     seed: int,
     device: torch.device,
+    guide_audio: Tensor | None = None,
+    film_cb: Callable | None = None,
 ) -> tuple[list[Tensor], list[Tensor]]:
     """Run any native ComfyUI SAMPLER (or pure-PyTorch fallback) on joint MAGI-2 video + audio latents."""
     B = len(videos)
@@ -318,6 +332,8 @@ def run_comfy_sampler(
         video_shift=video_shift,
         audio_shift=audio_shift,
         first_frame=first_frame,
+        guide_audio=guide_audio,
+        film_cb=film_cb,
     )
 
     sampler_obj = sampler_override
@@ -349,5 +365,8 @@ def run_comfy_sampler(
         if first_frame is not None:
             vb = torch.cat([first_frame.to(vb), vb[:, 1:]], dim=1)
         out_vids.append(vb)
-        out_auds.append(x_out[b, 0, 0, n_vid:].reshape(aud_shape).float())
+        ab = x_out[b, 0, 0, n_vid:].reshape(aud_shape).float()
+        if guide_audio is not None:
+            ab = torch.cat([guide_audio.to(ab), ab[guide_audio.shape[0] :]], dim=0)
+        out_auds.append(ab)
     return out_vids, out_auds

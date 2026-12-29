@@ -26,6 +26,7 @@ import numpy as np
 import torch
 from PIL import Image, ImageDraw
 
+from .lora import for_size
 from .paths import find_audio_stats, find_tokenizer_dir
 from .prompt_format import maybe_render_enhancer_json, normalize_r2v_tags
 from .qwen_w4a8 import W4A8JointTextEncoder
@@ -780,6 +781,7 @@ def _make_checkpoint_path(
     attention_backend: str = "Default",
     ref_latents: dict | None = None,
     loras: list | None = None,
+    guide_audio: torch.Tensor | None = None,
 ) -> Path:
     h = hashlib.sha256()
     h.update(
@@ -793,6 +795,12 @@ def _make_checkpoint_path(
         _hash_tensor(h, t)
     if first_frame is not None:
         _hash_tensor(h, first_frame)
+    if guide_audio is not None:
+        h.update(b"|guide_audio")
+        _hash_tensor(h, guide_audio)
+    for item in loras or []:
+        if isinstance(item, dict) and item.get("skip_layers"):
+            h.update(f"|skip={item['skip_layers']}".encode())
     if ref_latents:
         for rk in ("ref_audios", "ref_images", "ref_videos"):
             items = ref_latents.get(rk) or []
@@ -1059,8 +1067,13 @@ def sample_latents(
     checkpoint_dir: str | Path | None = None,
     preview_cb: Callable | None = None,
     spark_keep_percent: float = 20.0,
+    guide_audio: dict | None = None,
+    film_cb: Callable | None = None,
 ) -> dict:
-    """Run joint video + stereo audio denoising with layer-streamed W4A8 MAGI-2."""
+    """Run joint video + stereo audio denoising with layer-streamed W4A8 MAGI-2.
+
+    ``guide_audio``: result of ``encode_guide_audio``; its latents stay clean, so the video follows that sound.
+    ``film_cb(step, video_x0)``: called after every step with the clip as it looks so far, [C, T, H, W]."""
     code_dir: Path = model_bundle["code_dir"]
     ensure_magi2_imports(code_dir)
     from .native.config import load_config
@@ -1080,6 +1093,30 @@ def sample_latents(
     ec = cfg.evaluation_config
 
     T, A = latent_lengths(float(seconds), float(fps), ec.vae_stride[0])
+    loras = for_size(model_bundle.get("loras"), width, height)
+    guide = None if guide_audio is None else guide_audio["latents"][:A].float().to(device)
+    G = 0 if guide is None else int(guide.shape[0])
+
+    def _hold_audio(x: torch.Tensor) -> torch.Tensor:
+        """The given sound stays as it is; the model makes only what comes after it."""
+        return x if G == 0 else torch.cat([guide.to(x), x[G:]], dim=0)
+
+    def _audio_time(t):
+        """Noise level of every sound token: 0 for the given sound."""
+        if G == 0:
+            return float(t)
+        levels = torch.full((A,), float(t), dtype=torch.float32, device=device)
+        levels[:G] = 0.0
+        return levels
+
+    def _film(step: int, x0: torch.Tensor) -> None:
+        if film_cb is None:
+            return
+        try:
+            film_cb(step, x0)
+        except Exception as exc:
+            print(f"[MAGI2-W4A8] Moving preview failed at step {step} (non-fatal): {exc}", flush=True)
+
     if first_frame is not None and tuple(first_frame.shape[-2:]) != (height // ec.vae_stride[1], width // ec.vae_stride[2]):
         lh, lw = first_frame.shape[-2:]
         raise ValueError(
@@ -1152,7 +1189,7 @@ def sample_latents(
         cache_mode=cache_mode,
         total_steps=eff_steps,
         batch_size=batch_n,
-        loras=model_bundle.get("loras"),
+        loras=loras,
         progressive_experts_dir=model_bundle.get("progressive_experts_dir"),
         progressive_bpw=model_bundle.get("progressive_bpw", "Off"),
     )
@@ -1212,7 +1249,7 @@ def sample_latents(
             video_shift=float(video_shift), audio_shift=float(audio_shift),
             sampler_name=sampler_name, scheduler=scheduler, top_k=int(top_k),
             attention_backend=attention_label, ref_latents=ref_latents,
-            loras=model_bundle.get("loras"),
+            loras=loras, guide_audio=guide,
         )
     preview_out_dir: Path | None = Path(checkpoint_dir) if checkpoint_dir else (ckpt_path.parent if ckpt_path is not None else None)
     try:
@@ -1244,10 +1281,13 @@ def sample_latents(
             for i in range(start_step, eff_steps):
                 check_interrupted()
                 video_lat = _hold_single(video_lat)
+                audio_lat = _hold_audio(audio_lat)
                 video_t = video_ts[i].repeat(T)
                 if ff_dev is not None:
                     video_t[0] = 0
-                v_video, v_audio = clip_seqs[0].forward(model, video_lat, video_t, audio_lat, audio_t=float(audio_ts[i]))
+                v_video, v_audio = clip_seqs[0].forward(model, video_lat, video_t, audio_lat, audio_t=_audio_time(audio_ts[i]))
+                if film_cb is not None:
+                    _film(i + 1, _hold_single(video_lat - v_video * video_ts[i].to(video_lat.device)))
                 if int(preview_step) > 0 and (
                     i + 1 == int(preview_step)
                     or (i + 1 > int(preview_step) and (i + 1 - int(preview_step)) % 2 == 0)
@@ -1260,7 +1300,7 @@ def sample_latents(
                     except Exception as exc:
                         print(f"[MAGI2-W4A8] Preview failed at step {i + 1:02d} (non-fatal): {exc}", flush=True)
                 video_lat = _hold_single(video_lat - v_video * (video_ts[i] - video_ts[i + 1]).to(video_lat.device))
-                audio_lat = audio_lat - v_audio * (audio_ts[i] - audio_ts[i + 1]).to(audio_lat.device)
+                audio_lat = _hold_audio(audio_lat - v_audio * (audio_ts[i] - audio_ts[i + 1]).to(audio_lat.device))
                 print(f"[magi2] step {i + 1}/{eff_steps}", flush=True)
                 if ckpt_path is not None:
                     _save_step_checkpoint(
@@ -1307,7 +1347,7 @@ def sample_latents(
                 if ff_dev is not None:
                     video_t[0] = 0.0
                 if batch_n == 1:
-                    vv, av = clip_seqs[0].forward(model, v_list[0], video_t, a_list[0], audio_t=float(sigma_a))
+                    vv, av = clip_seqs[0].forward(model, v_list[0], video_t, a_list[0], audio_t=_audio_time(sigma_a))
                     nfe_counter[0] += 1
                     return [vv], [av]
 
@@ -1321,7 +1361,7 @@ def sample_latents(
                         raw_t = torch.zeros(seq_b.total, device=device)
                         raw_t[: seq_b.V] = video_t.repeat_interleave(seq_b.V // video_t.numel())
                         if seq_b.A:
-                            raw_t[seq_b.V : seq_b.V + seq_b.A] = float(sigma_a)
+                            raw_t[seq_b.V : seq_b.V + seq_b.A] = _audio_time(sigma_a)
                         tf_u = sinusoidal_embedding_1d(ec.data_proxy_config.time_channel_dim, raw_t)
                         tf_u[seq_b.valid :] = 0
                         tf_cache[u] = tf_u
@@ -1369,6 +1409,8 @@ def sample_latents(
                 video_shift=float(video_shift),
                 audio_shift=float(audio_shift),
                 first_frame=ff_dev,
+                guide_audio=guide,
+                film_cb=_film if film_cb is not None else None,
                 sampler_name=sampler_name,
                 sampler_override=sampler,
                 seed=int(seed),
@@ -1403,6 +1445,7 @@ def sample_latents(
             ropes = [ropes_u[u] for u in clip_prompt_idx]
             ctxs = [ctxs_u[u] for u in clip_prompt_idx]
             text_rows_list = [trows_u[u] for u in clip_prompt_idx]
+            audios = [_hold_audio(a) for a in audios]
             t_grid, h_grid, w_grid = clip_seqs[0].grid
             start_step = 0
             if ckpt_path is not None:
@@ -1434,7 +1477,7 @@ def sample_latents(
                         raw_t = torch.zeros(seq_b.total, device=device)
                         raw_t[: seq_b.V] = vt_dev.repeat_interleave(seq_b.V // vt_dev.numel())
                         if seq_b.A:
-                            raw_t[seq_b.V : seq_b.V + seq_b.A] = float(audio_ts[i])
+                            raw_t[seq_b.V : seq_b.V + seq_b.A] = _audio_time(audio_ts[i])
                         tf_u = sinusoidal_embedding_1d(ec.data_proxy_config.time_channel_dim, raw_t)
                         tf_u[seq_b.valid :] = 0
                         tf_cache[u] = tf_u
@@ -1471,10 +1514,12 @@ def sample_latents(
                     out_b = model.post_adapter(hid_b, seq_b.modality)
                     v_vel = out_b[: seq_b.V, : videos[b].shape[0]].reshape(t_grid, h_grid, w_grid, -1).permute(3, 0, 1, 2)
                     a_vel = out_b[seq_b.V : seq_b.V + seq_b.A]
+                    if b == 0 and film_cb is not None:
+                        _film(i + 1, _hold(videos[b] - v_vel * video_ts[i].to(device)))
                     if want_preview:
                         x0_hats.append(_hold(videos[b] - v_vel * video_ts[i].to(device)).detach().cpu())
                     videos[b] = _hold(videos[b] - v_vel * dv)
-                    audios[b] = audios[b] - a_vel * da
+                    audios[b] = _hold_audio(audios[b] - a_vel * da)
                     del hid_b, out_b, v_vel, a_vel
                 del hiddens_cpu
                 if want_preview and x0_hats:
@@ -1539,6 +1584,7 @@ def sample_latents(
         "model_path": model_path,
         "code_dir": code_dir,
         "recommended_tile_size": rec_tile,
+        "guide_audio": guide_audio,
     }
 
 
@@ -1615,6 +1661,53 @@ def _decode_video_tiled(
             cur_tile = next_tile
 
 
+def encode_guide_audio(audio: dict, audio_decoder_path: Path, code_dir: Path, audio_stats_override: str = "") -> dict:
+    """ComfyUI AUDIO -> latents that stay clean while the video is made, and the sound itself for the finished clip."""
+    ensure_magi2_imports(code_dir)
+    from .native.ear_vae import AudioVAE
+
+    wave_in = audio["waveform"]
+    wave_in = (wave_in[0] if wave_in.ndim == 3 else wave_in).float().cpu()
+    wave_in = wave_in[:1].repeat(2, 1) if wave_in.shape[0] == 1 else wave_in[:2]
+    rate = int(audio["sample_rate"])
+    if rate != 44100:
+        import torchaudio
+
+        wave_in = torchaudio.functional.resample(wave_in, rate, 44100)
+    wave_in = wave_in[:, : 44100 * 31]
+    whole = wave_in.shape[-1] // 1024 * 1024
+    if whole == 0:
+        raise ValueError("The guide audio is empty or shorter than 0.03 seconds.")
+    wave_in = wave_in[:, :whole].contiguous()
+
+    device = get_device()
+    free_memory(device, unload_models=True)
+    audio_dir = audio_decoder_path.parent.parent if audio_decoder_path.is_file() else audio_decoder_path
+    vae = AudioVAE(str(audio_dir), str(find_audio_stats(audio_dir, code_dir, audio_stats_override)), device=device)
+    try:
+        latents = vae.encode(wave_in).detach().float().cpu()
+    finally:
+        del vae
+        free_memory(device, unload_models=False)
+    print(f"[MAGI2-W4A8] Guide audio: {whole / 44100:.1f} s, {latents.shape[0]} latents", flush=True)
+    return {"latents": latents, "waveform": wave_in, "sample_rate": 44100}
+
+
+def _with_guide_audio(waveform: torch.Tensor, guide: dict | None, sample_rate: int) -> torch.Tensor:
+    """Puts the given sound itself in place of its decoded copy, with a short fade to what the model made after it."""
+    if guide is None or int(guide["sample_rate"]) != int(sample_rate):
+        return waveform
+    given = guide["waveform"].to(waveform)
+    n = min(given.shape[-1], waveform.shape[-1])
+    out = waveform.clone()
+    out[..., :n] = given[..., :n]
+    fade = min(1024, n)
+    if n < waveform.shape[-1] and fade:
+        ramp = torch.linspace(1.0, 0.0, fade, dtype=out.dtype)
+        out[..., n - fade : n] = given[..., n - fade : n] * ramp + waveform[..., n - fade : n] * (1 - ramp)
+    return out
+
+
 def decode_samples(
     samples: dict,
     video_decoder_path: Path,
@@ -1672,6 +1765,7 @@ def decode_samples(
     stats = mem_str(device)
     del audio_vae
     free_memory(device, unload_models=False)
+    waveform = _with_guide_audio(waveform, samples.get("guide_audio"), sr)
 
     # Trim audio strictly to exact video frame duration for CreateVideo sync
     target_samples = round(frames.shape[0] * sr / fps_f)
@@ -1734,7 +1828,7 @@ def decode_samples_batch(
         sr = int(audio_vae.sample_rate)
         for i, alat in enumerate(aud_lats):
             check_interrupted()
-            waveform = audio_vae.decode(alat.to(device)).float().cpu()
+            waveform = _with_guide_audio(audio_vae.decode(alat.to(device)).float().cpu(), samples.get("guide_audio"), sr)
             target_samples = round(images_list[i].shape[0] * sr / fps_f)
             waveform = waveform[..., :target_samples].contiguous()
             audios_list.append({"waveform": waveform.unsqueeze(0), "sample_rate": sr})

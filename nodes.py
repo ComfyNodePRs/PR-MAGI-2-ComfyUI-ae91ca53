@@ -498,7 +498,7 @@ class MAGI2W4A8Decode:
                     "tooltip": "ear_vae folder or ear_vae_44k.pyt inside models/vae/ (models/magi2/ also supported).",
                 }),
                 "tile_size": ("INT", {
-                    "default": -1, "min": -1, "max": 2048, "step": 128,
+                    "default": -1, "min": -1, "max": 2048, "step": 1,
                     "tooltip": "-1 uses GPU preset default, 0 decodes full frame, 256/512 enables smooth feathered tiling (auto-halves on OOM).",
                 }),
             },
@@ -620,7 +620,7 @@ class MAGI2W4A8DecodeBatch:
                     "tooltip": "ear_vae folder or ear_vae_44k.pyt inside models/vae/ (models/magi2/ also supported).",
                 }),
                 "tile_size": ("INT", {
-                    "default": -1, "min": -1, "max": 2048, "step": 128,
+                    "default": -1, "min": -1, "max": 2048, "step": 1,
                     "tooltip": "-1 uses GPU preset default, 0 decodes full frame, 256/512 enables smooth feathered tiling (auto-halves on OOM).",
                 }),
             },
@@ -883,13 +883,25 @@ class MAGI2W4A8LoadLoRA:
                     "advanced": True,
                     "tooltip": "Optional direct path to a LoRA .safetensors file outside ComfyUI's models/loras folder.",
                 }),
+                "skip_layers": ("STRING", {
+                    "default": "auto",
+                    "advanced": True,
+                    "tooltip": "Layers that the LoRA leaves alone. auto = what works best for this file and size "
+                               "(0,1,38,39 for DMD2 v3 on pictures such as 896x512 and 1280x720, else none). Or none, or numbers such as 0,1,38-39.",
+                }),
             },
         }
 
-    def load_lora(self, model: dict, lora: str, strength: float = 1.0, lora_path_override: str = ""):
+    def load_lora(self, model: dict, lora: str, strength: float = 1.0, lora_path_override: str = "", skip_layers: str = "auto"):
+        from .backend.lora import parse_layers
+
+        if str(skip_layers).strip().lower() not in ("", "auto", "none"):
+            parse_layers(skip_layers)  # a typing mistake stops here, not after the text encoder
         lora_path = resolve_asset("lora", lora, lora_path_override)
         out = dict(model)
-        out["loras"] = [*model.get("loras", []), {"path": lora_path, "strength": float(strength)}]
+        out["loras"] = [*model.get("loras", []), {
+            "path": lora_path, "strength": float(strength), "skip_layers": str(skip_layers),
+        }]
         return (out,)
 
 
@@ -935,7 +947,7 @@ class MAGI2LoadModel:
                 }),
                 "ram_gb": ("FLOAT", {
                     "default": 0.0, "min": 0.0, "max": 512.0, "step": 1.0,
-                    "tooltip": "Host RAM cache in GB (0 = Auto detect free RAM, leaving >= 8 GB headroom).",
+                    "tooltip": "RAM that keeps parts of the model, so that less is read from the SSD. 0 = automatic: most of the RAM that is free now.",
                 }),
             },
             "optional": {
@@ -1019,6 +1031,7 @@ class MAGI2LoadModel:
         progressive_experts_dir: str = "Auto",
         progressive_bpw: str = "Auto",
     ):
+        from .backend.advisor import automatic_ram_gb
         from .backend.pipeline import SwapConfig
 
         model_path = resolve_asset("model", model, drop_old_code_dir(model_path_override))
@@ -1026,6 +1039,9 @@ class MAGI2LoadModel:
             raise FileNotFoundError(f"Invalid MAGI-2 checkpoint: {model_path}")
         prog_dir, prog_bpw = resolve_progressive_experts(model_path, progressive_experts_dir, progressive_bpw)
         code_dir = find_magi2_code_dir()
+        if float(ram_gb) <= 0:
+            ram_gb = automatic_ram_gb()
+            print(f"[MAGI2-W4A8] ram_gb is on automatic: up to {ram_gb:g} GB of the free RAM", flush=True)
         swap = SwapConfig(
             vram_preset=vram_preset,
             experts_per_batch=int(experts_per_batch),
@@ -1079,6 +1095,10 @@ class MAGI2EmptyLatent:
                     "default": "auto", "advanced": True,
                     "tooltip": "Wan2.2_VAE.pth selector when encoding first_frame without a native VAE wire.",
                 }),
+                "guide_audio": ("AUDIO", {
+                    "tooltip": "Optional voice, music or noise. It stays as it is, and the video is made for it. "
+                               "Say in the prompt what one hears. If it is shorter than the clip, the model makes the rest.",
+                }),
             },
         }
 
@@ -1098,7 +1118,17 @@ class MAGI2EmptyLatent:
         first_frame=None,
         vae=None,
         vae_name: str = "auto",
+        guide_audio=None,
     ):
+        encoded_sound = None
+        if guide_audio is not None:
+            if float(seconds) <= 0:
+                raise ValueError("guide_audio needs a video: set seconds above 0.")
+            from .backend.pipeline import encode_guide_audio
+
+            decoders = choices_for("audio_decoder")
+            ear = resolve_asset("audio_decoder", decoders[0] if decoders else "ear_vae")
+            encoded_sound = encode_guide_audio(guide_audio, ear, find_magi2_code_dir())
         encoded_ff = None
         if first_frame is not None:
             from .backend.pipeline import encode_first_frame
@@ -1116,6 +1146,7 @@ class MAGI2EmptyLatent:
             "fps": float(fps),
             "batch_size": int(batch_size),
             "first_frame": encoded_ff,
+            "guide_audio": encoded_sound,
         },)
 
 
@@ -1192,6 +1223,7 @@ class MAGI2Sampler:
     ):
         import time
 
+        from .backend import times
         from .backend.monitor import gpu_vram_gb, notify
         from .backend.pipeline import sample_latents
 
@@ -1263,9 +1295,15 @@ class MAGI2Sampler:
                     vram_peak_gb=v_peak,
                 )
 
+        def _on_film(step: int, x0) -> None:
+            from .backend.film import film
+
+            notify(unique_id, film=film(x0, fps), film_step=int(step))
+
         out = sample_latents(
             model, positive, width, height, seconds, fps,
             int(steps), int(top_k), int(seed),
+            guide_audio=latent_image.get("guide_audio"), film_cb=_on_film if emit else None,
             first_frame=first_frame, progress_cb=_on_progress, cache_mode=cache_mode, batch_size=batch_size,
             sampler_name=sampler_name, scheduler=scheduler,
             video_shift=float(video_shift), audio_shift=float(audio_shift),
@@ -1276,6 +1314,12 @@ class MAGI2Sampler:
             spark_keep_percent=float(spark_keep_percent),
         )
         elapsed = time.time() - t0
+        clips = int(out.get("batch_size", batch_size))
+        if sampler is None and sigmas is None and ref_latents is None and not save_resume_checkpoint:
+            times.record(
+                os.path.basename(str(model["model_path"])), str(speed_mode),
+                times.tokens(width, height, seconds, fps), clips, int(steps), elapsed,
+            )
         report = (
             f"Sampled {batch_size} clip(s) {width}x{height} @ {fps:g}fps ({steps} steps, speed_mode={speed_mode}, "
             f"seed={seed}) in {_fmt_elapsed(elapsed)} ({_fmt_elapsed(elapsed / max(1, batch_size))}/clip)."
@@ -1323,7 +1367,7 @@ class MAGI2Decode:
                     "default": "auto", "advanced": True,
                 }),
                 "tile_size": ("INT", {
-                    "default": -1, "min": -1, "max": 2048, "step": 128, "advanced": True,
+                    "default": -1, "min": -1, "max": 2048, "step": 1, "advanced": True,
                 }),
                 "audio_stats_override": ("STRING", {"default": "", "advanced": True}),
                 "clip_index": ("INT", {"default": 0, "min": 0, "max": 15, "advanced": True}),
@@ -1359,8 +1403,78 @@ class MAGI2Decode:
         )
 
 
+class MAGI2HardwareAdvisor:
+    CATEGORY = "MAGI-2"
+    RETURN_TYPES = ("MAGI2_SWAP", "STRING", "INT", "FLOAT", "FLOAT")
+    RETURN_NAMES = ("swap", "summary", "tile_size", "ram_gb", "vram_cache_gb")
+    FUNCTION = "advise"
+    DESCRIPTION = (
+        "Auto-detect GPU VRAM, system RAM, free disk, and installed MAGI-2 assets, then recommend "
+        "(and 1-click apply) optimal quant, RAM cache, VRAM preset, attention backend, and decode tile_size."
+    )
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        from .backend.advisor import GOALS, MODEL_CHOICES
+
+        return {
+            "required": {
+                "goal": (list(GOALS), {"default": GOALS[0]}),
+                "model_choice": (list(MODEL_CHOICES), {"default": MODEL_CHOICES[0]}),
+            },
+            "optional": {
+                "override_vram_gb": ("FLOAT", {
+                    "default": 0.0, "min": 0.0, "max": 512.0, "step": 1.0, "advanced": True,
+                    "tooltip": "Leave 0 to auto-detect your GPU VRAM, or enter another GPU size to preview recommendations.",
+                }),
+                "override_ram_gb": ("FLOAT", {
+                    "default": 0.0, "min": 0.0, "max": 2048.0, "step": 4.0, "advanced": True,
+                    "tooltip": "Leave 0 to auto-detect your system RAM, or enter another RAM size to preview recommendations.",
+                }),
+            },
+        }
+
+    def advise(
+        self,
+        goal: str = "Balanced (Recommended)",
+        model_choice: str = "Auto (Recommend Best)",
+        override_vram_gb: float = 0.0,
+        override_ram_gb: float = 0.0,
+    ):
+        from .backend.advisor import detect_hardware, recommend_config
+        from .backend.pipeline import SwapConfig
+
+        hw = detect_hardware()
+        if float(override_vram_gb) > 0:
+            hw["vram_gb"] = float(override_vram_gb)
+            hw["gpu_name"] = f"Override ({hw['vram_gb']:.0f} GiB VRAM)"
+        if float(override_ram_gb) > 0:
+            hw["ram_total_gb"] = float(override_ram_gb)
+            hw["ram_avail_gb"] = float(override_ram_gb)
+
+        rec = recommend_config(hw, goal=goal, model_choice=model_choice)
+        swap = SwapConfig(
+            vram_preset=rec["vram_preset"],
+            experts_per_batch=int(rec["experts_per_batch"]),
+            token_chunk=int(rec["token_chunk"]),
+            prefetch=bool(rec["prefetch"]),
+            fast_grouped_mm=bool(rec["fast_grouped_mm"]),
+            ram_cache_gb=float(rec["ram_gb"]),
+            vram_cache_gb=float(rec["vram_cache_gb"]),
+            direct_io=bool(rec["direct_io"]),
+        )
+        return (
+            swap,
+            rec["summary_text"],
+            int(rec["tile_size"]),
+            float(rec["ram_gb"]),
+            float(rec["vram_cache_gb"]),
+        )
+
+
 _REGISTRY = [
     # Clean V2 workflow nodes
+    (MAGI2HardwareAdvisor, "MAGI-2 · Hardware Advisor"),
     (MAGI2LoadModel, "MAGI-2 · Load Model"),
     (MAGI2EmptyLatent, "MAGI-2 · Empty Latent"),
     (MAGI2Sampler, "MAGI-2 · Sampler"),

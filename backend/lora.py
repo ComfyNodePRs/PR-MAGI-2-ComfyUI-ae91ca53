@@ -19,6 +19,50 @@ import torch.nn.functional as F
 from torch import Tensor
 
 
+# Without these layers the first DMD2 v3 file no longer leaves coloured stains on large pictures.
+_EDGE_LAYERS = (0, 1, 38, 39)
+_EDGE_PIXELS = 400_000  # the v3 LoRA was trained at 640x352 (225,280) and below
+
+
+def parse_layers(text: str) -> set[int]:
+    """``"0,1,38-39"`` -> ``{0, 1, 38, 39}``."""
+    out: set[int] = set()
+    for part in str(text).replace(";", ",").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            lo, _, hi = part.partition("-")
+            first, last = int(lo), int(hi or lo)
+        except ValueError:
+            raise ValueError(f"skip_layers: cannot read {part!r}. Write auto, none, or numbers such as 0,1,38,39.") from None
+        if not 0 <= first <= last <= 39:
+            raise ValueError(f"skip_layers: {part!r} is outside of the 40 layers (0 to 39).")
+        out.update(range(first, last + 1))
+    return out
+
+
+def layers_to_skip(spec: dict, width: int, height: int) -> set[int]:
+    """What ``skip_layers`` means for this LoRA at this picture size."""
+    text = str(spec.get("skip_layers", "") or "none").strip().lower()
+    if text in ("", "none"):
+        return set()
+    if text != "auto":
+        return parse_layers(text)
+    is_v3 = "dmd2_v3" in Path(spec["path"]).name.lower()
+    return set(_EDGE_LAYERS) if is_v3 and int(width) * int(height) > _EDGE_PIXELS else set()
+
+
+def for_size(lora_specs: Sequence[dict] | None, width: int, height: int) -> list[dict]:
+    """The LoRAs with ``skip_layers`` resolved to a sorted list of layer numbers."""
+    return [{**s, "skip_layers": sorted(layers_to_skip(s, width, height))} for s in (lora_specs or [])]
+
+
+def _layer_of(prefix: str) -> int | None:
+    head, found, tail = prefix.partition("layers.")
+    return int(tail.split(".", 1)[0]) if found and tail.split(".", 1)[0].isdigit() else None
+
+
 def load_lora_entries(lora_specs: Sequence[dict]) -> dict[str, list[tuple[Tensor, Tensor, float]]]:
     """Load one or more ``{"path": Path|str, "strength": float}`` LoRAs onto CPU BF16."""
     from safetensors import safe_open
@@ -45,8 +89,13 @@ def load_lora_entries(lora_specs: Sequence[dict]) -> dict[str, list[tuple[Tensor
                 global_alpha = None
 
         prefixes = sorted({k.removesuffix(".lora_A") for k in tensors if k.endswith(".lora_A")})
-        loaded = 0
+        skip = spec.get("skip_layers") or ()
+        skip = parse_layers(skip) if isinstance(skip, str) and skip not in ("auto", "none") else set(skip if not isinstance(skip, str) else ())
+        loaded = skipped = 0
         for pfx in prefixes:
+            if skip and _layer_of(pfx) in skip:
+                skipped += 1
+                continue
             b_key = f"{pfx}.lora_B"
             if b_key not in tensors:
                 continue
@@ -73,9 +122,13 @@ def load_lora_entries(lora_specs: Sequence[dict]) -> dict[str, list[tuple[Tensor
             mapping.setdefault(pfx, []).append((a, b, scale))
             loaded += 1
 
+        if loaded == 0 and skipped:
+            print(f"[MAGI2-W4A8] LoRA {path.name}: skip_layers leaves nothing of it.", flush=True)
+            continue
         if loaded == 0:
             raise ValueError(f"No valid *.lora_A/*.lora_B pairs found in LoRA file: {path}")
-        print(f"[MAGI2-W4A8] Loaded LoRA {path.name}: {loaded} modules (strength={strength:g})", flush=True)
+        print(f"[MAGI2-W4A8] Loaded LoRA {path.name}: {loaded} modules (strength={strength:g})"
+              + (f", left out layers {', '.join(map(str, sorted(skip)))}" if skipped else ""), flush=True)
 
     return mapping
 

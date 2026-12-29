@@ -18,6 +18,7 @@ const C = {
 };
 
 const PANEL_HEIGHT = 278;
+const FILM_HEIGHT = 224;
 const DENSE_LAYERS = new Set([0, 1, 38, 39]);
 
 const still = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -115,7 +116,34 @@ function createPanel(node) {
     const footRight = document.createElement("span");
     foot.append(footLeft, footRight);
 
-    host.append(head, track, headline, subnote, canvas, foot);
+    const filmBox = document.createElement("div");
+    filmBox.style.cssText = `display:none;margin-top:8px;height:${FILM_HEIGHT - 8}px;background:#000;border-radius:8px;overflow:hidden;position:relative`;
+    const film = document.createElement("img");
+    film.alt = "The clip as it looks so far";
+    film.style.cssText = "width:100%;height:100%;object-fit:contain;display:block";
+    const filmNote = document.createElement("span");
+    filmNote.style.cssText = `position:absolute;left:8px;bottom:6px;padding:1px 6px;border-radius:6px;background:rgba(11,16,32,.75);color:${C.text};font-size:10px`;
+    filmBox.append(film, filmNote);
+    host.append(head, track, headline, subnote, canvas, foot, filmBox);
+
+    let guess = null;
+    let asked = "";
+    let timer = 0;
+    // Asks once per change of the settings, not once per picture on the screen.
+    function askTime(plan, steps) {
+        const key = [plan.modelName, plan.width, plan.height, plan.seconds, plan.fps, plan.batch, steps, plan.speedMode].join("|");
+        if (key === asked) return;
+        asked = key;
+        guess = null;
+        clearTimeout(timer);
+        timer = setTimeout(async () => {
+            try {
+                const q = new URLSearchParams({ model: plan.modelName, width: plan.width, height: plan.height, seconds: plan.seconds, fps: plan.fps, batch: plan.batch, steps, speed_mode: plan.speedMode });
+                const got = await (await api.fetchApi(`/magi2/estimate?${q}`)).json();
+                if (key === asked) guess = got.seconds;
+            } catch { /* the panel works without it */ }
+        }, 300);
+    }
 
     let state = { phase: "idle", cur: 0, total: 0, step: 0, steps: 0, layer: 0, elapsed_s: null, eta_s: null, vram_cur_gb: null, vram_peak_gb: null };
     let raf = 0;
@@ -157,7 +185,8 @@ function createPanel(node) {
         } else {
             badge.style.color = C.sky;
             badge.textContent = "PLAN VIEW";
-            headline.textContent = `${plan.width}×${plan.height} · ${plan.seconds}s @ ${plan.fps} fps · ${steps} steps`;
+            askTime(plan, steps);
+            headline.textContent = `${plan.width}×${plan.height} · ${plan.seconds}s @ ${plan.fps} fps · ${steps} steps${guess ? ` · about ${fmtSec(guess)}` : ""}`;
             subnote.textContent = `${plan.modelName || "MAGI-2"} · ${plan.speedMode} · ~${(vTok / 1000).toFixed(1)}k vid + ${aLat} aud tokens`;
         }
 
@@ -315,11 +344,21 @@ function createPanel(node) {
                 raf = 0;
             }
         },
+        filmHeight: () => (filmBox.style.display === "none" ? 0 : FILM_HEIGHT),
         receive(detail) {
+            if (detail.film) {
+                const first = filmBox.style.display === "none";
+                film.src = detail.film;
+                filmNote.textContent = `Rough preview after step ${detail.film_step}`;
+                filmBox.style.display = "";
+                return first;
+            }
             state = { ...state, ...detail };
+            if (state.phase === "done") asked = "";
             wake();
         },
         reset() {
+            asked = "";
             state = { ...state, phase: "idle", cur: 0, step: 0, layer: 0, eta_s: null };
             wake();
         },
@@ -348,14 +387,14 @@ app.registerExtension({
             if (!toggle) return res;
 
             const panel = createPanel(this);
-            const height = () => (toggle.value ? PANEL_HEIGHT : 0);
+            const height = () => (toggle.value ? PANEL_HEIGHT + panel.filmHeight() : 0);
             const domWidget = this.addDOMWidget("magi2_monitor", "div", panel.host, {
                 serialize: false,
                 hideOnZoom: false,
                 getMinHeight: height,
                 getMaxHeight: height,
             });
-            domWidget.computeSize = () => (toggle.value ? [380, PANEL_HEIGHT] : [0, -4]);
+            domWidget.computeSize = () => (toggle.value ? [380, height()] : [0, -4]);
 
             const sync = () => {
                 panel.show(Boolean(toggle.value));
@@ -376,7 +415,7 @@ app.registerExtension({
 
             const receive = ({ detail }) => {
                 if (toggle.value && String(detail?.node) === String(this.id)) {
-                    panel.receive(detail);
+                    if (panel.receive(detail)) sync();
                 }
             };
             const stopped = () => panel.reset();
