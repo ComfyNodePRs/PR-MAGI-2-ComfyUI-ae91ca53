@@ -1,7 +1,7 @@
 # MAGI-2 Few-Step Distillation LoRAs (4–6 Steps) — LatentFlow True DMD2
 
 > [!IMPORTANT]
-> **Recommended: [`magi2_dmd2_v3_4-6step_WIP_g0042.safetensors`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/loras/magi2_dmd2_v3_4-6step_WIP_g0042.safetensors) (`109 MB`) — `6–8 steps` (`6` balanced, `8` sharpest / best for `1280×720`, `4` fastest/softer), `strength = 1.0`, with `QTIP 2-bit` (`--quant qtip2`) or `W4A8`.**
+> **Recommended: [`magi2_dmd2_v3_4-6step_WIP_g0042.safetensors`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/loras/magi2_dmd2_v3_4-6step_WIP_g0042.safetensors) (`109 MB`) — `6–8 steps` (`6` balanced, `8` sharpest / best for `1280×720`), `strength = 1.0`, with `QTIP 2-bit` (`--quant qtip2`) or `W4A8`. Avoid `4 steps` at `1280×720` on `v3` (use `4 steps` only for quick `640×352` drafts).**
 > **Updated clean build (re-download if you grabbed the earlier `176 MB` `g0042` file):** stripping the 4 dense edge layers (`layers 0, 1, 38, 39`, leaving `144` active modules across `layers 2..37`) eliminates the `1280×720` colored/rainbow stains while keeping full sharpness at `4–6 steps`. Work in progress continues on **`v4 HD`** (native `896×512` / `1280×720` training + modality-independent MLP adapters + multilingual multi-shot prompts) and **`QTIP-1.5-Mix`** (ternary-free trellis sub-2-bit quantization for low-hardware setups).
 
 Accelerate **MAGI-2 (482B MoE)** generation by **`2.7×–4×`** (`16 steps → 6 or 4 steps`) with **[LatentFlow](https://github.com/alisson-anjos/LatentFlow)** **True DMD2** (Distribution Matching Distillation v2) — sharp hands, natural textures, synchronized stereo audio, and **zero blurry MSE Reflow artifacts**.
@@ -23,6 +23,17 @@ Accelerate **MAGI-2 (482B MoE)** generation by **`2.7×–4×`** (`16 steps → 
 | [`magi2_dmd2_v1_4-6step_WIP_g0050.safetensors`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/loras/magi2_dmd2_v1_4-6step_WIP_g0050.safetensors) | `176 MB` | `32 / 32` | `6` · `4` | `1.0` | Legacy WIP (v1 Early baseline; not recommended for 720p) |
 
 *Note: There is no separate `v2` checkpoint — training moved directly from `v1` to `v3`.*
+
+---
+
+## Verified `1280×720` Comparison: `4 steps` vs `6 steps` (`QTIP 2-bit`, `v3 g0042` `109 MB` clean)
+
+> **Do NOT use `4 steps` at `1280×720` on `v3`.** A 4-step Euler jump at 720p causes motion ghosting halos and prism smear around moving edges. Stepping up to **`6–8 steps`** (`2×–2.7×` faster than 16 steps) fixes it completely while keeping clean skies, sharp textures, and natural stereo audio. Keep `4 steps` strictly for quick `640×352` drafts.
+
+<p align="center">
+  <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/granny_4_vs_6_steps_720p.mp4"><img src="assets/samples/granny_4_vs_6_steps_720p.jpg" width="95%" alt="MAGI-2 1280x720 DMD2 v3 Comparison: 4 steps (motion ghosting) vs 6 steps (clean cinema quality)" /></a><br />
+  <a href="https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/granny_4_vs_6_steps_720p.mp4"><strong>Play 1280×720 4-Step vs 6-Step Comparison with Audio (HF)</strong></a>
+</p>
 
 ---
 

@@ -69,7 +69,7 @@ Set **`ram_gb`** in the clean V2 **`MAGI-2 · Load Model`** node *(or **`ram_cac
 ## 4. Fast 6–8 Step Inference (DMD2 v3 LoRA) & `1280×720` Checklist
 
 - **Use the updated `109 MB` LoRA:** [`magi2_dmd2_v3_4-6step_WIP_g0042.safetensors`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/loras/magi2_dmd2_v3_4-6step_WIP_g0042.safetensors) *(dense edge layers `0, 1, 38, 39` stripped to fix `1280×720` colored stains while keeping full sharpness)*. If you downloaded the earlier `176 MB` copy, re-download it.
-- **Recommended DMD2 v3 settings:** `strength = 1.0`, **`steps = 6–8`** *(`6` balanced, `8` sharpest / best for `1280×720`; `4` fastest/softer)*, `sampler_name = euler`, `scheduler = magi2_shifted`, `video_shift = 7.0`, `audio_shift = 3.0`.
+- **Recommended DMD2 v3 settings:** `strength = 1.0`, **`steps = 6–8`** *(`6` balanced, `8` sharpest / best for `1280×720`; **avoid `4 steps` at `1280×720` on `v3`** — causes motion ghosting halos; keep `4 steps` only for quick `640×352` drafts)*, `sampler_name = euler`, `scheduler = magi2_shifted`, `video_shift = 7.0`, `audio_shift = 3.0`.
 - **For `1280×720` on 24–32 GB GPUs:** set `attention_backend = Flash H8`, `tile_size = 512`, and lower `vram_cache_gb` to **`2–4`**.
 - **For `25 fps`:** run `git pull` and reload the latest workflow (or verify `Decode.fps` is linked to `CreateVideo.fps` so it doesn't stay at `12.5`).
 
