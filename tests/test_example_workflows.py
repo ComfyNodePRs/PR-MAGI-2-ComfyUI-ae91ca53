@@ -1,4 +1,4 @@
-"""Regression test verifying all 8 examples/*.json workflows match current nodes.py INPUT_TYPES()."""
+"""Regression test verifying all 10 examples/*.json workflows match current nodes.py INPUT_TYPES()."""
 
 from __future__ import annotations
 
@@ -52,7 +52,7 @@ def main() -> int:
 
     class_map = mod.NODE_CLASS_MAPPINGS
     wf_files = sorted(EXAMPLES.glob("*.json"))
-    assert len(wf_files) == 8, f"Expected 8 example workflows, found {len(wf_files)}"
+    assert len(wf_files) == 10, f"Expected 10 example workflows, found {len(wf_files)}"
 
     errors: list[str] = []
     for wf_path in wf_files:
@@ -71,6 +71,8 @@ def main() -> int:
                 else:
                     for idx, (val, (wname, typ, _, _)) in enumerate(zip(wv, widgets)):
                         if isinstance(typ, list) and val not in typ:
+                            if wname == "lora" and typ == ["No LoRA found in models/loras"] and isinstance(val, str) and val.endswith(".safetensors"):
+                                continue
                             errors.append(
                                 f"{wf_path.name} node #{node['id']} ({nt}) widget[{idx}] {wname}: {val!r} not in {typ}"
                             )
@@ -104,6 +106,8 @@ def main() -> int:
                 for k, val in present.items():
                     if k in all_inputs and isinstance(all_inputs[k][0], list) and not isinstance(val, list):
                         if val not in all_inputs[k][0]:
+                            if k == "lora" and all_inputs[k][0] == ["No LoRA found in models/loras"] and isinstance(val, str) and val.endswith(".safetensors"):
+                                continue
                             errors.append(
                                 f"{wf_path.name} node #{nid} ({nt}) {k}: {val!r} not in {all_inputs[k][0]}"
                             )
