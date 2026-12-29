@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from pathlib import Path
 
 DEFAULTS = {
@@ -83,8 +84,67 @@ def _folder_roots(categories: tuple[str, ...]) -> list[Path]:
     return seen
 
 
+def _is_magi_name(name: str) -> bool:
+    low = name.lower()
+    return "magi" in low or low.startswith(("qtip_", "lf_progressive", "lf_experts", "w4a8_sharded"))
+
+
+def _look_into(folder: Path) -> tuple[bool, list[Path]]:
+    """Whether MAGI-2 files are directly in ``folder``, and its subfolders. Reads the folder once: disks can be slow."""
+    holds, inside = False, []
+    with os.scandir(folder) as entries:
+        for e in entries:
+            low = e.name.lower()
+            if low == "model.safetensors.index.json":
+                return False, []  # the parts of one model
+            if low.startswith(".") or low.endswith((".safetensors", ".json", ".txt", ".md", ".gguf", ".ckpt", ".pt", ".pth", ".png")):
+                holds = holds or (_is_magi_name(low) and low.endswith(".safetensors") and "lora" not in low and "dmd2" not in low)
+            elif e.is_dir():
+                inside.append(Path(e.path))
+                holds = holds or low == "lf_progressive" or (_is_magi_name(low) and (inside[-1] / "model.safetensors.index.json").is_file())
+    return holds, sorted(inside)
+
+
+_FOUND: tuple[float, list[Path], list[Path]] = (0.0, [], [])  # time, folders to search, result
+
+
+def _found_folders() -> list[Path]:
+    """Folders with MAGI-2 files that are not registered as ``magi2``: under another name in extra_model_paths.yaml,
+    next to a registered folder, or up to two folders deeper."""
+    bases = _folder_roots(("magi2", "diffusion_models", "checkpoints"))
+    try:
+        import folder_paths  # type: ignore
+
+        bases += _folder_roots(tuple(k for k in folder_paths.folder_names_and_paths if "magi" in k.lower() and k != "magi2"))
+    except Exception:
+        pass
+    bases += [b.parent / "magi2" for b in bases]
+    bases = list(dict.fromkeys(bases))
+    global _FOUND
+    if bases == _FOUND[1] and time.monotonic() - _FOUND[0] < 20:  # ComfyUI asks once per list, all at the same moment
+        return list(_FOUND[2])
+    found: list[Path] = []
+    todo = [(b, 0) for b in bases]
+    done: set[Path] = set()
+    while todo and len(done) < 400:
+        folder, depth = todo.pop(0)
+        if folder in done:
+            continue
+        done.add(folder)
+        try:
+            holds, inside = _look_into(folder)
+        except OSError:
+            continue
+        if holds and folder.name.lower() != "lf_progressive":
+            found.append(folder)
+        if depth < 2:
+            todo += [(c, depth + 1) for c in inside]
+    _FOUND = (time.monotonic(), bases, found)
+    return list(found)
+
+
 def magi2_roots() -> list[Path]:
-    return _folder_roots(("magi2",))
+    return list(dict.fromkeys([*_folder_roots(("magi2",)), *_found_folders()]))
 
 
 def _is_lora_name(name: str) -> bool:
@@ -162,6 +222,17 @@ def _auto_text_encoder(options: dict[str, Path]) -> Path | None:
     return None
 
 
+_FOUND_ONLY = {
+    "model": lambda n: _is_magi_name(n) and not any(w in n for w in ("dmd2", "lora", "reflow", "lf_experts")),
+    "progressive_experts": _is_magi_name,
+    "text_encoder": lambda n: "27b" in n or n == "text_encoder",
+    "video_decoder": lambda n: "vae" in n,
+    "audio_decoder": lambda n: "ear_vae" in n,
+    "vae": lambda n: "wan2" in n,
+    "lora": lambda n: True,
+}
+
+
 def discover_models(kind: str) -> dict[str, Path]:
     """Scan configured ComfyUI model folders for MAGI-2 assets without opening weights."""
     result: dict[str, Path] = {}
@@ -177,6 +248,8 @@ def discover_models(kind: str) -> dict[str, Path]:
     else:
         raise KeyError(f"Unknown MAGI-2 asset kind: {kind}")
 
+    registered = set(roots)
+    roots = list(dict.fromkeys([*roots, *((f / "loras" if kind == "lora" else f) for f in _found_folders())]))
     for root in roots:
         if kind == "progressive_experts":
             try:
@@ -190,6 +263,9 @@ def discover_models(kind: str) -> dict[str, Path]:
             continue
         for child in children:
             if child.name.startswith("."):
+                continue
+            # A folder found by its content may hold other models too: take only what belongs to MAGI-2.
+            if root not in registered and not _FOUND_ONLY[kind](child.name.lower()):
                 continue
             try:
                 ok = _is_asset(kind, child)
@@ -331,7 +407,7 @@ def find_tokenizer_dir(text_encoder_path: Path, code_dir: Path, override: str = 
         candidates.append(text_encoder_path.parent)
         candidates.append(text_encoder_path.parent / "text_encoder")
     candidates.append(code_dir / "ckpt" / "text_encoder")
-    for root in _folder_roots(("text_encoders", "clip", "magi2")):
+    for root in [*_folder_roots(("text_encoders", "clip", "magi2")), *_found_folders()]:
         candidates.append(root / "Qwen3.5-27B")
         candidates.append(root / "text_encoder")
     for cand in candidates:
@@ -356,7 +432,7 @@ def find_audio_stats(model_path: Path, code_dir: Path, override: str = "") -> Pa
     else:
         candidates.append(model_path.parent / "audio_latent_stats.safetensors")
         candidates.append(model_path.parent.parent / "audio_latent_stats.safetensors")
-    for root in _folder_roots(("diffusion_models", "vae", "magi2")):
+    for root in [*_folder_roots(("diffusion_models", "vae", "magi2")), *_found_folders()]:
         candidates.append(root / "audio_latent_stats.safetensors")
     candidates.append(code_dir / "ckpt" / "base" / "audio_latent_stats.safetensors")
     for cand in candidates:
@@ -373,7 +449,7 @@ TINY_DECODERS = ("lighttaew2_2_v2.safetensors", "lighttaew2_2.safetensors", "tae
 
 def find_tiny_decoder() -> Path | None:
     """The small decoder for the moving preview, if it is there."""
-    for root in _folder_roots(("vae_approx", "magi2", "vae")):
+    for root in [*_folder_roots(("vae_approx", "magi2", "vae")), *_found_folders()]:
         for name in TINY_DECODERS:
             if (root / name).is_file():
                 return root / name

@@ -85,6 +85,23 @@ def test_lora_list_names_no_missing_file(root):
     assert paths.choices_for("lora") == ["magi2_dmd2_v3_g0020.safetensors", "mine.safetensors"]
 
 
+def test_files_under_another_name_or_deeper(tmp_path, monkeypatch):
+    """A yaml that says diffusion_models or checkpoints, or a folder too many, still finds everything."""
+    disk = tmp_path / "disk" / "MAGI-2"
+    (disk / "qtip_2bit_sharded").mkdir(parents=True)
+    (disk / "qtip_2bit_sharded" / "model.safetensors.index.json").write_text("{}")
+    (disk / "turbo_vae").mkdir()
+    for name in ("qwen3.5_27b_w4a8_int.safetensors", "qwen_image_dit.safetensors", "turbo_vae/config.json", "turbo_vae/model.safetensors"):
+        (disk / name).touch()
+    (disk / "loras").mkdir()
+    (disk / "loras" / "magi2_dmd2.safetensors").touch()
+    monkeypatch.setattr(paths, "_folder_roots", lambda cats: [tmp_path / "disk"] if "checkpoints" in cats else [tmp_path / "none"])
+    assert list(paths.discover_models("model")) == ["qtip_2bit_sharded"]
+    assert list(paths.discover_models("text_encoder")) == ["qwen3.5_27b_w4a8_int.safetensors"]
+    assert list(paths.discover_models("video_decoder")) == ["turbo_vae"]
+    assert "magi2_dmd2.safetensors" in paths.choices_for("lora")
+
+
 def test_loras_in_subfolders(root, monkeypatch):
     import sys
     import types

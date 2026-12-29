@@ -81,6 +81,8 @@ magi2_models:
     magi2: .
 ```
 
+`base_path` is the folder with the model files in it. Restart ComfyUI afterwards. The files are also found in folders you listed as `diffusion_models` or `checkpoints`, up to two folders deeper.
+
 ## Download by hand
 
 Run these in the `ComfyUI` folder.
