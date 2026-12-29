@@ -1,4 +1,4 @@
-"""Regression test verifying all 8 examples/*.json workflows match current nodes.py INPUT_TYPES()."""
+"""Regression test verifying all 10 examples/*.json workflows match current nodes.py INPUT_TYPES()."""
 
 from __future__ import annotations
 
@@ -52,7 +52,7 @@ def main() -> int:
 
     class_map = mod.NODE_CLASS_MAPPINGS
     wf_files = sorted(EXAMPLES.glob("*.json"))
-    assert len(wf_files) == 8, f"Expected 8 example workflows, found {len(wf_files)}"
+    assert len(wf_files) == 10, f"Expected 10 example workflows, found {len(wf_files)}"
 
     errors: list[str] = []
     for wf_path in wf_files:

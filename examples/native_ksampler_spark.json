@@ -1,0 +1,670 @@
+{
+  "last_node_id": 12,
+  "last_link_id": 18,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "MAGI2W4A8BlockSwap",
+      "pos": [
+        40,
+        80
+      ],
+      "size": [
+        340,
+        226
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "swap",
+          "type": "MAGI2_SWAP",
+          "slot_index": 0,
+          "links": [
+            1
+          ]
+        }
+      ],
+      "title": "MAGI-2 \u00b7 Memory & Swap",
+      "properties": {
+        "Node name for S&R": "MAGI2W4A8BlockSwap"
+      },
+      "widgets_values": [
+        "Auto (Detect GPU)",
+        64,
+        1024,
+        true,
+        true,
+        16.0,
+        0.0,
+        true
+      ],
+      "color": "#22384c",
+      "bgcolor": "#1a2a38"
+    },
+    {
+      "id": 2,
+      "type": "MAGI2W4A8ModelLoader",
+      "pos": [
+        420,
+        80
+      ],
+      "size": [
+        360,
+        150
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "swap",
+          "type": "MAGI2_SWAP",
+          "link": 1,
+          "shape": 7
+        }
+      ],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "MAGI2_MODEL",
+          "slot_index": 0,
+          "links": [
+            9,
+            17
+          ]
+        }
+      ],
+      "title": "MAGI-2 \u00b7 Load Model",
+      "properties": {
+        "Node name for S&R": "MAGI2W4A8ModelLoader"
+      },
+      "widgets_values": [
+        "qtip_2bit_sharded",
+        "",
+        "",
+        "Off"
+      ],
+      "color": "#22384c",
+      "bgcolor": "#1a2a38"
+    },
+    {
+      "id": 3,
+      "type": "MAGI2W4A8TextEncode",
+      "pos": [
+        420,
+        280
+      ],
+      "size": [
+        360,
+        270
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "name": "references",
+          "type": "MAGI2_REF_SPEC",
+          "link": null,
+          "shape": 7
+        }
+      ],
+      "outputs": [
+        {
+          "name": "cond",
+          "type": "MAGI2_COND",
+          "slot_index": 0,
+          "links": [
+            10
+          ]
+        }
+      ],
+      "title": "MAGI-2 \u00b7 Text Encode (0.9 GB)",
+      "properties": {
+        "Node name for S&R": "MAGI2W4A8TextEncode"
+      },
+      "widgets_values": [
+        "auto",
+        "A red fox walks across fresh snow beside a quiet pine forest at sunrise. Low golden sunlight illuminates the fur and falling snow. Soft wind moves through the pines with gentle crunching footsteps. No music or speech.",
+        ""
+      ],
+      "color": "#2c3f2f",
+      "bgcolor": "#1e2c21"
+    },
+    {
+      "id": 5,
+      "type": "MAGI2W4A8Decode",
+      "pos": [
+        2360,
+        80
+      ],
+      "size": [
+        330,
+        190
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "samples",
+          "type": "MAGI2_SAMPLES",
+          "link": 18
+        }
+      ],
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "slot_index": 0,
+          "links": [
+            5
+          ]
+        },
+        {
+          "name": "audio",
+          "type": "AUDIO",
+          "slot_index": 1,
+          "links": [
+            6
+          ]
+        },
+        {
+          "name": "fps",
+          "type": "FLOAT",
+          "slot_index": 2,
+          "links": [
+            7
+          ]
+        }
+      ],
+      "title": "MAGI-2 \u00b7 Decode Video & Audio",
+      "properties": {
+        "Node name for S&R": "MAGI2W4A8Decode"
+      },
+      "widgets_values": [
+        "turbo_vae",
+        "ear_vae",
+        -1,
+        "",
+        0
+      ],
+      "color": "#4c3526",
+      "bgcolor": "#36251b"
+    },
+    {
+      "id": 6,
+      "type": "CreateVideo",
+      "pos": [
+        2740,
+        80
+      ],
+      "size": [
+        260,
+        120
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 5
+        },
+        {
+          "name": "audio",
+          "type": "AUDIO",
+          "link": 6
+        },
+        {
+          "name": "fps",
+          "type": "FLOAT",
+          "link": 7
+        }
+      ],
+      "outputs": [
+        {
+          "name": "VIDEO",
+          "type": "VIDEO",
+          "slot_index": 0,
+          "links": [
+            8
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "CreateVideo"
+      },
+      "widgets_values": [
+        12.5
+      ]
+    },
+    {
+      "id": 7,
+      "type": "SaveVideo",
+      "pos": [
+        3050,
+        80
+      ],
+      "size": [
+        320,
+        260
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "link": 8
+        }
+      ],
+      "outputs": [],
+      "properties": {
+        "Node name for S&R": "SaveVideo"
+      },
+      "widgets_values": [
+        "video/MAGI-2/t2v_w4a8",
+        "mp4",
+        "auto"
+      ]
+    },
+    {
+      "id": 8,
+      "type": "MAGI2NativeModel",
+      "pos": [
+        830,
+        80
+      ],
+      "size": [
+        340,
+        200
+      ],
+      "flags": {},
+      "order": 8,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MAGI2_MODEL",
+          "link": 9
+        }
+      ],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "links": [
+            11
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "MAGI2NativeModel"
+      },
+      "widgets_values": [
+        "SageAttention",
+        "Off (Exact)",
+        8,
+        7.0,
+        3.0
+      ]
+    },
+    {
+      "id": 9,
+      "type": "MAGI2NativeInputs",
+      "pos": [
+        830,
+        340
+      ],
+      "size": [
+        340,
+        220
+      ],
+      "flags": {},
+      "order": 9,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "cond",
+          "type": "MAGI2_COND",
+          "link": 10
+        },
+        {
+          "name": "first_frame",
+          "type": "MAGI2_FIRST_FRAME",
+          "link": null
+        },
+        {
+          "name": "ref_latents",
+          "type": "MAGI2_REF_LATENTS",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "links": [
+            13
+          ]
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "links": [
+            14
+          ]
+        },
+        {
+          "name": "latent",
+          "type": "LATENT",
+          "links": [
+            15
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "MAGI2NativeInputs"
+      },
+      "widgets_values": [
+        640,
+        352,
+        5.0,
+        12.5
+      ]
+    },
+    {
+      "id": 10,
+      "type": "BlockSparseAttention",
+      "pos": [
+        1210,
+        80
+      ],
+      "size": [
+        340,
+        300
+      ],
+      "flags": {},
+      "order": 10,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 11
+        }
+      ],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "links": [
+            12
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "BlockSparseAttention"
+      },
+      "widgets_values": [
+        "spark-attn",
+        20.0,
+        0.0,
+        1.0,
+        "39",
+        12288,
+        256,
+        "exact_kv_and_rows",
+        false
+      ]
+    },
+    {
+      "id": 11,
+      "type": "KSampler",
+      "pos": [
+        1590,
+        80
+      ],
+      "size": [
+        320,
+        270
+      ],
+      "flags": {},
+      "order": 11,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 12
+        },
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "link": 13
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "link": 14
+        },
+        {
+          "name": "latent_image",
+          "type": "LATENT",
+          "link": 15
+        }
+      ],
+      "outputs": [
+        {
+          "name": "LATENT",
+          "type": "LATENT",
+          "links": [
+            16
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "KSampler"
+      },
+      "widgets_values": [
+        42,
+        "fixed",
+        16,
+        1.0,
+        "euler",
+        "simple",
+        1.0
+      ]
+    },
+    {
+      "id": 12,
+      "type": "MAGI2NativeToSamples",
+      "pos": [
+        1590,
+        410
+      ],
+      "size": [
+        320,
+        80
+      ],
+      "flags": {},
+      "order": 12,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "latent",
+          "type": "LATENT",
+          "link": 16
+        },
+        {
+          "name": "model",
+          "type": "MAGI2_MODEL",
+          "link": 17
+        }
+      ],
+      "outputs": [
+        {
+          "name": "samples",
+          "type": "MAGI2_SAMPLES",
+          "links": [
+            18
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "MAGI2NativeToSamples"
+      },
+      "widgets_values": []
+    }
+  ],
+  "links": [
+    [
+      1,
+      1,
+      0,
+      2,
+      0,
+      "MAGI2_SWAP"
+    ],
+    [
+      5,
+      5,
+      0,
+      6,
+      0,
+      "IMAGE"
+    ],
+    [
+      6,
+      5,
+      1,
+      6,
+      1,
+      "AUDIO"
+    ],
+    [
+      7,
+      5,
+      2,
+      6,
+      2,
+      "FLOAT"
+    ],
+    [
+      8,
+      6,
+      0,
+      7,
+      0,
+      "VIDEO"
+    ],
+    [
+      9,
+      2,
+      0,
+      8,
+      0,
+      "MAGI2_MODEL"
+    ],
+    [
+      10,
+      3,
+      0,
+      9,
+      0,
+      "MAGI2_COND"
+    ],
+    [
+      11,
+      8,
+      0,
+      10,
+      0,
+      "MODEL"
+    ],
+    [
+      12,
+      10,
+      0,
+      11,
+      0,
+      "MODEL"
+    ],
+    [
+      13,
+      9,
+      0,
+      11,
+      1,
+      "CONDITIONING"
+    ],
+    [
+      14,
+      9,
+      1,
+      11,
+      2,
+      "CONDITIONING"
+    ],
+    [
+      15,
+      9,
+      2,
+      11,
+      3,
+      "LATENT"
+    ],
+    [
+      16,
+      11,
+      0,
+      12,
+      0,
+      "LATENT"
+    ],
+    [
+      17,
+      2,
+      0,
+      12,
+      1,
+      "MAGI2_MODEL"
+    ],
+    [
+      18,
+      12,
+      0,
+      5,
+      0,
+      "MAGI2_SAMPLES"
+    ]
+  ],
+  "groups": [
+    {
+      "title": "MAGI-2 Low-VRAM Text-to-Video + Stereo Audio (Auto GPU Preset)",
+      "bounding": [
+        20,
+        20,
+        2220,
+        560
+      ],
+      "color": "#3f789e",
+      "font_size": 24
+    }
+  ],
+  "config": {},
+  "extra": {},
+  "version": 0.4
+}
