@@ -5,7 +5,7 @@ Restart ComfyUI and select `attention_backend` in the MAGI-2 sampler. Default pr
 - **Flash H8** uses PyTorch CUDA FlashAttention with per-head log-sum-exp correction. Try it when memory limits sequence length.
 - **SageAttention** uses SageAttention 2 with native grouped queries and log-sum-exp correction. The fastest option in this test.
 - **Sol Sparse** uses Comfy Kitchen Sol with a conservative routing threshold of −4. Each head receives a zero-value key with the learned sink logit. Its block always participates in the exact branch.
-- **Spark** (experimental) uses Comfy Kitchen's [Spark-Attn](https://github.com/zechengtang/Spark-H3) kernels, the ones behind ComfyUI's Model Sparse Attention node. It groups similar video tokens, reads 20% of the blocks exactly and summarizes the rest. Audio and text rows stay exact. It needs `comfy-kitchen` 0.2.44 or later.
+- **Spark** (experimental) uses Comfy Kitchen's [Spark-Attn](https://github.com/zechengtang/Spark-H3) kernels, the ones behind ComfyUI's Model Sparse Attention node. It groups similar video tokens, reads `spark_keep_percent` of the blocks exactly (default 20) and summarizes the rest. Audio and text rows stay exact. The last layer, where Spark's error is highest, runs SageAttention, or Flash H8 if that package is missing. It needs `comfy-kitchen` 0.2.44 or later.
 
 The approximate modes may affect motion and audio. Missing GPU kernels raise an error. Switch back to Default if your installation lacks the requested kernel.
 
@@ -33,7 +33,7 @@ First denoising step of a 15 s `640×352` clip at 12.5 fps (43,122 tokens), `lf-
 | Sol Sparse | 123-132 ms | 0.007-0.012 | 0.007-0.014 |
 | Spark | 75-84 ms | 0.048-0.155 | 0.007-0.014 |
 
-The last layer has Spark's highest video error. No full Spark render has been compared yet, so check your own scenes against SageAttention.
+These numbers put Spark on every layer. The last one had the highest error, up to 0.23 at the third step, so the node no longer uses Spark there. No full Spark render has been compared yet, so check your own scenes against SageAttention.
 
 At this length Spark saves about 1 s per step over SageAttention, because most of a step goes to the experts. The gain grows with longer or larger videos. For 5 s at `640×352` keep SageAttention.
 
