@@ -21,6 +21,7 @@ from __future__ import annotations
 import math
 import re
 import subprocess
+from pathlib import Path
 from typing import Any
 
 import torch
@@ -105,6 +106,24 @@ def _find(ids: list[int], needle: list[int], after: int = 0) -> int:
     raise ValueError(f"missing Qwen marker {needle}")
 
 
+def ensure_processor_chat_template(processor: Any, model_path: str | Path) -> None:
+    """Populate ``processor.chat_template`` when ``chat_template.jinja`` is missing (transformers 5.x)."""
+    if getattr(processor, "chat_template", None):
+        return
+    tok_ct = getattr(getattr(processor, "tokenizer", None), "chat_template", None)
+    if tok_ct:
+        processor.chat_template = tok_ct
+        return
+    jinja_path = Path(model_path) / "chat_template.jinja"
+    if jinja_path.is_file():
+        processor.chat_template = jinja_path.read_text(encoding="utf-8")
+        return
+    raise ValueError(
+        f"Qwen3.5-27B processor at '{model_path}' has no chat_template. "
+        "Download 'chat_template.jinja' and 'tokenizer_config.json' from Qwen/Qwen3.5-27B (or run download_models.py)."
+    )
+
+
 class JointTextEncoder:
     """Qwen3.5 features of the prompt, read with the reference media in context. With ``offload`` the weights stay
     on the host and move to ``device`` only while :meth:`encode` runs."""
@@ -116,6 +135,7 @@ class JointTextEncoder:
         check_transformers(transformers.__version__)
         self.device, self.offload = device, offload
         self.processor = AutoProcessor.from_pretrained(model_path, local_files_only=True)
+        ensure_processor_chat_template(self.processor, model_path)
         self.model = Qwen3_5Model.from_pretrained(
             model_path, dtype=torch.bfloat16, attn_implementation="sdpa", local_files_only=True
         )

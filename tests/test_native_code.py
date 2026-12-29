@@ -64,3 +64,28 @@ def test_one_latent_makes_one_image():
     from backend.native.sampling import latent_lengths, tail_frames
 
     assert latent_lengths(0.04, 12.5, 4)[0] == 1 and tail_frames(12.5) == 0
+
+
+def test_processor_chat_template_fallback(tmp_path):
+    from types import SimpleNamespace
+    import pytest
+
+    from backend.native.text_encoder import ensure_processor_chat_template
+
+    # 1. Copies tokenizer.chat_template when processor.chat_template is None
+    proc = SimpleNamespace(chat_template=None, tokenizer=SimpleNamespace(chat_template="{{ messages }}"))
+    ensure_processor_chat_template(proc, tmp_path)
+    assert proc.chat_template == "{{ messages }}"
+
+    # 2. Falls back to chat_template.jinja on disk when both are None
+    (tmp_path / "chat_template.jinja").write_text("{{ jinja }}", encoding="utf-8")
+    proc2 = SimpleNamespace(chat_template=None, tokenizer=SimpleNamespace(chat_template=None))
+    ensure_processor_chat_template(proc2, tmp_path)
+    assert proc2.chat_template == "{{ jinja }}"
+
+    # 3. Raises clear error when no template exists anywhere
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    proc3 = SimpleNamespace(chat_template=None, tokenizer=SimpleNamespace(chat_template=None))
+    with pytest.raises(ValueError, match="Qwen/Qwen3.5-27B"):
+        ensure_processor_chat_template(proc3, empty_dir)
