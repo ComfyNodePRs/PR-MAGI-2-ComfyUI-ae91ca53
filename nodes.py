@@ -45,7 +45,7 @@ def _dimension_inputs() -> dict:
 
 
 class MAGI2W4A8BlockSwap:
-    CATEGORY = "MAGI-2/loading"
+    CATEGORY = "MAGI-2/legacy"
     RETURN_TYPES = ("MAGI2_SWAP",)
     RETURN_NAMES = ("swap",)
     FUNCTION = "settings"
@@ -118,7 +118,7 @@ class MAGI2W4A8BlockSwap:
 
 
 class MAGI2W4A8ModelLoader:
-    CATEGORY = "MAGI-2/loading"
+    CATEGORY = "MAGI-2/legacy"
     RETURN_TYPES = ("MAGI2_MODEL",)
     RETURN_NAMES = ("model",)
     FUNCTION = "load"
@@ -265,7 +265,7 @@ class MAGI2W4A8TextEncode:
 
 
 class MAGI2W4A8EncodeFrame:
-    CATEGORY = "MAGI-2"
+    CATEGORY = "MAGI-2/legacy"
     RETURN_TYPES = ("MAGI2_FIRST_FRAME",)
     RETURN_NAMES = ("first_frame",)
     FUNCTION = "encode"
@@ -336,7 +336,7 @@ _MAGI2_SCHEDULERS = [
 
 
 class MAGI2W4A8Sampler:
-    CATEGORY = "MAGI-2"
+    CATEGORY = "MAGI-2/legacy"
     RETURN_TYPES = ("MAGI2_SAMPLES",)
     RETURN_NAMES = ("samples",)
     FUNCTION = "sample"
@@ -480,7 +480,7 @@ class MAGI2W4A8Sampler:
 
 
 class MAGI2W4A8Decode:
-    CATEGORY = "MAGI-2"
+    CATEGORY = "MAGI-2/legacy"
     RETURN_TYPES = ("IMAGE", "AUDIO", "FLOAT")
     RETURN_NAMES = ("images", "audio", "fps")
     FUNCTION = "decode"
@@ -893,19 +893,492 @@ class MAGI2W4A8LoadLoRA:
         return (out,)
 
 
+_SPEED_TO_CACHE_MODE = {
+    "Exact": "Off (Exact)",
+    "Balanced (1.5x)": "Expert Reuse (1.5x, Live Attn)",
+    "Fast (1.5x)": "Fast (1.5x)",
+    "Turbo (1.9x)": "Turbo (1.9x)",
+}
+_SPEED_MODES = list(_SPEED_TO_CACHE_MODE.keys())
+
+
+def _fmt_elapsed(seconds: float) -> str:
+    s = max(0, int(round(seconds)))
+    if s < 60:
+        return f"{s}s"
+    m, rem = divmod(s, 60)
+    return f"{m}m {rem}s" if rem else f"{m}m"
+
+_PROGRESSIVE_BPW_PRESETS = [
+    "Auto",
+    "Off",
+    "1.60 bpw (Ternary 94GB, Fast)",
+    "1.80 bpw (Ternary+2+4, Balanced)",
+    "2.0 bpw (2-bit Pure, 118GB)",
+    "2.25 bpw (2+4-bit Max Quality)",
+]
+
+
+class MAGI2LoadModel:
+    CATEGORY = "MAGI-2"
+    RETURN_TYPES = ("MAGI2_MODEL",)
+    RETURN_NAMES = ("model",)
+    FUNCTION = "load"
+    DESCRIPTION = "Load a MAGI-2 checkpoint cleanly. Only model and ram_gb are shown; low-level streaming knobs live under advanced inputs."
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "model": (choices_for("model"), {
+                    "tooltip": "Select qtip_2bit_sharded/ (recommended), qtip_15_mix_sharded/, w4a8_sharded/ or a single .safetensors file.",
+                }),
+                "ram_gb": ("FLOAT", {
+                    "default": 0.0, "min": 0.0, "max": 512.0, "step": 1.0,
+                    "tooltip": "Host RAM cache in GB (0 = Auto detect free RAM, leaving >= 8 GB headroom).",
+                }),
+            },
+            "optional": {
+                "vram_preset": (_VRAM_PRESETS, {
+                    "default": "Auto (Detect GPU)", "advanced": True,
+                    "tooltip": "Auto selects safe VRAM cache, expert batch, chunk, and VAE tile sizes.",
+                }),
+                "vram_cache_gb": ("FLOAT", {
+                    "default": 0.0, "min": 0.0, "max": 512.0, "step": 1.0, "advanced": True,
+                    "tooltip": "Manual packed MoE layers pinned in VRAM (0 = Auto).",
+                }),
+                "experts_per_batch": ("INT", {
+                    "default": 64, "min": 8, "max": 256, "step": 8, "advanced": True,
+                    "tooltip": "Active MoE experts unpacked per Triton batch (Manual mode).",
+                }),
+                "token_chunk": ("INT", {
+                    "default": 1024, "min": 256, "max": 4096, "step": 256, "advanced": True,
+                    "tooltip": "Row chunk size for dense/shared/modality FFNs (Manual mode).",
+                }),
+                "prefetch": ("BOOLEAN", {
+                    "default": True, "advanced": True,
+                    "tooltip": "Overlap SSD reads with GPU compute on a background thread.",
+                }),
+                "fast_grouped_mm": ("BOOLEAN", {
+                    "default": True, "advanced": True,
+                    "tooltip": "Use Triton grouped GEMM for MoE (falls back automatically if unavailable).",
+                }),
+                "direct_io": ("BOOLEAN", {
+                    "default": True, "advanced": True,
+                    "tooltip": "Use unbuffered pinned NVMe reads to avoid OS page-cache thrashing.",
+                }),
+                "model_path_override": ("STRING", {
+                    "default": "", "advanced": True,
+                    "tooltip": "Optional direct path to a .safetensors file or sharded directory on an external SSD.",
+                }),
+                "progressive_experts_dir": (choices_for("progressive_experts"), {
+                    "default": "Auto", "advanced": True,
+                    "tooltip": "Only for progressive non_moe backbones; leave Auto for QTIP/W4A8.",
+                }),
+                "progressive_bpw": (_PROGRESSIVE_BPW_PRESETS, {
+                    "default": "Auto", "advanced": True,
+                    "tooltip": "Target average bpw for progressive experts.",
+                }),
+            },
+        }
+
+    @classmethod
+    def VALIDATE_INPUTS(
+        cls,
+        model=None,
+        model_path_override="",
+        progressive_experts_dir="Auto",
+        progressive_bpw="Auto",
+    ):
+        model_path_override = drop_old_code_dir(model_path_override)
+        if model is None and not model_path_override:
+            return "Select a MAGI-2 model or provide model_path_override."
+        try:
+            p = resolve_asset("model", model or "", model_path_override)
+            if not is_valid_magi2_checkpoint(p):
+                return f"Expected a .safetensors file or sharded directory with model.safetensors.index.json: {p}"
+            sel = (progressive_experts_dir or "").strip()
+            if sel not in ("", "Auto", "Off"):
+                resolve_progressive_experts(p, sel, progressive_bpw or "Auto")
+        except Exception as exc:
+            return str(exc)
+        return True
+
+    def load(
+        self,
+        model: str,
+        ram_gb: float = 0.0,
+        vram_preset: str = "Auto (Detect GPU)",
+        vram_cache_gb: float = 0.0,
+        experts_per_batch: int = 64,
+        token_chunk: int = 1024,
+        prefetch: bool = True,
+        fast_grouped_mm: bool = True,
+        direct_io: bool = True,
+        model_path_override: str = "",
+        progressive_experts_dir: str = "Auto",
+        progressive_bpw: str = "Auto",
+    ):
+        from .backend.pipeline import SwapConfig
+
+        model_path = resolve_asset("model", model, drop_old_code_dir(model_path_override))
+        if not is_valid_magi2_checkpoint(model_path):
+            raise FileNotFoundError(f"Invalid MAGI-2 checkpoint: {model_path}")
+        prog_dir, prog_bpw = resolve_progressive_experts(model_path, progressive_experts_dir, progressive_bpw)
+        code_dir = find_magi2_code_dir()
+        swap = SwapConfig(
+            vram_preset=vram_preset,
+            experts_per_batch=int(experts_per_batch),
+            token_chunk=int(token_chunk),
+            prefetch=bool(prefetch),
+            fast_grouped_mm=bool(fast_grouped_mm),
+            ram_cache_gb=float(ram_gb),
+            vram_cache_gb=float(vram_cache_gb),
+            direct_io=bool(direct_io),
+        )
+        return ({
+            "model_path": model_path,
+            "code_dir": code_dir,
+            "swap": swap,
+            "progressive_experts_dir": prog_dir,
+            "progressive_bpw": prog_bpw,
+        },)
+
+
+class MAGI2EmptyLatent:
+    CATEGORY = "MAGI-2"
+    RETURN_TYPES = ("MAGI2_LATENT",)
+    RETURN_NAMES = ("latent",)
+    FUNCTION = "create"
+    DESCRIPTION = "Configure video size, duration, fps, and batch size (with optional I2V first_frame + VAE)."
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        vae_opts = ["auto", *choices_for("vae")]
+        return {
+            "required": {
+                **_dimension_inputs(),
+                "seconds": ("FLOAT", {
+                    "default": 5.0, "min": 0.0, "max": 30.0, "step": 0.5,
+                    "tooltip": "Clip length in seconds (0 generates a single frame).",
+                }),
+                "fps": ([12.5, 25.0], {"default": 12.5}),
+                "batch_size": ("INT", {
+                    "default": 1, "min": 1, "max": 16,
+                    "tooltip": "Number of clips generated together (reads MoE weights from SSD once per step).",
+                }),
+            },
+            "optional": {
+                "first_frame": ("IMAGE", {
+                    "tooltip": "Optional opening image for Image-to-Video (I2V).",
+                }),
+                "vae": ("VAE", {
+                    "tooltip": "Optional native Load VAE wire. Leave unconnected to auto-detect Wan2.2_VAE.pth.",
+                }),
+                "vae_name": (vae_opts, {
+                    "default": "auto", "advanced": True,
+                    "tooltip": "Wan2.2_VAE.pth selector when encoding first_frame without a native VAE wire.",
+                }),
+            },
+        }
+
+    @classmethod
+    def VALIDATE_INPUTS(cls, width=None, height=None, fps=None):
+        if fps is not None and float(fps) not in (12.5, 25.0):
+            return "Choose 12.5 or 25.0 fps."
+        return _check_dimensions(width, height)
+
+    def create(
+        self,
+        width: int = 640,
+        height: int = 352,
+        seconds: float = 5.0,
+        fps: float = 12.5,
+        batch_size: int = 1,
+        first_frame=None,
+        vae=None,
+        vae_name: str = "auto",
+    ):
+        encoded_ff = None
+        if first_frame is not None:
+            from .backend.pipeline import encode_first_frame
+
+            sel_vae = vae_name
+            if not sel_vae or sel_vae == "auto":
+                avail = choices_for("vae")
+                sel_vae = avail[0] if avail else "Wan2.2_VAE.pth"
+            vae_path = resolve_asset("vae", sel_vae)
+            encoded_ff = encode_first_frame(vae_path, first_frame, int(width), int(height), find_magi2_code_dir())
+        return ({
+            "width": int(width),
+            "height": int(height),
+            "seconds": float(seconds),
+            "fps": float(fps),
+            "batch_size": int(batch_size),
+            "first_frame": encoded_ff,
+        },)
+
+
+class MAGI2Sampler:
+    CATEGORY = "MAGI-2"
+    RETURN_TYPES = ("MAGI2_SAMPLES", "STRING")
+    RETURN_NAMES = ("samples", "report")
+    FUNCTION = "sample"
+    DESCRIPTION = "Clean MAGI-2 sampler with speed modes. Advanced knobs (shifts, attention backend, custom sampler/sigmas, R2V) stay collapsed."
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "model": ("MAGI2_MODEL",),
+                "positive": ("MAGI2_COND",),
+                "latent_image": ("MAGI2_LATENT",),
+                "seed": ("INT", {"default": 42, "min": 0, "max": 0xFFFFFFFF}),
+                "steps": ("INT", {"default": 16, "min": 1, "max": 32}),
+                "sampler_name": (_MAGI2_SAMPLERS, {"default": "euler"}),
+                "scheduler": (_MAGI2_SCHEDULERS, {"default": "magi2_shifted"}),
+                "speed_mode": (_SPEED_MODES, {
+                    "default": "Exact",
+                    "tooltip": "Exact = full MoE; Balanced (1.5x) = Expert Reuse keeping Attention & Audio live; Fast/Turbo = residual step cache.",
+                }),
+            },
+            "optional": {
+                "live_metrics": ("BOOLEAN", {
+                    "default": True,
+                    "tooltip": "Show the live TARA-style MAGI-2 stream & schedule monitor inside this node.",
+                }),
+                "top_k": ("INT", {"default": 8, "min": 1, "max": 8, "advanced": True}),
+                "video_shift": ("FLOAT", {"default": 7.0, "min": 0.5, "max": 15.0, "step": 0.5, "advanced": True}),
+                "audio_shift": ("FLOAT", {"default": 3.0, "min": 0.5, "max": 15.0, "step": 0.5, "advanced": True}),
+                "attention_backend": (["Default", "Flash H8", "SageAttention", "Sol Sparse", "Spark"], {
+                    "default": "Default", "advanced": True,
+                }),
+                "spark_keep_percent": ("FLOAT", {
+                    "default": 20.0, "min": 5.0, "max": 95.0, "step": 5.0, "advanced": True,
+                }),
+                "preview_step": ("INT", {"default": 0, "min": 0, "max": 64, "advanced": True}),
+                "save_resume_checkpoint": ("BOOLEAN", {"default": False, "advanced": True}),
+                "sampler": ("SAMPLER", {"advanced": True}),
+                "sigmas": ("SIGMAS", {"advanced": True}),
+                "ref_latents": ("MAGI2_REF_LATENTS", {"advanced": True}),
+            },
+            "hidden": {
+                "unique_id": "UNIQUE_ID",
+            },
+        }
+
+    def sample(
+        self,
+        model: dict,
+        positive: dict,
+        latent_image: dict,
+        seed: int = 42,
+        steps: int = 16,
+        sampler_name: str = "euler",
+        scheduler: str = "magi2_shifted",
+        speed_mode: str = "Exact",
+        live_metrics: bool = True,
+        top_k: int = 8,
+        video_shift: float = 7.0,
+        audio_shift: float = 3.0,
+        attention_backend: str = "Default",
+        spark_keep_percent: float = 20.0,
+        preview_step: int = 0,
+        save_resume_checkpoint: bool = False,
+        sampler=None,
+        sigmas=None,
+        ref_latents=None,
+        unique_id=None,
+    ):
+        import time
+
+        from .backend.monitor import gpu_vram_gb, notify
+        from .backend.pipeline import sample_latents
+
+        width = int(latent_image.get("width", 640))
+        height = int(latent_image.get("height", 352))
+        seconds = float(latent_image.get("seconds", 5.0))
+        fps = float(latent_image.get("fps", 12.5))
+        batch_size = int(latent_image.get("batch_size", 1))
+        first_frame = latent_image.get("first_frame")
+        if seconds == 0.0:
+            seconds, fps = 0.04, 12.5
+
+        cache_mode = _SPEED_TO_CACHE_MODE.get(str(speed_mode), "Off (Exact)")
+        emit = bool(live_metrics) and unique_id is not None
+        total_layers = 40 * int(steps)
+        t0 = time.time()
+
+        if emit:
+            notify(
+                unique_id,
+                phase="start",
+                cur=0,
+                total=total_layers,
+                step=0,
+                steps=int(steps),
+                layer=0,
+                width=width,
+                height=height,
+                seconds=seconds,
+                fps=fps,
+                batch_size=batch_size,
+                speed_mode=speed_mode,
+                video_shift=float(video_shift),
+                audio_shift=float(audio_shift),
+            )
+
+        pbar = None
+        try:
+            from comfy.utils import ProgressBar  # type: ignore
+
+            pbar = ProgressBar(total_layers)
+        except ImportError:
+            pass
+
+        def _on_progress(cur: int, total: int, preview=None) -> None:
+            if pbar is not None:
+                if preview is not None:
+                    pbar.update_absolute(cur, total, preview=preview)
+                else:
+                    pbar.update_absolute(cur, total)
+            if emit and total > 0:
+                elapsed = time.time() - t0
+                rate = cur / elapsed if elapsed > 0.1 else 0.0
+                eta = (total - cur) / rate if rate > 0 else None
+                step_num = min(int(steps), max(1, (cur - 1) // 40 + 1))
+                layer_num = ((max(1, cur) - 1) % 40) + 1
+                v_cur, v_peak = gpu_vram_gb()
+                notify(
+                    unique_id,
+                    phase="running",
+                    cur=int(cur),
+                    total=int(total),
+                    step=step_num,
+                    steps=int(steps),
+                    layer=layer_num,
+                    elapsed_s=round(elapsed, 1),
+                    eta_s=round(eta, 1) if eta is not None else None,
+                    vram_cur_gb=v_cur,
+                    vram_peak_gb=v_peak,
+                )
+
+        out = sample_latents(
+            model, positive, width, height, seconds, fps,
+            int(steps), int(top_k), int(seed),
+            first_frame=first_frame, progress_cb=_on_progress, cache_mode=cache_mode, batch_size=batch_size,
+            sampler_name=sampler_name, scheduler=scheduler,
+            video_shift=float(video_shift), audio_shift=float(audio_shift),
+            sampler=sampler, sigmas=sigmas, ref_latents=ref_latents,
+            attention_backend=attention_backend,
+            save_resume_checkpoint=bool(save_resume_checkpoint),
+            preview_step=int(preview_step),
+            spark_keep_percent=float(spark_keep_percent),
+        )
+        elapsed = time.time() - t0
+        report = (
+            f"Sampled {batch_size} clip(s) {width}x{height} @ {fps:g}fps ({steps} steps, speed_mode={speed_mode}, "
+            f"seed={seed}) in {_fmt_elapsed(elapsed)} ({_fmt_elapsed(elapsed / max(1, batch_size))}/clip)."
+        )
+        if emit:
+            v_cur, v_peak = gpu_vram_gb()
+            notify(
+                unique_id,
+                phase="done",
+                cur=total_layers,
+                total=total_layers,
+                step=int(steps),
+                steps=int(steps),
+                layer=40,
+                elapsed_s=round(elapsed, 1),
+                eta_s=0.0,
+                vram_cur_gb=v_cur,
+                vram_peak_gb=v_peak,
+                report=report,
+            )
+        return (out, report)
+
+
+class MAGI2Decode:
+    CATEGORY = "MAGI-2"
+    RETURN_TYPES = ("IMAGE", "AUDIO", "FLOAT")
+    RETURN_NAMES = ("images", "audio", "fps")
+    FUNCTION = "decode"
+    DESCRIPTION = "Decode MAGI-2 video + stereo audio cleanly. Auto-detects TurboVAED and EAR_VAE unless overridden under advanced inputs."
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "samples": ("MAGI2_SAMPLES",),
+            },
+            "optional": {
+                "vae": ("VAE", {
+                    "tooltip": "Optional native VAE wire (leave unconnected to auto-detect TurboVAED + EAR_VAE).",
+                }),
+                "video_decoder": (["auto", *choices_for("video_decoder")], {
+                    "default": "auto", "advanced": True,
+                }),
+                "audio_decoder": (["auto", *choices_for("audio_decoder")], {
+                    "default": "auto", "advanced": True,
+                }),
+                "tile_size": ("INT", {
+                    "default": -1, "min": -1, "max": 2048, "step": 128, "advanced": True,
+                }),
+                "audio_stats_override": ("STRING", {"default": "", "advanced": True}),
+                "clip_index": ("INT", {"default": 0, "min": 0, "max": 15, "advanced": True}),
+            },
+        }
+
+    def decode(
+        self,
+        samples: dict,
+        vae=None,
+        video_decoder: str = "auto",
+        audio_decoder: str = "auto",
+        tile_size: int = -1,
+        audio_stats_override: str = "",
+        clip_index: int = 0,
+    ):
+        from .backend.pipeline import decode_samples
+
+        sel_vid = video_decoder
+        if not sel_vid or sel_vid == "auto":
+            avail_v = choices_for("video_decoder")
+            sel_vid = avail_v[0] if avail_v else "turbo_vae"
+        sel_aud = audio_decoder
+        if not sel_aud or sel_aud == "auto":
+            avail_a = choices_for("audio_decoder")
+            sel_aud = avail_a[0] if avail_a else "ear_vae"
+
+        vid_path = resolve_asset("video_decoder", sel_vid)
+        aud_path = resolve_asset("audio_decoder", sel_aud)
+        return decode_samples(
+            samples, vid_path, aud_path,
+            tile_size=int(tile_size), audio_stats_override=audio_stats_override, clip_index=int(clip_index),
+        )
+
+
 _REGISTRY = [
-    (MAGI2W4A8BlockSwap, "MAGI-2 · Memory & Swap"),
-    (MAGI2W4A8ModelLoader, "MAGI-2 · Load Model"),
+    # Clean V2 workflow nodes
+    (MAGI2LoadModel, "MAGI-2 · Load Model"),
+    (MAGI2EmptyLatent, "MAGI-2 · Empty Latent"),
+    (MAGI2Sampler, "MAGI-2 · Sampler"),
+    (MAGI2Decode, "MAGI-2 · Decode"),
+    # Shared helpers (Text Encode, LoRA, Prompt & R2V, Batch)
     (MAGI2W4A8LoadLoRA, "MAGI-2 · Load LoRA"),
     (MAGI2W4A8TextEncode, "MAGI-2 · Text Encode"),
     (MAGI2W4A8PromptFormat, "MAGI-2 · Prompt Formatter"),
     (MAGI2W4A8PromptBatch, "MAGI-2 · Prompt Batch"),
     (MAGI2W4A8ReferenceMedia, "MAGI-2 · Reference Media (R2V)"),
     (MAGI2W4A8EncodeReferences, "MAGI-2 · Encode References (R2V)"),
-    (MAGI2W4A8EncodeFrame, "MAGI-2 · Encode First Frame"),
-    (MAGI2W4A8Sampler, "MAGI-2 · Sampler"),
-    (MAGI2W4A8Decode, "MAGI-2 · Decode Video & Audio"),
     (MAGI2W4A8DecodeBatch, "MAGI-2 · Decode Batch (All Clips)"),
+    # Legacy V1 nodes kept for 100% backward compatibility with saved workflows
+    (MAGI2W4A8BlockSwap, "MAGI-2 · Memory & Swap (Legacy)"),
+    (MAGI2W4A8ModelLoader, "MAGI-2 · Load Model (Legacy)"),
+    (MAGI2W4A8EncodeFrame, "MAGI-2 · Encode First Frame (Legacy)"),
+    (MAGI2W4A8Sampler, "MAGI-2 · Sampler (Legacy)"),
+    (MAGI2W4A8Decode, "MAGI-2 · Decode Video & Audio (Legacy)"),
 ]
 
 NODE_CLASS_MAPPINGS = {cls.__name__: cls for cls, _ in _REGISTRY}
