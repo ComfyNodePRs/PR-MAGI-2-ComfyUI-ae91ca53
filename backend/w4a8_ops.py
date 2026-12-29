@@ -232,6 +232,49 @@ if triton is not None:
         tl.store(out_base + 3, (v3 * scale).to(tl.bfloat16), mask=mask)
 
     @triton.jit
+    def _unpack_qtip15_rotated_kernel(
+        PK_ptr,
+        SR_ptr,
+        SC_ptr,
+        LUT_ptr,
+        OUT_ptr,
+        N_TOTAL,
+        K: tl.constexpr,
+        GROUP_SIZE: tl.constexpr,
+        BLOCK_TRIPLETS: tl.constexpr,
+    ):
+        """Unpack QTIP bitshift trellis TCQ 1.5-bit codes (L=10, S=128, V=2, R=1.5) MSB-first 3-byte triplets to BF16."""
+        row = tl.program_id(0)
+        t_blk = tl.program_id(1)
+        n_triplets = K // 16
+        if row >= N_TOTAL:
+            return
+        t = t_blk * BLOCK_TRIPLETS + tl.arange(0, BLOCK_TRIPLETS)
+        mask = t < n_triplets
+        row_pk = PK_ptr + row.to(tl.int64) * (n_triplets * 3)
+
+        b0 = tl.load(row_pk + t * 3 + 0, mask=mask, other=0).to(tl.int32)
+        b1 = tl.load(row_pk + t * 3 + 1, mask=mask, other=0).to(tl.int32)
+        b2 = tl.load(row_pk + t * 3 + 2, mask=mask, other=0).to(tl.int32)
+        prev_b2 = tl.load(row_pk + (t - 1) * 3 + 2, mask=mask & (t >= 1), other=0).to(tl.int32)
+        prev_state = prev_b2 & 0x7F
+        win = (prev_state << 24) | (b0 << 16) | (b1 << 8) | b2
+
+        ng = K // GROUP_SIZE
+        gid = (t * 16) // GROUP_SIZE
+        sr = tl.load(SR_ptr + row.to(tl.int64) * ng + gid, mask=mask, other=0.0).to(tl.float32)
+        sc = tl.load(SC_ptr + row.to(tl.int64)).to(tl.float32)
+        scale = sr * sc
+
+        out_base = OUT_ptr + row.to(tl.int64) * K + t * 16
+        for step in tl.static_range(8):
+            edge = (win >> (21 - 3 * step)) & 0x3FF
+            v0 = tl.load(LUT_ptr + edge * 2, mask=mask, other=0.0)
+            v1 = tl.load(LUT_ptr + edge * 2 + 1, mask=mask, other=0.0)
+            tl.store(out_base + step * 2 + 0, (v0 * scale).to(tl.bfloat16), mask=mask)
+            tl.store(out_base + step * 2 + 1, (v1 * scale).to(tl.bfloat16), mask=mask)
+
+    @triton.jit
     def _unpack_1bit_rotated_kernel(
         PK_ptr,
         SR_ptr,
@@ -348,6 +391,49 @@ if triton is not None:
         tl.store(out_base + 1, (v1 * scale).to(tl.bfloat16), mask=mask)
         tl.store(out_base + 2, (v2 * scale).to(tl.bfloat16), mask=mask)
         tl.store(out_base + 3, (v3 * scale).to(tl.bfloat16), mask=mask)
+
+    @triton.jit
+    def _unpack_qtip15_rotated_kernel(
+        PK_ptr,
+        SR_ptr,
+        SC_ptr,
+        LUT_ptr,
+        OUT_ptr,
+        N_TOTAL,
+        K: tl.constexpr,
+        GROUP_SIZE: tl.constexpr,
+        BLOCK_TRIPLETS: tl.constexpr,
+    ):
+        """Unpack QTIP bitshift trellis TCQ 1.5-bit codes (L=10, S=128, V=2, R=1.5) MSB-first 3-byte triplets to BF16."""
+        row = tl.program_id(0)
+        t_blk = tl.program_id(1)
+        n_triplets = K // 16
+        if row >= N_TOTAL:
+            return
+        t = t_blk * BLOCK_TRIPLETS + tl.arange(0, BLOCK_TRIPLETS)
+        mask = t < n_triplets
+        row_pk = PK_ptr + row.to(tl.int64) * (n_triplets * 3)
+
+        b0 = tl.load(row_pk + t * 3 + 0, mask=mask, other=0).to(tl.int32)
+        b1 = tl.load(row_pk + t * 3 + 1, mask=mask, other=0).to(tl.int32)
+        b2 = tl.load(row_pk + t * 3 + 2, mask=mask, other=0).to(tl.int32)
+        prev_b2 = tl.load(row_pk + (t - 1) * 3 + 2, mask=mask & (t >= 1), other=0).to(tl.int32)
+        prev_state = prev_b2 & 0x7F
+        win = (prev_state << 24) | (b0 << 16) | (b1 << 8) | b2
+
+        ng = K // GROUP_SIZE
+        gid = (t * 16) // GROUP_SIZE
+        sr = tl.load(SR_ptr + row.to(tl.int64) * ng + gid, mask=mask, other=0.0).to(tl.float32)
+        sc = tl.load(SC_ptr + row.to(tl.int64)).to(tl.float32)
+        scale = sr * sc
+
+        out_base = OUT_ptr + row.to(tl.int64) * K + t * 16
+        for step in tl.static_range(8):
+            edge = (win >> (21 - 3 * step)) & 0x3FF
+            v0 = tl.load(LUT_ptr + edge * 2, mask=mask, other=0.0)
+            v1 = tl.load(LUT_ptr + edge * 2 + 1, mask=mask, other=0.0)
+            tl.store(out_base + step * 2 + 0, (v0 * scale).to(tl.bfloat16), mask=mask)
+            tl.store(out_base + step * 2 + 1, (v1 * scale).to(tl.bfloat16), mask=mask)
 
     @triton.jit
     def _unpack_1bit_rotated_kernel(
@@ -605,6 +691,56 @@ def _unpack_qtip_rotated_triton(
         K=k_dim,
         GROUP_SIZE=group_size,
         BLOCK_BYTES=block_bytes,
+        num_warps=4,
+    )
+    return out
+
+
+def _decode_qtip15_pytorch(
+    packed: Tensor, sr: Tensor, sc: Tensor, lut: Tensor, group_size: int = 64
+) -> Tensor:
+    """Pure-PyTorch stateless decoder for QTIP L=10 S=128 V=2 R=1.5 MSB-first 3-byte triplets (CPU/fallback)."""
+    orig_prefix = packed.shape[:-1]
+    nb = packed.shape[-1]
+    assert nb % 3 == 0
+    n_triplets = nb // 3
+    k_dim = n_triplets * 16
+    pk = packed.reshape(-1, n_triplets, 3).to(torch.int32)
+    b0, b1, b2 = pk[:, :, 0], pk[:, :, 1], pk[:, :, 2]
+    prev_state = torch.nn.functional.pad(b2[:, :-1] & 0x7F, (1, 0), value=0)
+    win = (prev_state << 24) | (b0 << 16) | (b1 << 8) | b2
+    edges = torch.stack([(win >> (21 - 3 * s)) & 0x3FF for s in range(8)], dim=-1)
+    vals = lut.float()[edges.long()].reshape(pk.shape[0], k_dim)
+    sr_f = sr.reshape(pk.shape[0], k_dim // group_size).float().repeat_interleave(group_size, dim=-1)
+    sc_f = sc.reshape(pk.shape[0], 1).float()
+    return (vals * (sr_f * sc_f)).reshape(*orig_prefix, k_dim).to(torch.bfloat16)
+
+
+def _unpack_qtip15_rotated_triton(
+    packed: Tensor, sr: Tensor, sc: Tensor, lut: Tensor, group_size: int = 64, out: Tensor | None = None
+) -> Tensor:
+    """Unpack QTIP TCQ 1.5-bit bytes ``[B, N, K*3//16]`` uint8 into ``[B, N, K]`` bf16 rotated."""
+    if triton is None or not packed.is_cuda or str(packed.device) in _TRITON_FAILED_DEVICES:
+        return _decode_qtip15_pytorch(packed, sr, sc, lut, group_size=group_size)
+    nb = packed.shape[-1]
+    n_triplets = nb // 3
+    k_dim = n_triplets * 16
+    n_total = packed.numel() // nb
+    out_shape = (*packed.shape[:-1], k_dim)
+    if out is None or out.shape != out_shape:
+        out = torch.empty(out_shape, dtype=torch.bfloat16, device=packed.device)
+    block_triplets = 32
+    grid = (n_total, triton.cdiv(n_triplets, block_triplets))
+    _unpack_qtip15_rotated_kernel[grid](
+        packed.view(torch.uint8).contiguous(),
+        _triton_safe_sr(sr),
+        sc.contiguous(),
+        lut.contiguous(),
+        out,
+        n_total,
+        K=k_dim,
+        GROUP_SIZE=group_size,
+        BLOCK_TRIPLETS=block_triplets,
         num_warps=4,
     )
     return out
@@ -1041,6 +1177,7 @@ class StreamingMagi2Wrapper:
     _BITS_BY_FORMAT = {
         "quip_e8p_2bit": 2,
         "qtip_tcq_2bit": 2,
+        "qtip_tcq_15bit": 2,
         "dyn_124_qtip": 2,
         "w3a8_int8": 3,
         "asym_w4a8_int8": 4,
@@ -1526,9 +1663,12 @@ class StreamingMagi2Wrapper:
         cb16: Tensor | None,
         sgn: Tensor | None = None,
         is_qtip: bool = False,
+        is_qtip15: bool = False,
     ) -> Tensor:
         if sgn is not None:
             return _unpack_quip_e8p_rotated_triton(q, sgn, sr, sc, cb, group_size=gs)
+        if is_qtip15:
+            return _unpack_qtip15_rotated_triton(q, sr, sc, cb, group_size=gs)
         if is_qtip:
             return _unpack_qtip_rotated_triton(q, sr, sc, cb, group_size=gs)
         if not is_prog:
@@ -1846,7 +1986,9 @@ class StreamingMagi2Wrapper:
             dn_rot = int(dn_marker.get("convrot_groupsize", 256))
             is_prog = gu_marker.get("format") == "prog_w24_int8" and dn_marker.get("format") == "prog_w24_int8"
             is_e8p = gu_marker.get("format") == "quip_e8p_2bit" and dn_marker.get("format") == "quip_e8p_2bit"
-            is_qtip = gu_marker.get("format") == "qtip_tcq_2bit" and dn_marker.get("format") == "qtip_tcq_2bit"
+            is_qtip2 = gu_marker.get("format") == "qtip_tcq_2bit" and dn_marker.get("format") == "qtip_tcq_2bit"
+            is_qtip15 = gu_marker.get("format") == "qtip_tcq_15bit" and dn_marker.get("format") == "qtip_tcq_15bit"
+            is_qtip = is_qtip2 or is_qtip15
             is_dyn124 = gu_marker.get("format") == "dyn_124_qtip" and dn_marker.get("format") == "dyn_124_qtip"
             if is_dyn124:
                 self._install_dyn124_experts(layer_idx, moe, gu_prefix, dn_prefix, gu_marker, dn_marker)
@@ -2052,8 +2194,8 @@ class StreamingMagi2Wrapper:
                                     dsn = dn_sgn.index_select(0, idx_t) if dn_sgn is not None else None
                                     act_rel = active_local
 
-                                w_gu_rot = self._unpack_moe_slice(gq, gsr, gsc, gu_cb, gu_gs, is_prog, gu_prefix, e0 + lo, e0 + hi, act_rel, gu_cb16, sgn=gsn, is_qtip=is_qtip)
-                                w_dn_rot = self._unpack_moe_slice(dq, dsr, dsc, dn_cb, dn_gs, is_prog, dn_prefix, e0 + lo, e0 + hi, act_rel, dn_cb16, sgn=dsn, is_qtip=is_qtip)
+                                w_gu_rot = self._unpack_moe_slice(gq, gsr, gsc, gu_cb, gu_gs, is_prog, gu_prefix, e0 + lo, e0 + hi, act_rel, gu_cb16, sgn=gsn, is_qtip=is_qtip, is_qtip15=is_qtip15)
+                                w_dn_rot = self._unpack_moe_slice(dq, dsr, dsc, dn_cb, dn_gs, is_prog, dn_prefix, e0 + lo, e0 + hi, act_rel, dn_cb16, sgn=dsn, is_qtip=is_qtip, is_qtip15=is_qtip15)
 
                                 # Bound FP32/BF16 SwiGLU intermediates when a hot expert attracts many tokens
                                 for s_off in range(0, n_tok, hot_limit):
@@ -2093,13 +2235,14 @@ class StreamingMagi2Wrapper:
                         sub_outputs = torch.empty_like(sub_inputs)
                         start = 0
                         if is_qtip:
+                            _qdec = _decode_qtip15_pytorch if is_qtip15 else _decode_qtip_pytorch
                             for e, n in enumerate(sub_counts):
                                 if n:
                                     rows_rot = rotate_groups(sub_inputs[start : start + n], gu_rot)
-                                    w_gu_e = _decode_qtip_pytorch(
+                                    w_gu_e = _qdec(
                                         gu_q[e : e + 1], gu_sr[e : e + 1], gu_sc[e : e + 1], gu_cb, group_size=gu_gs
                                     )[0].to(x.dtype)
-                                    w_dn_e = _decode_qtip_pytorch(
+                                    w_dn_e = _qdec(
                                         dn_q[e : e + 1], dn_sr[e : e + 1], dn_sc[e : e + 1], dn_cb, group_size=dn_gs
                                     )[0].to(x.dtype)
                                     hidden = swiglu7(rows_rot @ w_gu_e.t()).to(x.dtype)
@@ -2738,7 +2881,9 @@ class StreamingMagi2Wrapper:
         dn_rot = int(dn_marker.get("convrot_groupsize", 256))
         is_prog = gu_marker.get("format") == "prog_w24_int8" and dn_marker.get("format") == "prog_w24_int8"
         is_e8p = gu_marker.get("format") == "quip_e8p_2bit" and dn_marker.get("format") == "quip_e8p_2bit"
-        is_qtip = gu_marker.get("format") == "qtip_tcq_2bit" and dn_marker.get("format") == "qtip_tcq_2bit"
+        is_qtip2 = gu_marker.get("format") == "qtip_tcq_2bit" and dn_marker.get("format") == "qtip_tcq_2bit"
+        is_qtip15 = gu_marker.get("format") == "qtip_tcq_15bit" and dn_marker.get("format") == "qtip_tcq_15bit"
+        is_qtip = is_qtip2 or is_qtip15
         is_dyn124 = gu_marker.get("format") == "dyn_124_qtip" and dn_marker.get("format") == "dyn_124_qtip"
         if is_dyn124:
             self._run_moe_heads_batched_dyn124(
@@ -2903,8 +3048,8 @@ class StreamingMagi2Wrapper:
                             act_rel = union_active
 
                         # Unpack ONCE and reuse across all B clips!
-                        w_gu_rot = self._unpack_moe_slice(gq, gsr, gsc, gu_cb, gu_gs, is_prog, gu_prefix, e0 + lo, e0 + hi, act_rel, gu_cb16, sgn=gsn, is_qtip=is_qtip)
-                        w_dn_rot = self._unpack_moe_slice(dq, dsr, dsc, dn_cb, dn_gs, is_prog, dn_prefix, e0 + lo, e0 + hi, act_rel, dn_cb16, sgn=dsn, is_qtip=is_qtip)
+                        w_gu_rot = self._unpack_moe_slice(gq, gsr, gsc, gu_cb, gu_gs, is_prog, gu_prefix, e0 + lo, e0 + hi, act_rel, gu_cb16, sgn=gsn, is_qtip=is_qtip, is_qtip15=is_qtip15)
+                        w_dn_rot = self._unpack_moe_slice(dq, dsr, dsc, dn_cb, dn_gs, is_prog, dn_prefix, e0 + lo, e0 + hi, act_rel, dn_cb16, sgn=dsn, is_qtip=is_qtip, is_qtip15=is_qtip15)
                         union_pos = {a: p for p, a in enumerate(union_active)}
 
                         for b in range(B):
@@ -2972,8 +3117,9 @@ class StreamingMagi2Wrapper:
                 # Non-Triton fallback (QTIP PyTorch, ck CUDA, or eager dequant)
                 use_ck_w4 = use_4bit_cuda and not is_qtip and not is_e8p
                 if is_qtip:
-                    w_gu = _decode_qtip_pytorch(gu_q[lo:hi], gu_sr[lo:hi], gu_sc[lo:hi], gu_cb, group_size=gu_gs).to(dtype)
-                    w_dn = _decode_qtip_pytorch(dn_q[lo:hi], dn_sr[lo:hi], dn_sc[lo:hi], dn_cb, group_size=dn_gs).to(dtype)
+                    _qdec = _decode_qtip15_pytorch if is_qtip15 else _decode_qtip_pytorch
+                    w_gu = _qdec(gu_q[lo:hi], gu_sr[lo:hi], gu_sc[lo:hi], gu_cb, group_size=gu_gs).to(dtype)
+                    w_dn = _qdec(dn_q[lo:hi], dn_sr[lo:hi], dn_sc[lo:hi], dn_cb, group_size=dn_gs).to(dtype)
                 elif not use_ck_w4:
                     w_gu = dequant_w4a8(gu_q[lo:hi], gu_sr[lo:hi], gu_sc[lo:hi], gu_cb, group_size=gu_gs, convrot_groupsize=gu_rot, bits=gu_bits, out_dtype=dtype)
                     w_dn = dequant_w4a8(dn_q[lo:hi], dn_sr[lo:hi], dn_sc[lo:hi], dn_cb, group_size=dn_gs, convrot_groupsize=dn_rot, bits=dn_bits, out_dtype=dtype)
