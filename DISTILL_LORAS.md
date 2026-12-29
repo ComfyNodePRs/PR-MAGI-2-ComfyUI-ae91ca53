@@ -1,7 +1,7 @@
 # MAGI-2 Few-Step Distillation LoRAs (4–6 Steps) — LatentFlow True DMD2
 
 > [!IMPORTANT]
-> **Recommended: [`magi2_dmd2_v3_4-6step_WIP_g0042.safetensors`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/loras/magi2_dmd2_v3_4-6step_WIP_g0042.safetensors) (`109 MB`) — `6 steps` (`4 steps` also works for speed), `strength = 1.0`, with `QTIP 2-bit` (`--quant qtip2`) or `W4A8`.**
+> **Recommended: [`magi2_dmd2_v3_4-6step_WIP_g0042.safetensors`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/loras/magi2_dmd2_v3_4-6step_WIP_g0042.safetensors) (`109 MB`) — `6–8 steps` (`6` balanced, `8` sharpest / best for `1280×720`, `4` fastest/softer), `strength = 1.0`, with `QTIP 2-bit` (`--quant qtip2`) or `W4A8`.**
 > **Updated clean build (re-download if you grabbed the earlier `176 MB` `g0042` file):** stripping the 4 dense edge layers (`layers 0, 1, 38, 39`, leaving `144` active modules across `layers 2..37`) eliminates the `1280×720` colored/rainbow stains while keeping full sharpness at `4–6 steps`. Work in progress continues on **`v4 HD`** (native `896×512` / `1280×720` training + modality-independent MLP adapters + multilingual multi-shot prompts) and **`QTIP-1.5-Mix`** (ternary-free trellis sub-2-bit quantization for low-hardware setups).
 
 Accelerate **MAGI-2 (482B MoE)** generation by **`2.7×–4×`** (`16 steps → 6 or 4 steps`) with **[LatentFlow](https://github.com/alisson-anjos/LatentFlow)** **True DMD2** (Distribution Matching Distillation v2) — sharp hands, natural textures, synchronized stereo audio, and **zero blurry MSE Reflow artifacts**.
@@ -16,7 +16,7 @@ Accelerate **MAGI-2 (482B MoE)** generation by **`2.7×–4×`** (`16 steps → 
 
 | File | Size | Rank / Alpha | Recommended Steps | Strength | Status |
 | --- | ---: | :---: | :---: | :---: | --- |
-| [`magi2_dmd2_v3_4-6step_WIP_g0042.safetensors`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/loras/magi2_dmd2_v3_4-6step_WIP_g0042.safetensors) | `109 MB` | `32 / 32` | **`6` *(recommended)*** · `4` *(fastest)* | `1.0` | **Recommended (v3 Final Clean, `it=90/90`)** *(updated: dense edge layers `0, 1, 38, 39` stripped to remove 720p colored stains while keeping full sharpness; re-download if you have the earlier `176 MB` file)* |
+| [`magi2_dmd2_v3_4-6step_WIP_g0042.safetensors`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/loras/magi2_dmd2_v3_4-6step_WIP_g0042.safetensors) | `109 MB` | `32 / 32` | **`6–8` *(recommended — `8` for sharpest `1280×720`)* · `4` *(fastest)*** | `1.0` | **Recommended (v3 Final Clean, `it=90/90`)** *(updated: dense edge layers `0, 1, 38, 39` stripped to remove 720p colored stains while keeping full sharpness; re-download if you have the earlier `176 MB` file)* |
 | [`magi2_dmd2_v3_4-6step_WIP_g0040.safetensors`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/loras/magi2_dmd2_v3_4-6step_WIP_g0040.safetensors) | `176 MB` | `32 / 32` | `6` · `4` | `1.0` | Earlier WIP (`g0040`) *(not recommended for 720p)* |
 | [`magi2_dmd2_v3_4-6step_WIP_g0030.safetensors`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/loras/magi2_dmd2_v3_4-6step_WIP_g0030.safetensors) | `176 MB` | `32 / 32` | `6` · `4` | `1.0` | Earlier WIP (`g0030`) *(not recommended for 720p)* |
 | [`magi2_dmd2_v1_4-6step_WIP_g0065.safetensors`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/loras/magi2_dmd2_v1_4-6step_WIP_g0065.safetensors) | `176 MB` | `32 / 32` | `6` · `4` | `1.0` | Legacy WIP (v1 Final, short-clip preview; not recommended for 720p) |
@@ -64,7 +64,7 @@ hf download Alissonerdx/MAGI-2-ComfyUI loras/magi2_dmd2_v3_4-6step_WIP_g0042.saf
 1. **`MAGI-2 · Load Model`** → connect `model` output into **`MAGI-2 · Load LoRA`** (use **`QTIP 2-bit`** or **`W4A8`**).
 2. In **`MAGI-2 · Load LoRA`**, select `magi2_dmd2_v3_4-6step_WIP_g0042.safetensors` (or `g0040` / `g0030` / `v1 g0065` / `v1 g0050`) with **`strength = 1.0`** *(for multi-shot 10s clips on early v1 checkpoints, `strength = 0.8–0.85` helps reduce cut ghosting)*.
 3. Connect its `model` output into **`MAGI-2 · Sampler`** with:
-   - **`steps = 6`** *(strongly recommended for quality)* or **`steps = 4`** *(faster, softer)*
+   - **`steps = 6–8`** *(strongly recommended for `v3`: `6` balanced, `8` sharpest detail/audio especially at `1280×720`)* or **`steps = 4`** *(fastest, softer)*
    - **`sampler_name = euler`**, **`scheduler = magi2_shifted`** (`video_shift = 7.0`, `audio_shift = 3.0`)
 
 ---
