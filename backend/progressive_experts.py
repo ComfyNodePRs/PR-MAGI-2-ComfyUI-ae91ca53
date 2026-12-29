@@ -242,7 +242,8 @@ if triton is not None:
         gid = col // GS
         sr = tl.load(SR_ptr + r64 * ng + gid, mask=mask, other=0.0).to(tl.float32)
         sc = tl.load(SC_ptr + r64).to(tl.float32)
-        tl.store(OUT_ptr + r64 * k_orig + col, (lv * sr * sc).to(tl.bfloat16), mask=mask)
+        scale = sr * sc
+        tl.store(OUT_ptr + r64 * k_orig + col, (lv * scale).to(tl.bfloat16), mask=mask)
 
     @triton.jit
     def _unpack_lf_4bit_batch_kernel(
