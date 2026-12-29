@@ -140,6 +140,22 @@ class MAGI2W4A8ModelLoader:
                     "advanced": True,
                     "tooltip": "Optional direct path to a single .safetensors file, a sharded folder, or model.safetensors.index.json on an external NVMe SSD.",
                 }),
+                "progressive_experts_dir": ("STRING", {
+                    "default": "",
+                    "advanced": True,
+                    "tooltip": "Optional LatentFlow progressive folder holding lf_experts_ternary_sharded/ (or legacy 1bit) (+ optional 2bit / 2bit_to_4bit) for 94 GB ternary or runtime router-weighted 1.60/1.80/2.0/2.25 bpw MoE.",
+                }),
+                "progressive_bpw": ([
+                    "Off",
+                    "1.60 bpw (Ternary 94GB, Fast)",
+                    "1.80 bpw (Ternary+2+4, Balanced)",
+                    "2.0 bpw (2-bit Pure, 118GB)",
+                    "2.25 bpw (2+4-bit Max Quality)",
+                ], {
+                    "default": "Off",
+                    "advanced": True,
+                    "tooltip": "Target average bits/weight for LatentFlow progressive MoE experts (requires progressive_experts_dir).",
+                }),
             },
         }
 
@@ -161,6 +177,8 @@ class MAGI2W4A8ModelLoader:
         model: str,
         swap=None,
         model_path_override: str = "",
+        progressive_experts_dir: str = "",
+        progressive_bpw: str = "Off",
     ):
         from .backend.pipeline import SwapConfig
 
@@ -172,6 +190,8 @@ class MAGI2W4A8ModelLoader:
             "model_path": model_path,
             "code_dir": code_dir,
             "swap": swap if swap is not None else SwapConfig(),
+            "progressive_experts_dir": progressive_experts_dir.strip() or None,
+            "progressive_bpw": progressive_bpw,
         },)
 
 

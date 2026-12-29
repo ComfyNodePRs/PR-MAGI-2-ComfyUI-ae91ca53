@@ -1152,6 +1152,8 @@ def sample_latents(
         total_steps=eff_steps,
         batch_size=batch_n,
         loras=model_bundle.get("loras"),
+        progressive_experts_dir=model_bundle.get("progressive_experts_dir"),
+        progressive_bpw=model_bundle.get("progressive_bpw", "Off"),
     )
 
     step_counter = [0]

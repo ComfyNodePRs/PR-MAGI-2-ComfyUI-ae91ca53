@@ -20,7 +20,9 @@
         "1",
         0
       ],
-      "model_path_override": ""
+      "model_path_override": "",
+      "progressive_experts_dir": "",
+      "progressive_bpw": "Off"
     }
   },
   "3": {

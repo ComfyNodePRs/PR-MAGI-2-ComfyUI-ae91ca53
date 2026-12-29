@@ -1054,6 +1054,8 @@ class StreamingMagi2Wrapper:
         batch_size: int = 1,
         loras: list[dict] | None = None,
         prog_full_tail_steps: int = 4,
+        progressive_experts_dir: str | Path | None = None,
+        progressive_bpw: str = "Off",
     ) -> None:
         self.model = model
         self.direct_io = bool(direct_io)
@@ -1102,6 +1104,29 @@ class StreamingMagi2Wrapper:
                         flush=True,
                     )
                     self.ram_cache_bytes = safe_cap
+
+        self._prog_reader = None
+        if progressive_experts_dir and progressive_bpw and progressive_bpw != "Off":
+            from .progressive_experts import PROGRESSIVE_BPW_PRESETS, ProgressiveExpertsReader
+
+            target_bpw = PROGRESSIVE_BPW_PRESETS.get(progressive_bpw)
+            if target_bpw is not None:
+                p_main = Path(safetensors_path)
+                non_moe_est = p_main.stat().st_size if p_main.is_file() else 0
+                if non_moe_est > 45 * (1024**3):
+                    non_moe_est = 36 * (1024**3)
+                prog_ram_gb = max(0.0, (self.ram_cache_bytes - non_moe_est) / (1024**3))
+                self._prog_reader = ProgressiveExpertsReader(
+                    experts_dir=progressive_experts_dir,
+                    device=device,
+                    target_bpw=target_bpw,
+                    ram_cache_gb=prog_ram_gb,
+                    vram_cache_gb=self.vram_cache_bytes / 2**30,
+                    direct_io=direct_io,
+                    experts_per_batch=self.experts_per_batch,
+                    token_chunk=self.token_chunk,
+                    fast_grouped_mm=self.fast_grouped_mm,
+                )
 
         self._layer_moe_vram: dict[int, dict[str, Tensor | None]] = {}
         self._layer_moe_vram_bytes = 0
@@ -1217,6 +1242,9 @@ class StreamingMagi2Wrapper:
         self._lora_map.clear()
         if hasattr(self, "_batch_head_bufs"):
             self._batch_head_bufs.clear()
+        if self._prog_reader is not None:
+            self._prog_reader.close()
+            self._prog_reader = None
         self.reader.close()
 
     def _want_prog_full(self) -> bool:
@@ -1540,11 +1568,12 @@ class StreamingMagi2Wrapper:
         # Always cache the 4 tiny dense layers (1.75 GiB total) + cache MoE non-MoE only when RAM budget >= 160 GiB.
         should_cache_non_moe = (
             self.ram_cache_bytes > 0
-            and (layer_idx in self._dense_indices or self.ram_cache_bytes >= 160 * (1024**3))
+            and (self._prog_reader is not None or layer_idx in self._dense_indices or self.ram_cache_bytes >= 160 * (1024**3))
         )
         if should_cache_non_moe:
             item_bytes = sum(_tensor_bytes(v) for v in data.values())
-            if self._layer_moe_ram_bytes + self._layer_non_moe_cache_bytes + item_bytes <= self.ram_cache_bytes:
+            reserved = self._prog_reader.ram_cache_bytes if self._prog_reader is not None else 0
+            if self._layer_moe_ram_bytes + self._layer_non_moe_cache_bytes + item_bytes <= self.ram_cache_bytes - reserved:
                 avail = _mem_available_bytes()
                 if avail is None or avail - item_bytes >= self._ram_reserve_bytes:
                     self._layer_non_moe_cache[layer_idx] = (
@@ -1742,6 +1771,51 @@ class StreamingMagi2Wrapper:
             moe = layer.mlp.moe_mlp
             if self.top_k_override is not None:
                 moe.top_k = max(1, min(int(self.top_k_override), moe.num_experts))
+            if self._prog_reader is not None:
+                prog_r = self._prog_reader
+                li_prog = layer_idx
+                moe_mod = moe
+
+                def _prog_experts(x: Tensor, probs: Tensor, ids: Tensor) -> Tensor:
+                    lH = x.shape[1]
+                    active_heads = [h for h in range(lH) if moe_mod.head_start + h < moe_mod.num_heads]
+                    if not active_heads:
+                        return torch.zeros_like(x)
+                    x_rot_by_head = [rotate_groups(x[:, h].to(torch.bfloat16), 256).contiguous() for h in active_heads]
+                    return prog_r.run_layer_experts(
+                        li=li_prog,
+                        x_rot_by_head=x_rot_by_head,
+                        probs=probs,
+                        ids=ids,
+                        active_heads=active_heads,
+                        head_start=moe_mod.head_start,
+                        num_experts=moe_mod.num_experts,
+                        top_k=moe_mod.top_k,
+                        swiglu_fn=_swiglu7_fast,
+                    ).to(x.dtype)
+
+                moe._experts = _prog_experts
+                self._prefetch_next_non_moe(layer_idx + 1)
+                mlp_mod = layer.mlp
+                if hasattr(mlp_mod, "shared_gate_up_proj") and hasattr(mlp_mod, "modality_gate_up_proj"):
+                    self._orig_mlp_forwards[layer_idx] = mlp_mod.forward
+
+                    def _make_chunked_moe_mlp_prog(m, li: int):
+                        def _chunked_moe_mlp(x: Tensor, ctx) -> Tensor:
+                            sizes = list(ctx.sizes)
+                            x_norm = m.pre_norm(x, sizes)
+                            routed = m.merge_linear(m.moe_mlp(m.split_linear(x_norm)))
+                            if self._capture_moe_this_step:
+                                need_b = routed.numel() * 2
+                                avail = _mem_available_bytes()
+                                if avail is None or avail - need_b >= 4 * (1024**3):
+                                    self._moe_out_cache[li] = routed.detach().to(device="cpu", dtype=torch.bfloat16)
+                            return self._add_shared_and_modality_ffn(m, x_norm, routed, sizes)
+
+                        return _chunked_moe_mlp
+
+                    mlp_mod.forward = _make_chunked_moe_mlp_prog(mlp_mod, layer_idx)
+                return
             gu_prefix = f"block.layers.{layer_idx}.mlp.moe_mlp.W_gate_up"
             dn_prefix = f"block.layers.{layer_idx}.mlp.moe_mlp.W_down"
             gu_marker = markers[gu_prefix]
