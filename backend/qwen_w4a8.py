@@ -92,14 +92,11 @@ class W4A8JointTextEncoder:
         from .native.text_encoder import (
             FEATURE_DIM,
             FEATURE_LAYER,
-            TRANSFORMERS_VERSION,
             JointTextEncoder,
+            check_transformers,
         )
 
-        if transformers.__version__ != TRANSFORMERS_VERSION:
-            raise RuntimeError(
-                f"the text encoder needs transformers=={TRANSFORMERS_VERSION}, found {transformers.__version__}"
-            )
+        check_transformers(transformers.__version__)
 
         self.device = torch.device(device)
         self.stream_layers = bool(stream_layers)
@@ -125,8 +122,8 @@ class W4A8JointTextEncoder:
             self.model.config.vision_config._attn_implementation = "sdpa"
 
         # Recompute non-persistent rotary buffers directly on device (not stored in safetensors)
-        self.model.language_model.rotary_emb = Qwen3_5TextRotaryEmbedding(cfg.text_config, device=self.device)
-        self.model.visual.rotary_pos_emb = Qwen3_5VisionRotaryEmbedding(cfg.vision_config, device=self.device)
+        self.model.language_model.rotary_emb = Qwen3_5TextRotaryEmbedding(cfg.text_config).to(self.device)
+        self.model.visual.rotary_pos_emb = Qwen3_5VisionRotaryEmbedding(cfg.vision_config).to(self.device)
 
         # Index keys by prefix: "model.language_model.layers.<i>.*", "model.visual.blocks.<i>.*", etc.
         self._all_keys = self.reader.keys()

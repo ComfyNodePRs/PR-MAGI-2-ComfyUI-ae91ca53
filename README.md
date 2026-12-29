@@ -22,7 +22,7 @@ Clean, low-VRAM ComfyUI custom nodes for running **Sand AI's 482B [MAGI-2](https
 - **Auto GPU detection & low-VRAM presets:** queries ComfyUI's native `comfy.model_management.get_free_memory()` and tunes VRAM cache, expert batching, FFN token chunking, and tiled decoding automatically.
 - **0.90 GiB VRAM W4A8 `Qwen3.5-27B` text encoder (+ optional native ComfyUI `CLIP` wire):** streams all 64 decoder layers via `comfy_kitchen.w4a8_int8_linear` and keeps the `int8_tensorwise` embedding table on CPU (down from `49.30 GiB` BF16; `cos = 0.9717`). Or connect ComfyUI's native **`Load CLIP`** directly to the optional `clip` input — it applies MAGI-2's chat template, `layer -3`, and `prompt_start` slicing automatically.
 - **Layer-shared Multi-Clip Batching (`batch_size = 1..16`):** reads the `256 GiB` model from SSD **once per step** and unpacks each Triton expert chunk once for all `N` videos (seeds `seed..seed+N-1`). Verified **`batch=4` at `16 GB` zero-cache: `92.1s` total (`23.0s/clip`, `3.83×/clip`), `7.86 GiB` peak VRAM (`0.00 GiB` extra), `v_cos = 0.999590`, `a_cos = 0.999123`**. Pick any clip in Decode via `clip_index`.
-- **Native ComfyUI `SAMPLER` & `SIGMAS` support:** choose from **17 native ComfyUI samplers** and **9 schedulers** (`magi2_shifted` default with `video_shift=7.0`, `audio_shift=3.0`), or wire any ComfyUI `SAMPLER` / `SIGMAS` node directly into `MAGI-2 W4A8 · Sampler` (`euler` parity vs official loop: `v_max_diff = 0.00e+00`, `a_max_diff = 1.79e-07`).
+- **Native ComfyUI `SAMPLER` & `SIGMAS` support:** choose from **17 native ComfyUI samplers** and **9 schedulers** (`magi2_shifted` default with `video_shift=7.0`, `audio_shift=3.0`), or wire any ComfyUI `SAMPLER` / `SIGMAS` node directly into `MAGI-2 · Sampler` (`euler` parity vs official loop: `v_max_diff = 0.00e+00`, `a_max_diff = 1.79e-07`).
 - **Audio/Text `W4A16` outlier protection + Audio-Guarded First-Block Cache (`cache_mode`):** inspired by SGLang Diffusion Day-0 findings, the `<0.3%` audio/text tokens carrying `~35×` outliers run in exact `W4A16`/`BF16` inside dense/QKV/O/shared layers (`cos = 0.99738`, zero INT8 clipping), and First-Block Residual Cache measures video and audio drift separately (ignoring text/padding) while keeping `warmup=3` exact so speech stays crisp. **`Fast (1.5x)`** cuts full 16-step 32 GB VRAM renders from **`29.0 min` → `11.5 min` (`2.5×` faster)** (`audio_env_corr = 0.9961`). **`Turbo (1.9x)`** runs in **`8.1 min` denoise** (96 GB cached) with **`28.20 dB PSNR`, `0.8729 SSIM`, `0.9838` audio corr** — beating exact `Euler-10` (`25.57 dB`, `0.8192 SSIM`) by **`+2.63 dB`** for the exact same 10 full SSD reads!
 - **Zero-copy 12-thread direct NVMe streaming (Linux `O_DIRECT` + Windows `FILE_FLAG_NO_BUFFERING`):** bypasses OS page-cache thrashing using a single unified barrier per MoE head (`5.10 GiB/s` real streaming, `torch.equal=True`), per-thread Win32 unbuffered handles on Windows (zero C++ build needed, 4096-byte aligned), CUDA Event ping-pong sync, dense-layer RAM caching, cross-layer head-0 lookahead prefetch, and exact-size `mmap + MADV_HUGEPAGE + cudaHostRegister` pinned host allocation on Linux (eliminating PyTorch 2.x power-of-2 pinned RAM over-allocation; slice-safe `weakref.finalize` cleanup) — with automatic fallback if unsupported.
 - **Chunked FP32 `HyperConnection` (`pre`/`post`, `4096`-token slices):** bit-exact (`max_diff = 0.0`) token-wise chunking cuts transient activation VRAM by **`~5–11.5 GiB`** on long (`12s`) and `720p` clips without changing a single output bit.
@@ -37,17 +37,17 @@ Clean, low-VRAM ComfyUI custom nodes for running **Sand AI's 482B [MAGI-2](https
 
 | Node | Category | Purpose |
 | --- | --- | --- |
-| **`MAGI-2 W4A8 · Memory & Swap`** | `MAGI-2/loading` | GPU preset (`Auto (Detect GPU)`, `8-12 GB`, `16 GB`, `24 GB`, `32 GB`, `Manual`), expert batching, token chunk, prefetch, `O_DIRECT` toggle, RAM/VRAM cache |
-| **`MAGI-2 W4A8 · Load Model`** | `MAGI-2/loading` | Auto-discovers single `.safetensors` or `w4a8_sharded/` under `models/diffusion_models` (or legacy `models/magi2`, plus optional external NVMe override) |
-| **`MAGI-2 W4A8 · Text Encode`** | `MAGI-2` | Prompt encoding via built-in W4A8 `Qwen3.5-27B` (`0.90 GiB` VRAM, also supports R2V `references`) OR optional native ComfyUI **`Load CLIP`** wire (`clip`); auto-converts `@ImageN/@VideoN/@AudioN` tags (when `references` is connected) and official Enhancer JSON → Markdown |
-| **`MAGI-2 W4A8 · Prompt Formatter`** | `MAGI-2` | Optional helper node (pure Python, zero VRAM): converts Prompt Guide `@tags` to MAGI-2 slot labels, renders official Enhancer JSON captions to exact MAGI-2 Markdown, or combines 3-part prose blocks into a `STRING` |
-| **`MAGI-2 W4A8 · Prompt Batch`** | `MAGI-2` | Stack **1..16 distinct prompts** (split by `---`, blank line, or newline) into one `MAGI2_COND` (supports chaining via `cond_append` and optional native `CLIP`) — generates all prompts in **1 SSD pass!** |
-| **`MAGI-2 W4A8 · Reference Media (R2V)`** | `MAGI-2` | Add reference image, video (optionally with its own audio track), or standalone audio in chain order (`ref_1`, `ref_2`, ... / `figure_1`, `video_1`, `audio_1`) |
-| **`MAGI-2 W4A8 · Encode References (R2V)`** | `MAGI-2` | Encode chained R2V references via `Wan2.2_VAE.pth` (images/videos) and `EAR_VAE` (audio, 44.1 kHz) for `Sampler` |
-| **`MAGI-2 W4A8 · Encode First Frame`** | `MAGI-2` | Image-to-Video opening frame encoder using `Wan2.2_VAE.pth` |
-| **`MAGI-2 W4A8 · Sampler`** | `MAGI-2` | Joint video + stereo audio sampling with Triton grouped MoE, multi-prompt & `batch_size` (1..16 total clips), `cache_mode` (`Off` / `Fast` / `Turbo`), `attention_backend` (`Default` / `Flash H8` / `SageAttention` / `Sol Sparse`), 17 samplers / 9 schedulers + optional native **`SAMPLER`** & **`SIGMAS`** wires |
-| **`MAGI-2 W4A8 · Decode Video & Audio`** | `MAGI-2` | Tiled OOM-safe `TurboVAED` + `EAR_VAE` (`clip_index` for batches) outputting `(IMAGE, AUDIO, FLOAT fps)` straight into `CreateVideo` → `SaveVideo` |
-| **`MAGI-2 W4A8 · Decode Batch (All Clips)`** | `MAGI-2` | Decodes **every clip** from a multi-prompt or `batch_size > 1` run (loads `TurboVAED` & `EAR_VAE` once) and outputs ComfyUI lists straight into ONE `CreateVideo` → `SaveVideo` |
+| **`MAGI-2 · Memory & Swap`** | `MAGI-2/loading` | GPU preset (`Auto (Detect GPU)`, `8-12 GB`, `16 GB`, `24 GB`, `32 GB`, `Manual`), expert batching, token chunk, prefetch, `O_DIRECT` toggle, RAM/VRAM cache |
+| **`MAGI-2 · Load Model`** | `MAGI-2/loading` | Auto-discovers single `.safetensors` or `w4a8_sharded/` under `models/diffusion_models` (or legacy `models/magi2`, plus optional external NVMe override) |
+| **`MAGI-2 · Text Encode`** | `MAGI-2` | Prompt encoding via built-in W4A8 `Qwen3.5-27B` (`0.90 GiB` VRAM, also supports R2V `references`) OR optional native ComfyUI **`Load CLIP`** wire (`clip`); auto-converts `@ImageN/@VideoN/@AudioN` tags (when `references` is connected) and official Enhancer JSON → Markdown |
+| **`MAGI-2 · Prompt Formatter`** | `MAGI-2` | Optional helper node (pure Python, zero VRAM): converts Prompt Guide `@tags` to MAGI-2 slot labels, renders official Enhancer JSON captions to exact MAGI-2 Markdown, or combines 3-part prose blocks into a `STRING` |
+| **`MAGI-2 · Prompt Batch`** | `MAGI-2` | Stack **1..16 distinct prompts** (split by `---`, blank line, or newline) into one `MAGI2_COND` (supports chaining via `cond_append` and optional native `CLIP`) — generates all prompts in **1 SSD pass!** |
+| **`MAGI-2 · Reference Media (R2V)`** | `MAGI-2` | Add reference image, video (optionally with its own audio track), or standalone audio in chain order (`ref_1`, `ref_2`, ... / `figure_1`, `video_1`, `audio_1`) |
+| **`MAGI-2 · Encode References (R2V)`** | `MAGI-2` | Encode chained R2V references via `Wan2.2_VAE.pth` (images/videos) and `EAR_VAE` (audio, 44.1 kHz) for `Sampler` |
+| **`MAGI-2 · Encode First Frame`** | `MAGI-2` | Image-to-Video opening frame encoder using `Wan2.2_VAE.pth` |
+| **`MAGI-2 · Sampler`** | `MAGI-2` | Joint video + stereo audio sampling with Triton grouped MoE, multi-prompt & `batch_size` (1..16 total clips), `cache_mode` (`Off` / `Fast` / `Turbo`), `attention_backend` (`Default` / `Flash H8` / `SageAttention` / `Sol Sparse`), 17 samplers / 9 schedulers + optional native **`SAMPLER`** & **`SIGMAS`** wires |
+| **`MAGI-2 · Decode Video & Audio`** | `MAGI-2` | Tiled OOM-safe `TurboVAED` + `EAR_VAE` (`clip_index` for batches) outputting `(IMAGE, AUDIO, FLOAT fps)` straight into `CreateVideo` → `SaveVideo` |
+| **`MAGI-2 · Decode Batch (All Clips)`** | `MAGI-2` | Decodes **every clip** from a multi-prompt or `batch_size > 1` run (loads `TurboVAED` & `EAR_VAE` once) and outputs ComfyUI lists straight into ONE `CreateVideo` → `SaveVideo` |
 
 ---
 
@@ -114,7 +114,7 @@ Drag and drop any UI workflow directly onto ComfyUI:
 - **Image-to-Video (Low VRAM):** [`examples/i2v_low_vram.json`](examples/i2v_low_vram.json) · [API](examples/i2v_low_vram_api.json)
 - **Reference-to-Video / R2V (Image, Video & Audio Refs):** [`examples/r2v_low_vram.json`](examples/r2v_low_vram.json) · [API](examples/r2v_low_vram_api.json)
 
-> **R2V prompt syntax ([Official Prompt Guide](https://sand.ai/resource/magi-2-prompt-guide/)):** **`MAGI-2 W4A8 · Reference Media (R2V)`** accepts **1–4 `LoadImage` wires** (`image`..`image_4`), native **`LoadVideo` (`VIDEO`)**, and **`LoadAudio` (`AUDIO`)** (or file paths), and chains via `prev_refs` up to MAGI-2's official limits (**50 images, 10 videos, 10 standalone audios**). Connect the output to **both** `Text Encode` (`references`) and `Encode References` (`references`). See the Prompting Guide section below for exact tag mapping and auto-conversion.
+> **R2V prompt syntax ([Official Prompt Guide](https://sand.ai/resource/magi-2-prompt-guide/)):** **`MAGI-2 · Reference Media (R2V)`** accepts **1–4 `LoadImage` wires** (`image`..`image_4`), native **`LoadVideo` (`VIDEO`)**, and **`LoadAudio` (`AUDIO`)** (or file paths), and chains via `prev_refs` up to MAGI-2's official limits (**50 images, 10 videos, 10 standalone audios**). Connect the output to **both** `Text Encode` (`references`) and `Encode References` (`references`). See the Prompting Guide section below for exact tag mapping and auto-conversion.
 
 ---
 
@@ -129,7 +129,7 @@ Drag and drop any UI workflow directly onto ComfyUI:
    - **Chronological Action & Camera:** time-ordered beats that match your `seconds` value (avoid packing 15s of story into a 5s clip).
    - **Synchronized Audio:** spoken dialogue in quotes (`says "..."`), foley/SFX, ambience, or `"No music or speech."` for clean ambience.
 2. **Official Enhancer JSON → Exact Markdown (auto-converted):** paste a JSON object matching the official T2V (`global_layer` + `dynamic_layer`) or I2V (`global_caption` + `shot_timeline`) schema directly into **`Text Encode`**, **`Prompt Batch`**, or **`Prompt Formatter`** — it is automatically rendered to MAGI-2's exact Markdown (`pe_markdown.py` parity).
-3. **R2V Slot Labels (`@tags` auto-converted):** inside `Qwen3.5-27B`, MAGI-2 registers each reference as `ref_N / figure_N`, `ref_N / video_N`, or `ref_N / audio_N`. When `references` is connected to **`MAGI-2 W4A8 · Text Encode`**, Prompt Guide tags are **automatically converted** (email-safe — e.g. `test@Image1.com` is untouched):
+3. **R2V Slot Labels (`@tags` auto-converted):** inside `Qwen3.5-27B`, MAGI-2 registers each reference as `ref_N / figure_N`, `ref_N / video_N`, or `ref_N / audio_N`. When `references` is connected to **`MAGI-2 · Text Encode`**, Prompt Guide tags are **automatically converted** (email-safe — e.g. `test@Image1.com` is untouched):
 
 | Prompt Guide Tag | Converted Inside `Text Encode` (R2V) | Meaning |
 | --- | --- | --- |
@@ -138,7 +138,7 @@ Drag and drop any UI workflow directly onto ComfyUI:
 | `@Audio1`, `@Audio2`, ... | `audio_1`, `audio_2`, ... | N-th reference audio |
 | `@Ref1`, `@Ref2`, ... | `ref_1`, `ref_2`, ... | Global reference slot across all modalities |
 
-Want to preview or build the converted string before encoding? Drop in **`MAGI-2 W4A8 · Prompt Formatter`** (zero VRAM, pure Python) and wire its `prompt` `STRING` output into `Text Encode` or `Prompt Batch`.
+Want to preview or build the converted string before encoding? Drop in **`MAGI-2 · Prompt Formatter`** (zero VRAM, pure Python) and wire its `prompt` `STRING` output into `Text Encode` or `Prompt Batch`.
 
 ### Quick Examples
 
@@ -253,9 +253,9 @@ hf download Wan-AI/Wan2.2-TI2V-5B Wan2.2_VAE.pth --local-dir ComfyUI/models/vae
 | `Wan2.2_VAE.pth` | `Wan-AI/Wan2.2-TI2V-5B` | `ComfyUI/models/vae/Wan2.2_VAE.pth` | `models/magi2/` | `~1.4 GB` | I2V only |
 
 ### How to Select a Sharded Folder or External NVMe Path
-- **Auto-dropdown:** place `w4a8_sharded/` inside `ComfyUI/models/diffusion_models/` (or legacy `models/magi2/`), restart ComfyUI, and select **`w4a8_sharded`** in `MAGI-2 W4A8 · Load Model`.
+- **Auto-dropdown:** place `w4a8_sharded/` inside `ComfyUI/models/diffusion_models/` (or legacy `models/magi2/`), restart ComfyUI, and select **`w4a8_sharded`** in `MAGI-2 · Load Model`.
 - **External NVMe (`model_path_override`):** paste the folder path (e.g. `D:/magi2/w4a8_sharded` or `/mnt/nvme/magi2/w4a8_sharded`), the `model.safetensors.index.json` path, or the single `.safetensors` path. `audio_latent_stats.safetensors` is auto-detected both inside `w4a8_sharded/` and in its parent folder.
-- **Using ComfyUI's native `Load CLIP`:** put `qwen3.5_27b_w4a8_int.safetensors` in `ComfyUI/models/text_encoders/`, load it with native `Load CLIP` (ComfyUI auto-detects `Qwen3.5-27B` and uses its built-in tokenizer), and plug `CLIP` into the optional `clip` input of `MAGI-2 W4A8 · Text Encode` or `MAGI-2 W4A8 · Prompt Batch`. Leave `clip` unconnected to use the built-in `0.90 GiB` VRAM streaming loader.
+- **Using ComfyUI's native `Load CLIP`:** put `qwen3.5_27b_w4a8_int.safetensors` in `ComfyUI/models/text_encoders/`, load it with native `Load CLIP` (ComfyUI auto-detects `Qwen3.5-27B` and uses its built-in tokenizer), and plug `CLIP` into the optional `clip` input of `MAGI-2 · Text Encode` or `MAGI-2 · Prompt Batch`. Leave `clip` unconnected to use the built-in `0.90 GiB` VRAM streaming loader.
 
 ---
 

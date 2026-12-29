@@ -191,7 +191,7 @@ def main() -> int:
         selected = "qtip_2bit_sharded" if args.format == "sharded" else "magi2_qtip_2bit.safetensors"
     else:
         selected = "w4a8_sharded" if args.format == "sharded" else "magi2_w4a8_int.safetensors"
-    print("\n[DONE] Ready! In ComfyUI -> 'MAGI-2 W4A8 · Load Model':")
+    print("\n[DONE] Ready! In ComfyUI -> 'MAGI-2 · Load Model':")
     if standard_layout:
         print(f"  - Restart ComfyUI and select: {selected}")
     else:

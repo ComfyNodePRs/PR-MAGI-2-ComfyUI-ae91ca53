@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 DEFAULTS = {
-    "model": "magi2_w4a8_int.safetensors",
+    "model": "qtip_2bit_sharded",
     "text_encoder": "qwen3.5_27b_w4a8_int.safetensors",
     "video_decoder": "turbo_vae",
     "audio_decoder": "ear_vae",

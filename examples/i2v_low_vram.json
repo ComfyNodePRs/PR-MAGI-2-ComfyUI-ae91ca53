@@ -27,7 +27,7 @@
           ]
         }
       ],
-      "title": "MAGI-2 W4A8 · Memory & Swap",
+      "title": "MAGI-2 · Memory & Swap",
       "properties": {
         "Node name for S&R": "MAGI2W4A8BlockSwap"
       },
@@ -76,12 +76,12 @@
           ]
         }
       ],
-      "title": "MAGI-2 W4A8 · Load Model",
+      "title": "MAGI-2 · Load Model",
       "properties": {
         "Node name for S&R": "MAGI2W4A8ModelLoader"
       },
       "widgets_values": [
-        "magi2_w4a8_int.safetensors",
+        "qtip_2bit_sharded",
         ""
       ],
       "color": "#22384c",
@@ -125,7 +125,7 @@
           ]
         }
       ],
-      "title": "MAGI-2 W4A8 · Text Encode (0.9 GB)",
+      "title": "MAGI-2 · Text Encode (0.9 GB)",
       "properties": {
         "Node name for S&R": "MAGI2W4A8TextEncode"
       },
@@ -207,7 +207,7 @@
           ]
         }
       ],
-      "title": "MAGI-2 W4A8 · Encode First Frame",
+      "title": "MAGI-2 · Encode First Frame",
       "properties": {
         "Node name for S&R": "MAGI2W4A8EncodeFrame"
       },
@@ -279,7 +279,7 @@
           ]
         }
       ],
-      "title": "MAGI-2 W4A8 · Sampler (Triton MoE)",
+      "title": "MAGI-2 · Sampler (Triton MoE)",
       "properties": {
         "Node name for S&R": "MAGI2W4A8Sampler"
       },
@@ -352,7 +352,7 @@
           ]
         }
       ],
-      "title": "MAGI-2 W4A8 · Decode Video & Audio",
+      "title": "MAGI-2 · Decode Video & Audio",
       "properties": {
         "Node name for S&R": "MAGI2W4A8Decode"
       },
@@ -530,7 +530,7 @@
   ],
   "groups": [
     {
-      "title": "MAGI-2 W4A8 Low-VRAM Image-to-Video + Stereo Audio (Auto GPU Preset)",
+      "title": "MAGI-2 Low-VRAM Image-to-Video + Stereo Audio (Auto GPU Preset)",
       "bounding": [
         20,
         20,

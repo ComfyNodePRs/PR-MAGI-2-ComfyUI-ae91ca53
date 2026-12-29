@@ -27,7 +27,7 @@
           ]
         }
       ],
-      "title": "MAGI-2 W4A8 · Memory & Swap",
+      "title": "MAGI-2 · Memory & Swap",
       "properties": {
         "Node name for S&R": "MAGI2W4A8BlockSwap"
       },
@@ -76,12 +76,12 @@
           ]
         }
       ],
-      "title": "MAGI-2 W4A8 · Load Model",
+      "title": "MAGI-2 · Load Model",
       "properties": {
         "Node name for S&R": "MAGI2W4A8ModelLoader"
       },
       "widgets_values": [
-        "magi2_w4a8_int.safetensors",
+        "qtip_2bit_sharded",
         ""
       ],
       "color": "#22384c",
@@ -125,7 +125,7 @@
           ]
         }
       ],
-      "title": "MAGI-2 W4A8 · Prompt Batch (1 SSD pass!)",
+      "title": "MAGI-2 · Prompt Batch (1 SSD pass!)",
       "properties": {
         "Node name for S&R": "MAGI2W4A8PromptBatch"
       },
@@ -198,7 +198,7 @@
           ]
         }
       ],
-      "title": "MAGI-2 W4A8 · Sampler (Shared SSD Batch)",
+      "title": "MAGI-2 · Sampler (Shared SSD Batch)",
       "properties": {
         "Node name for S&R": "MAGI2W4A8Sampler"
       },
@@ -271,7 +271,7 @@
           ]
         }
       ],
-      "title": "MAGI-2 W4A8 · Decode Batch (All Clips)",
+      "title": "MAGI-2 · Decode Batch (All Clips)",
       "properties": {
         "Node name for S&R": "MAGI2W4A8DecodeBatch"
       },

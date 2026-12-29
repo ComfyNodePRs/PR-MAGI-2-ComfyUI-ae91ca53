@@ -137,6 +137,7 @@ class MAGI2W4A8ModelLoader:
                 }),
                 "model_path_override": ("STRING", {
                     "default": "",
+                    "advanced": True,
                     "tooltip": "Optional direct path to a single .safetensors file, a w4a8_sharded/ folder, or model.safetensors.index.json on an external NVMe SSD.",
                 }),
             },
@@ -199,10 +200,11 @@ class MAGI2W4A8TextEncode:
                     "tooltip": "Optional native ComfyUI Load CLIP wire (load qwen3.5_27b_w4a8_int.safetensors from models/text_encoders/). Applies MAGI-2's chat template, layer -3, and prompt slicing automatically. Leave unconnected to use the built-in 0.90 GiB VRAM streaming loader.",
                 }),
                 "references": ("MAGI2_REF_SPEC", {
-                    "tooltip": "Optional R2V reference media chain from MAGI-2 W4A8 · Reference Media (R2V). Automatically converts @ImageN/@FigureN/@VideoN/@AudioN/@RefN tags to MAGI-2 slot labels. Requires the built-in W4A8 Qwen3.5-27B encoder (leave clip unconnected).",
+                    "tooltip": "Optional R2V reference media chain from MAGI-2 · Reference Media (R2V). Automatically converts @ImageN/@FigureN/@VideoN/@AudioN/@RefN tags to MAGI-2 slot labels. Requires the built-in W4A8 Qwen3.5-27B encoder (leave clip unconnected).",
                 }),
                 "tokenizer_dir": ("STRING", {
                     "default": "",
+                    "advanced": True,
                     "tooltip": "Optional path to Qwen3.5-27B config/tokenizer JSON folder. Leave empty to auto-detect.",
                 }),
             },
@@ -359,7 +361,7 @@ class MAGI2W4A8Sampler:
                     "tooltip": "Default keeps native attention. Flash H8 reduces temporary VRAM. SageAttention 2 and experimental Comfy Kitchen Sol Sparse approximate attention and may alter motion or audio.",
                 }),
                 "ref_latents": ("MAGI2_REF_LATENTS", {
-                    "tooltip": "Optional encoded R2V references from MAGI-2 W4A8 · Encode References (R2V).",
+                    "tooltip": "Optional encoded R2V references from MAGI-2 · Encode References (R2V).",
                 }),
                 "save_resume_checkpoint": ("BOOLEAN", {
                     "default": False,
@@ -461,6 +463,7 @@ class MAGI2W4A8Decode:
             "optional": {
                 "audio_stats_override": ("STRING", {
                     "default": "",
+                    "advanced": True,
                     "tooltip": "Optional path to audio_latent_stats.safetensors. Leave empty to auto-detect.",
                 }),
                 "clip_index": ("INT", {
@@ -526,6 +529,7 @@ class MAGI2W4A8PromptBatch:
                 }),
                 "tokenizer_dir": ("STRING", {
                     "default": "",
+                    "advanced": True,
                     "tooltip": "Optional path to Qwen3.5-27B config/tokenizer JSON folder. Leave empty to auto-detect.",
                 }),
             },
@@ -581,6 +585,7 @@ class MAGI2W4A8DecodeBatch:
             "optional": {
                 "audio_stats_override": ("STRING", {
                     "default": "",
+                    "advanced": True,
                     "tooltip": "Optional path to audio_latent_stats.safetensors. Leave empty to auto-detect.",
                 }),
             },
@@ -693,7 +698,7 @@ class MAGI2W4A8EncodeReferences:
     RETURN_TYPES = ("MAGI2_REF_LATENTS",)
     RETURN_NAMES = ("ref_latents",)
     FUNCTION = "encode"
-    DESCRIPTION = "Encode chained R2V references (images/videos via Wan2.2 VAE, audio via EAR_VAE 44.1 kHz) for MAGI-2 W4A8 · Sampler."
+    DESCRIPTION = "Encode chained R2V references (images/videos via Wan2.2 VAE, audio via EAR_VAE 44.1 kHz) for MAGI-2 · Sampler."
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -710,6 +715,7 @@ class MAGI2W4A8EncodeReferences:
             "optional": {
                 "audio_stats_override": ("STRING", {
                     "default": "",
+                    "advanced": True,
                     "tooltip": "Optional path to audio_latent_stats.safetensors. Leave empty to auto-detect.",
                 }),
             },
@@ -832,6 +838,7 @@ class MAGI2W4A8LoadLoRA:
             "optional": {
                 "lora_path_override": ("STRING", {
                     "default": "",
+                    "advanced": True,
                     "tooltip": "Optional direct path to a LoRA .safetensors file outside ComfyUI's models/loras folder.",
                 }),
             },
@@ -845,18 +852,18 @@ class MAGI2W4A8LoadLoRA:
 
 
 _REGISTRY = [
-    (MAGI2W4A8BlockSwap, "MAGI-2 W4A8 · Memory & Swap"),
-    (MAGI2W4A8ModelLoader, "MAGI-2 W4A8 · Load Model"),
-    (MAGI2W4A8LoadLoRA, "MAGI-2 W4A8 · Load LoRA"),
-    (MAGI2W4A8TextEncode, "MAGI-2 W4A8 · Text Encode"),
-    (MAGI2W4A8PromptFormat, "MAGI-2 W4A8 · Prompt Formatter"),
-    (MAGI2W4A8PromptBatch, "MAGI-2 W4A8 · Prompt Batch"),
-    (MAGI2W4A8ReferenceMedia, "MAGI-2 W4A8 · Reference Media (R2V)"),
-    (MAGI2W4A8EncodeReferences, "MAGI-2 W4A8 · Encode References (R2V)"),
-    (MAGI2W4A8EncodeFrame, "MAGI-2 W4A8 · Encode First Frame"),
-    (MAGI2W4A8Sampler, "MAGI-2 W4A8 · Sampler"),
-    (MAGI2W4A8Decode, "MAGI-2 W4A8 · Decode Video & Audio"),
-    (MAGI2W4A8DecodeBatch, "MAGI-2 W4A8 · Decode Batch (All Clips)"),
+    (MAGI2W4A8BlockSwap, "MAGI-2 · Memory & Swap"),
+    (MAGI2W4A8ModelLoader, "MAGI-2 · Load Model"),
+    (MAGI2W4A8LoadLoRA, "MAGI-2 · Load LoRA"),
+    (MAGI2W4A8TextEncode, "MAGI-2 · Text Encode"),
+    (MAGI2W4A8PromptFormat, "MAGI-2 · Prompt Formatter"),
+    (MAGI2W4A8PromptBatch, "MAGI-2 · Prompt Batch"),
+    (MAGI2W4A8ReferenceMedia, "MAGI-2 · Reference Media (R2V)"),
+    (MAGI2W4A8EncodeReferences, "MAGI-2 · Encode References (R2V)"),
+    (MAGI2W4A8EncodeFrame, "MAGI-2 · Encode First Frame"),
+    (MAGI2W4A8Sampler, "MAGI-2 · Sampler"),
+    (MAGI2W4A8Decode, "MAGI-2 · Decode Video & Audio"),
+    (MAGI2W4A8DecodeBatch, "MAGI-2 · Decode Batch (All Clips)"),
 ]
 
 NODE_CLASS_MAPPINGS = {cls.__name__: cls for cls, _ in _REGISTRY}

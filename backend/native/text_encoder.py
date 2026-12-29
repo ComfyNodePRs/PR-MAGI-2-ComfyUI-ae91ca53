@@ -19,6 +19,7 @@ text placeholder, the waveform reaches the DiT through the audio VAE.
 from __future__ import annotations
 
 import math
+import re
 import subprocess
 from typing import Any
 
@@ -39,10 +40,20 @@ AUDIO_PLACEHOLDER = "[音频素材]"
 # Qwen samples reference videos at 2 fps, at most 768 frames.
 QWEN_VIDEO_FPS = 2.0
 QWEN_MAX_VIDEO_FRAMES = 768
-TRANSFORMERS_VERSION = "5.17.0"
+MIN_TRANSFORMERS = (5, 17)
 MAX_PROMPT_TOKENS = 16384
 FEATURE_LAYER = 61  # hidden_states[-3] of the 64 decoder layers
 FEATURE_DIM = 5120
+
+
+def check_transformers(version: str) -> None:
+    """Qwen3.5 needs at least this release. Newer releases are accepted, so nobody has to downgrade ComfyUI."""
+    found = tuple(int(n) for n in re.findall(r"\d+", version)[:2])
+    if found < MIN_TRANSFORMERS:
+        raise RuntimeError(
+            f"the MAGI-2 text encoder needs transformers {'.'.join(map(str, MIN_TRANSFORMERS))} or newer, "
+            f"found {version}. Update with: pip install -U transformers"
+        )
 
 
 def _size_value(size, name: str) -> int:
@@ -102,12 +113,7 @@ class JointTextEncoder:
         import transformers
         from transformers import AutoProcessor, Qwen3_5Model
 
-        # Other versions run without error but build different inputs (chat template, video sampling), so the
-        # features, and with them the generations, quietly change.
-        if transformers.__version__ != TRANSFORMERS_VERSION:
-            raise RuntimeError(
-                f"the text encoder needs transformers=={TRANSFORMERS_VERSION}, found {transformers.__version__}"
-            )
+        check_transformers(transformers.__version__)
         self.device, self.offload = device, offload
         self.processor = AutoProcessor.from_pretrained(model_path, local_files_only=True)
         self.model = Qwen3_5Model.from_pretrained(

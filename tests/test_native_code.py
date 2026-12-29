@@ -40,3 +40,16 @@ def test_old_code_folder_is_not_used_as_model(tmp_path):
     (old / "magi2.py").write_text("")
     assert drop_old_code_dir(str(tmp_path / "MAGI-2")) == ""
     assert drop_old_code_dir("/models/magi2.safetensors") == "/models/magi2.safetensors"
+
+
+def test_newer_packages_are_accepted():
+    import pytest
+
+    from backend.native.text_encoder import check_transformers
+
+    for version in ("5.17.0", "5.19.0", "5.20.0.dev0", "6.0.0"):
+        check_transformers(version)
+    with pytest.raises(RuntimeError, match="or newer"):
+        check_transformers("4.57.1")
+    for name in ("requirements.txt", "pyproject.toml"):
+        assert not re.search(r"[a-z\]]==\d", (ROOT / name).read_text(encoding="utf-8")), name

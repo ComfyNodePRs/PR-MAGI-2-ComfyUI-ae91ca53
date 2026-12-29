@@ -15,7 +15,7 @@
   "2": {
     "class_type": "MAGI2W4A8ModelLoader",
     "inputs": {
-      "model": "magi2_w4a8_int.safetensors",
+      "model": "qtip_2bit_sharded",
       "swap": [
         "1",
         0
