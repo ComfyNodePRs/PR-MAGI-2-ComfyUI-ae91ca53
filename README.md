@@ -12,7 +12,7 @@ Clean, low-VRAM ComfyUI custom nodes for running **Sand AI's 482B [MAGI-2](https
 > We are actively quantizing a brand-new, **100% self-produced progressive `1 / 2 / 4-bit`** release directly from `sand-ai/MAGI-2` using **per-expert Empirical Bayes Hessian GPTQ**, **pure-register Triton GPU unpack kernels**, and a **high-precision 4% non-MoE backbone (`BF16` & `W6A8`)**:
 > - **Ultra-light `1-bit` (~65 GiB)** for fast consumer-PC runs (fits comfortably in 64–128 GB RAM).
 > - **Dynamic router-weighted `1.0 / 1.40 / 1.58 / 2.25 bpw`** combining `1-bit`, `2-bit`, and `+2-bit → 4-bit` planes at runtime (cutting Layer-02 2-bit output error nearly in half vs our earlier uniform 2-bit QTIP: `32.5% → 19.6%`, and down to `7.85%` on 4-bit experts).
-> - Full weights, updated ComfyUI nodes, and side-by-side audio-video comparisons coming shortly!
+> - Full weights, updated ComfyUI nodes, and side-by-side audio-video comparisons coming shortly! If you haven't started downloading the larger checkpoints yet — especially on slower connections — it may be worth waiting for this release!
 
 ---
 
