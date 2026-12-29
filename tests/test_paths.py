@@ -73,3 +73,20 @@ def test_lora_list_names_no_missing_file(root):
     assert not any(name.endswith(".safetensors") for name in paths.choices_for("lora"))
     (root / "mine.safetensors").touch()
     assert paths.choices_for("lora") == ["mine.safetensors"]
+
+
+def test_refused_pinned_memory_uses_normal_ram(monkeypatch):
+    import torch
+
+    spec = importlib.util.spec_from_file_location("magi2_pread", Path(paths.__file__).with_name("pread_safetensors.py"))
+    pread = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pread)
+    real = torch.empty
+
+    def limited(*args, pin_memory=False, **kwargs):
+        if pin_memory:
+            raise RuntimeError("CUDA error: out of memory")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(torch, "empty", limited)
+    assert pread._empty_pinned((4, 2), torch.uint8, True).shape == (4, 2)

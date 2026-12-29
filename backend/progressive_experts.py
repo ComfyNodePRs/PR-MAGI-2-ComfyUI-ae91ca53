@@ -448,7 +448,18 @@ class ProgressiveExpertsReader:
             f"{b}.W_down.codes_{sfx}", f"{b}.W_down.s_rel_{sfx}", f"{b}.W_down.s_channel_{sfx}",
         )
 
-    def _load_plane_cached(self, reader: PreadSafetensors, cache: dict[int, dict[str, Tensor]], li: int, sfx: str) -> dict[str, Tensor] | None:
+    def _reserve_read_buffers(self, reader: PreadSafetensors, ks: tuple[str, ...], sfx: str, num_experts: int) -> None:
+        """Pin the disk buffers before the RAM cache can use up the memory the system lets us pin."""
+        if self.device.type != "cuda" or not reader.has_direct_io or num_experts <= 0 or (sfx, 0) in self._abufs:
+            return
+        for slot in (0, 1):
+            bufs = self._abufs[(sfx, slot)] = [AlignedPinnedBuffer(pin_memory=True) for _ in ks]
+            for k, buf in zip(ks, bufs):
+                info = reader.tensor_info(k)
+                begin, end = info["data_offsets"]
+                buf.ensure((end - begin) // info["shape"][0] * num_experts + 8192)
+
+    def _load_plane_cached(self, reader: PreadSafetensors, cache: dict[int, dict[str, Tensor]], li: int, sfx: str, num_experts: int = 0) -> dict[str, Tensor] | None:
         if li in cache:
             return cache[li]
         # Cache the complete base first. Residual experts change with routing.
@@ -462,10 +473,12 @@ class ProgressiveExpertsReader:
             self._gpu_used += size
             return cache[li]
         if self._cache_used + size <= self.ram_cache_bytes:
+            self._reserve_read_buffers(reader, ks, sfx, num_experts)
             packed: dict[str, Tensor] = {}
             for k in ks:
                 if self.device.type == "cuda" and reader.has_direct_io:
-                    packed[k] = reader.read_tensor_direct(k)
+                    # Pinned: copies from pageable RAM are several times slower and block the CPU.
+                    packed[k] = reader.read_tensor_direct(k, aligned_buf=AlignedPinnedBuffer(pin_memory=True))
                 else:
                     t = reader.read_tensor(k, "cpu")
                     if self.device.type == "cuda":
@@ -548,8 +561,16 @@ class ProgressiveExpertsReader:
             return t[local_ids[0] : local_ids[-1] + 1] if is_cont else t.index_select(0, idx_t)
 
         if copy_stream is not None and src_dev.type == "cpu" and self.device.type == "cuda":
+            lo, hi = local_ids[0], local_ids[-1] + 1
             with torch.cuda.stream(copy_stream):
-                return tuple(_gather(h_pack[k]).to(self.device, non_blocking=h_pack[k].is_pinned()) for k in ks)
+                if min(local_ids) == lo and max(local_ids) == hi - 1 and 2 * len(local_ids) >= hi - lo:
+                    # Copy the whole span and pick the rows on the GPU: a CPU gather lands in pageable memory.
+                    span = [h_pack[k][lo:hi].to(self.device, non_blocking=h_pack[k].is_pinned()) for k in ks]
+                    if is_cont:
+                        return tuple(span)
+                    rows = torch.tensor([e - lo for e in local_ids], dtype=torch.long, device=self.device)
+                    return tuple(t.index_select(0, rows) for t in span)
+                return tuple(_gather(h_pack[k]).to(self.device, non_blocking=False) for k in ks)
         return tuple(_gather(h_pack[k]).to(self.device) for k in ks)
 
     def _record_slot_event(self, sfx: str, slot: int) -> None:
@@ -582,12 +603,12 @@ class ProgressiveExpertsReader:
 
         if self.target_bpw >= 1.99:
             c1 = None
-            c2 = self._load_plane_cached(self.r2, self._cache_2, li, "2bit") if self.r2 is not None else None
-            c4 = self._load_plane_cached(self.r4, self._cache_4, li, "res2bit") if self.r4 is not None else None
+            c2 = self._load_plane_cached(self.r2, self._cache_2, li, "2bit", num_experts) if self.r2 is not None else None
+            c4 = self._load_plane_cached(self.r4, self._cache_4, li, "res2bit", num_experts) if self.r4 is not None else None
         else:
-            c1 = self._load_plane_cached(self.r1, self._cache_1, li, self.base_sfx) if self.r1 is not None else None
-            c2 = self._load_plane_cached(self.r2, self._cache_2, li, "2bit") if self.r2 is not None else None
-            c4 = self._load_plane_cached(self.r4, self._cache_4, li, "res2bit") if self.r4 is not None else None
+            c1 = self._load_plane_cached(self.r1, self._cache_1, li, self.base_sfx, num_experts) if self.r1 is not None else None
+            c2 = self._load_plane_cached(self.r2, self._cache_2, li, "2bit", num_experts) if self.r2 is not None else None
+            c4 = self._load_plane_cached(self.r4, self._cache_4, li, "res2bit", num_experts) if self.r4 is not None else None
 
         from .w4a8_ops import _grouped_mm_triton, rotate_groups
 

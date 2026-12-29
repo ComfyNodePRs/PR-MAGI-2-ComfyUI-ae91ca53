@@ -121,7 +121,8 @@ def main() -> int:
         assert vram_diff == 0.0, f"VRAM cache mismatch: {vram_diff}"
         max_diff = (out_t_fast.float() - out_t_ref.float()).abs().max().item()
         cos = F.cosine_similarity(out_t_fast.float().flatten(), out_t_ref.float().flatten(), dim=0).item()
-        assert max_diff < 5e-2 and cos > 0.9999, f"Ternary GEMM mismatch: max_diff={max_diff}, cos={cos}"
+        # index_add_ sums in no fixed order on CUDA: allow one bfloat16 rounding step of the largest values
+        assert max_diff <= max(5e-2, out_t_ref.float().abs().max().item() / 128) and cos > 0.9999, f"Ternary GEMM mismatch: max_diff={max_diff}, cos={cos}"
         print(f"OK ({dev}): d_tern=0.0 d1=0.0 d2=0.0 d4=0.0 avg_180={avg_180:.3f} avg_225={avg_225:.3f} | gmm max_diff={max_diff:.5f} cos={cos:.7f} vram_diff={vram_diff}")
     return 0
 

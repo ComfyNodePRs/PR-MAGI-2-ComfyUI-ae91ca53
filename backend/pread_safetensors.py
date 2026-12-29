@@ -330,7 +330,18 @@ def _alloc_exact_pinned_u8(nbytes: int, pin_memory: bool = True) -> torch.Tensor
                             f"Windows cudaHostRegister failed (err={err}) for {alloc_bytes} bytes; falling back to torch pin_memory.",
                             RuntimeWarning,
                         )
-    return torch.empty(need, dtype=torch.uint8, device="cpu", pin_memory=pin_memory)
+    return _empty_pinned(need, torch.uint8, pin_memory)
+
+
+def _empty_pinned(shape, dtype: torch.dtype, pin_memory: bool) -> torch.Tensor:
+    """``torch.empty`` that falls back to normal RAM when the system refuses more pinned memory (WSL allows about half)."""
+    if pin_memory:
+        try:
+            return torch.empty(shape, dtype=dtype, device="cpu", pin_memory=True)
+        except RuntimeError as exc:
+            if "memory" not in str(exc).lower():
+                raise
+    return torch.empty(shape, dtype=dtype, device="cpu")
 
 
 def alloc_exact_pinned(shape, dtype: torch.dtype, pin_memory: bool = True) -> torch.Tensor:
@@ -347,7 +358,7 @@ def alloc_exact_pinned(shape, dtype: torch.dtype, pin_memory: bool = True) -> to
     ):
         u8 = _alloc_exact_pinned_u8(nbytes, pin_memory=True)
         return u8.view(dtype).reshape(shape)
-    return torch.empty(shape, dtype=dtype, device="cpu", pin_memory=pin_memory)
+    return _empty_pinned(shape, dtype, pin_memory)
 
 _DIRECT_POOL: ThreadPoolExecutor | None = None
 _DIRECT_POOL_LOCK = threading.Lock()
@@ -384,7 +395,7 @@ class AlignedPinnedBuffer:
                 self.aligned = raw[:need]
                 self.capacity = need
                 return self.aligned
-        raw = torch.empty(need + _ALIGN, dtype=torch.uint8, pin_memory=self._pin)
+        raw = _empty_pinned(need + _ALIGN, torch.uint8, self._pin)
         pad = (_ALIGN - (raw.data_ptr() % _ALIGN)) % _ALIGN
         self._raw = raw
         self.aligned = raw[pad : pad + need]
