@@ -1,8 +1,8 @@
 # MAGI-2 Few-Step Distillation LoRAs (4–6 Steps) — LatentFlow True DMD2
 
 > [!IMPORTANT]
-> **Recommended base quant for 4–6 step DMD2 LoRAs: `QTIP 2-bit` (`--quant qtip2`) or `W4A8`.**
-> Controlled A/B testing isolated chromatic/rainbow banding on complex scenes specifically to **`lf-ternary` (`1.60 bpw`)** under low-step distillation, while **`QTIP 2-bit`** produces clean, artifact-free 6-step outputs. A new trellis-based sub-2-bit quantization for low-hardware setups is in development, and **DMD2 v3** is currently finishing training and will be published here once validated on `QTIP 2-bit`.
+> **Work in progress — recommended base quant: `QTIP 2-bit` (`--quant qtip2`) or `W4A8`.**
+> DMD2 distillation is actively training (**`v3`** heading toward `final_g0042`). Right now **`magi2_dmd2_v3_g0030.safetensors`** is the recommended checkpoint to test alongside **`v1 final (g0065)`** and the early **`v1 preview (g0050)`**. Controlled A/B testing isolated chromatic/rainbow banding on complex scenes specifically to **`lf-ternary` (`1.60 bpw`)** under low-step distillation, while **`QTIP 2-bit`** produces clean, artifact-free 6-step outputs. A new trellis-based sub-2-bit quantization for low-hardware setups is also in development.
 
 Accelerate **MAGI-2 (482B MoE)** generation by **`2.7×–4×`** (`16 steps → 6 or 4 steps`) with **[LatentFlow](https://github.com/alisson-anjos/LatentFlow)** **True DMD2** (Distribution Matching Distillation v2) — sharp hands, natural textures, synchronized stereo audio, and **zero blurry MSE Reflow artifacts**.
 
@@ -12,11 +12,15 @@ Accelerate **MAGI-2 (482B MoE)** generation by **`2.7×–4×`** (`16 steps → 
 
 ---
 
-## Available Checkpoints (`loras/`)
+## Available Checkpoints (`loras/`) — Work in Progress
 
 | File | Size | Rank / Alpha | Recommended Steps | Strength | Status |
 | --- | ---: | :---: | :---: | :---: | --- |
-| [`magi2_dmd2_4step_preview_g0050.safetensors`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/loras/magi2_dmd2_4step_preview_g0050.safetensors) | `176 MB` | `32 / 32` | **`6`** *(best quality)* or **`4`** *(fastest)* | `1.0` | **LIVE Preview** *(Phase 2 `g0065 → g0161` training on 500 3-part prompts + AudioAnchor!)* |
+| [`magi2_dmd2_v3_g0030.safetensors`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/loras/magi2_dmd2_v3_g0030.safetensors) | `176 MB` | `32 / 32` | **`6`** *(best quality)* or **`4`** *(fastest)* | `1.0` | **Recommended WIP Preview** *(full multi-step rollout + 500 multi-shot prompts + AudioAnchor; `g0040` / `final_g0042` training now)* |
+| [`magi2_dmd2_v1_final_g0065.safetensors`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/loras/magi2_dmd2_v1_final_g0065.safetensors) | `176 MB` | `32 / 32` | **`6`** or **`4`** | `1.0` | **v1 Final** *(sharp motion/action; short-clip preview)* |
+| [`magi2_dmd2_4step_preview_g0050.safetensors`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/loras/magi2_dmd2_4step_preview_g0050.safetensors) | `176 MB` | `32 / 32` | **`6`** or **`4`** | `1.0` | **v1 Early Preview** *(legacy baseline)* |
+
+*Note: There is no separate `v2` checkpoint — training moved directly from `v1` to `v3`.*
 
 ---
 
@@ -42,16 +46,19 @@ Accelerate **MAGI-2 (482B MoE)** generation by **`2.7×–4×`** (`16 steps → 
 ## Quick Download & ComfyUI Setup
 
 ```bash
-# Download straight into ComfyUI/models/loras/
-hf download Alissonerdx/MAGI-2-ComfyUI loras/magi2_dmd2_4step_preview_g0050.safetensors \
+# Download the recommended WIP checkpoint straight into ComfyUI/models/loras/
+hf download Alissonerdx/MAGI-2-ComfyUI loras/magi2_dmd2_v3_g0030.safetensors \
   --local-dir ComfyUI/models/loras
+
+# Or download all 3 available checkpoints (v3 g0030, v1 final g0065, v1 preview g0050)
+# hf download Alissonerdx/MAGI-2-ComfyUI --include "loras/*.safetensors" --local-dir ComfyUI/models
 ```
 
 *(Note: `hf download` keeps the `loras/` subfolder, so move the `.safetensors` into `ComfyUI/models/loras/` — or into `ComfyUI/models/magi2/loras/` — and restart ComfyUI.)*
 
 **Wiring in ComfyUI:**
-1. **`MAGI-2 · Load Model`** → connect `model` output into **`MAGI-2 · Load LoRA`**.
-2. In **`MAGI-2 · Load LoRA`**, select `magi2_dmd2_4step_preview_g0050.safetensors` with **`strength = 1.0`**.
+1. **`MAGI-2 · Load Model`** → connect `model` output into **`MAGI-2 · Load LoRA`** (use **`QTIP 2-bit`** or **`W4A8`**).
+2. In **`MAGI-2 · Load LoRA`**, select `magi2_dmd2_v3_g0030.safetensors` (or `v1_final_g0065` / `4step_preview_g0050`) with **`strength = 1.0`** *(for multi-shot 10s clips on early v1 checkpoints, `strength = 0.8–0.85` helps reduce cut ghosting)*.
 3. Connect its `model` output into **`MAGI-2 · Sampler`** with:
    - **`steps = 6`** *(recommended)* or **`steps = 4`** *(fastest)*
    - **`sampler_name = euler`**, **`scheduler = magi2_shifted`** (`video_shift = 7.0`, `audio_shift = 3.0`)
