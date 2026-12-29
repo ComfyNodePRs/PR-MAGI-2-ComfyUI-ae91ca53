@@ -1611,6 +1611,30 @@ class StreamingMagi2Wrapper:
         non_moe = self._get_non_moe_dict(layer_idx)
         dev = self.device
 
+        lora_attached: set[str] = set()
+
+        def _attach_lora(prefix_: str, local_prefix_: str) -> None:
+            if not self._lora_map or prefix_ not in self._lora_map or prefix_ in lora_attached:
+                return
+            from .lora import apply_lora_delta
+
+            mod_ = layer.get_submodule(local_prefix_)
+            key_fwd_ = (layer_idx, local_prefix_)
+            if key_fwd_ not in self._orig_linear_forwards:
+                self._orig_linear_forwards[key_fwd_] = mod_.forward
+            base_fn_ = mod_.forward
+            adapters_dev_ = [(a.to(dev), b.to(dev), sc_l) for a, b, sc_l in self._lora_map[prefix_]]
+
+            def _make_lora_linear(m, fn, adps):
+                def _lora_fwd(x: Tensor, sizes: list[int] | None = None) -> Tensor:
+                    base_out = fn(x, sizes) if m.num_modality > 1 else fn(x)
+                    return apply_lora_delta(base_out, x, sizes, m.num_modality, adps)
+
+                return _lora_fwd
+
+            mod_.forward = _make_lora_linear(mod_, base_fn_, adapters_dev_)
+            lora_attached.add(prefix_)
+
         for prefix, marker in markers.items():
             for suffix in _ALL_QUANT_SUFFIXES:
                 consumed.add(f"{prefix}.{suffix}")
@@ -1681,30 +1705,15 @@ class StreamingMagi2Wrapper:
                 _set_module_param(layer, f"{local_prefix}.weight", w)
                 del q, sr, sc, cb
 
-            if self._lora_map and prefix in self._lora_map:
-                from .lora import apply_lora_delta
-
-                mod = layer.get_submodule(local_prefix)
-                key_fwd = (layer_idx, local_prefix)
-                if key_fwd not in self._orig_linear_forwards:
-                    self._orig_linear_forwards[key_fwd] = mod.forward
-                base_fn = mod.forward
-                adapters_dev = [(a.to(dev), b.to(dev), sc_l) for a, b, sc_l in self._lora_map[prefix]]
-
-                def _make_lora_linear(m, fn, adps):
-                    def _lora_fwd(x: Tensor, sizes: list[int] | None = None) -> Tensor:
-                        base_out = fn(x, sizes) if m.num_modality > 1 else fn(x)
-                        return apply_lora_delta(base_out, x, sizes, m.num_modality, adps)
-
-                    return _lora_fwd
-
-                mod.forward = _make_lora_linear(mod, base_fn, adapters_dev)
+            _attach_lora(prefix, local_prefix)
 
         for key in self._layer_keys.get(layer_idx, ()):
             if key in consumed:
                 continue
             local_key = key.split(f"block.layers.{layer_idx}.", 1)[1]
             _set_module_param(layer, local_key, non_moe[key].to(dev, non_blocking=False))
+            if self._lora_map and key.endswith(".weight"):
+                _attach_lora(key.removesuffix(".weight"), local_key.removesuffix(".weight"))
 
         if hasattr(layer.mlp, "moe_mlp"):
             reuse_here = self._reuse_moe_this_step and (
