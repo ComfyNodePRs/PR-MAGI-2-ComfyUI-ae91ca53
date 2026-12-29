@@ -139,6 +139,7 @@ _DTYPE_MAP: dict[str, tuple[torch.dtype, int]] = {
     "I8": (torch.int8, 1),
     "U8": (torch.uint8, 1),
     "F8_E4M3": (torch.float8_e4m3fn, 1),
+    "I16": (torch.int16, 2),
     "I32": (torch.int32, 4),
     "I64": (torch.int64, 8),
 }

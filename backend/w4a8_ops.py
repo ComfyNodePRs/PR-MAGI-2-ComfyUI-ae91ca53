@@ -231,6 +231,37 @@ if triton is not None:
         tl.store(out_base + 3, (v3 * scale).to(tl.bfloat16), mask=mask)
 
     @triton.jit
+    def _unpack_1bit_rotated_kernel(
+        PK_ptr,
+        SR_ptr,
+        SC_ptr,
+        OUT_ptr,
+        N_TOTAL,
+        K: tl.constexpr,
+        GROUP_SIZE: tl.constexpr,
+        BLOCK_BYTES: tl.constexpr,
+    ):
+        """Unpack 1.125 bpw signed binary weights (LSB-first bits, c_opt folded into SC) to BF16 rotated."""
+        row = tl.program_id(0)
+        b_blk = tl.program_id(1)
+        nb = K // 8
+        if row >= N_TOTAL:
+            return
+        j = b_blk * BLOCK_BYTES + tl.arange(0, BLOCK_BYTES)
+        mask = j < nb
+        byte = tl.load(PK_ptr + row.to(tl.int64) * nb + j, mask=mask, other=0).to(tl.int32)
+        ng = K // GROUP_SIZE
+        gid = (j * 8) // GROUP_SIZE
+        sr = tl.load(SR_ptr + row.to(tl.int64) * ng + gid, mask=mask, other=0.0).to(tl.float32)
+        sc = tl.load(SC_ptr + row.to(tl.int64)).to(tl.float32)
+        scale = sr * sc
+        out_base = OUT_ptr + row.to(tl.int64) * K + j * 8
+        for lane in tl.static_range(8):
+            pos = ((byte >> lane) & 1) != 0
+            val = tl.where(pos, scale, -scale)
+            tl.store(out_base + lane, val.to(tl.bfloat16), mask=mask)
+
+    @triton.jit
     def _unpack_prog_w24_full_kernel(
         B2_ptr, R2_ptr, SR_ptr, SC_ptr, CB16_ptr, Out_ptr,
         N: tl.constexpr, K_QUARTER: tl.constexpr, N_GROUPS: tl.constexpr,
@@ -316,6 +347,37 @@ if triton is not None:
         tl.store(out_base + 1, (v1 * scale).to(tl.bfloat16), mask=mask)
         tl.store(out_base + 2, (v2 * scale).to(tl.bfloat16), mask=mask)
         tl.store(out_base + 3, (v3 * scale).to(tl.bfloat16), mask=mask)
+
+    @triton.jit
+    def _unpack_1bit_rotated_kernel(
+        PK_ptr,
+        SR_ptr,
+        SC_ptr,
+        OUT_ptr,
+        N_TOTAL,
+        K: tl.constexpr,
+        GROUP_SIZE: tl.constexpr,
+        BLOCK_BYTES: tl.constexpr,
+    ):
+        """Unpack 1.125 bpw signed binary weights (LSB-first bits, c_opt folded into SC) to BF16 rotated."""
+        row = tl.program_id(0)
+        b_blk = tl.program_id(1)
+        nb = K // 8
+        if row >= N_TOTAL:
+            return
+        j = b_blk * BLOCK_BYTES + tl.arange(0, BLOCK_BYTES)
+        mask = j < nb
+        byte = tl.load(PK_ptr + row.to(tl.int64) * nb + j, mask=mask, other=0).to(tl.int32)
+        ng = K // GROUP_SIZE
+        gid = (j * 8) // GROUP_SIZE
+        sr = tl.load(SR_ptr + row.to(tl.int64) * ng + gid, mask=mask, other=0.0).to(tl.float32)
+        sc = tl.load(SC_ptr + row.to(tl.int64)).to(tl.float32)
+        scale = sr * sc
+        out_base = OUT_ptr + row.to(tl.int64) * K + j * 8
+        for lane in tl.static_range(8):
+            pos = ((byte >> lane) & 1) != 0
+            val = tl.where(pos, scale, -scale)
+            tl.store(out_base + lane, val.to(tl.bfloat16), mask=mask)
 
     @triton.jit
     def _grouped_gemm_kernel(
@@ -529,6 +591,109 @@ def _unpack_qtip_rotated_triton(
         num_warps=4,
     )
     return out
+
+
+def _decode_1bit_pytorch(packed: Tensor, sr: Tensor, sc: Tensor, group_size: int = 64) -> Tensor:
+    """Pure-PyTorch decoder for 1.125 bpw signed binary weights (CPU/Windows fallback)."""
+    orig_prefix = packed.shape[:-1]
+    nb = packed.shape[-1]
+    k_dim = nb * 8
+    pk = packed.reshape(-1, nb).to(torch.uint8)
+    shifts = torch.arange(8, device=packed.device, dtype=torch.uint8)
+    bits = ((pk.unsqueeze(-1) >> shifts) & 1).bool().reshape(pk.shape[0], k_dim)
+    sr_f = sr.reshape(pk.shape[0], k_dim // group_size).float().repeat_interleave(group_size, dim=-1)
+    sc_f = sc.reshape(pk.shape[0], 1).float()
+    scale = sr_f * sc_f
+    return torch.where(bits, scale, -scale).reshape(*orig_prefix, k_dim).to(torch.bfloat16)
+
+
+def _unpack_1bit_rotated_triton(
+    packed: Tensor, sr: Tensor, sc: Tensor, group_size: int = 64, out: Tensor | None = None
+) -> Tensor:
+    """Unpack 1.125 bpw bytes ``[B, N, K//8]`` uint8 into ``[B, N, K]`` bf16 rotated."""
+    if triton is None or not packed.is_cuda or str(packed.device) in _TRITON_FAILED_DEVICES:
+        return _decode_1bit_pytorch(packed, sr, sc, group_size=group_size)
+    nb = packed.shape[-1]
+    k_dim = nb * 8
+    n_total = packed.numel() // nb
+    out_shape = (*packed.shape[:-1], k_dim)
+    if out is None or out.shape != out_shape:
+        out = torch.empty(out_shape, dtype=torch.bfloat16, device=packed.device)
+    block_bytes = 64
+    grid = (n_total, triton.cdiv(nb, block_bytes))
+    _unpack_1bit_rotated_kernel[grid](
+        packed.view(torch.uint8).contiguous(),
+        sr.contiguous(),
+        sc.contiguous(),
+        out,
+        n_total,
+        K=k_dim,
+        GROUP_SIZE=group_size,
+        BLOCK_BYTES=block_bytes,
+        num_warps=4,
+    )
+    return out
+
+
+def _decode_w4a8_rotated_pytorch(q: Tensor, sr: Tensor, sc: Tensor, cb: Tensor, group_size: int = 16) -> Tensor:
+    """Pure-PyTorch decoder for 4-bit ComfyUI W4A8 bytes in rotated basis (CPU/Windows fallback)."""
+    u8 = q.view(torch.uint8)
+    lo = (u8 & 15).long()
+    hi = (u8 >> 4).long()
+    codes = torch.stack([lo, hi], dim=-1).reshape(*q.shape[:-1], q.shape[-1] * 2)
+    sr_exp = sr.float().repeat_interleave(group_size, dim=-1)
+    lv = cb.float()[codes]
+    val = torch.round(lv * sr_exp).clamp(-127.0, 127.0) * sc.float().unsqueeze(-1)
+    return val.to(torch.bfloat16)
+
+
+def _unpack_dyn124_rotated(
+    tier_id_sub: Tensor,
+    tier_slot_sub: Tensor,
+    t4_q: Tensor, t4_sr: Tensor, t4_sc: Tensor, cb4: Tensor, gs4: int,
+    t2_q: Tensor, t2_sr: Tensor, t2_sc: Tensor, cb2: Tensor, gs2: int,
+    t1_q: Tensor, t1_sr: Tensor, t1_sc: Tensor, gs1: int,
+    use_triton: bool = True,
+) -> Tensor:
+    """Unpack a mixed active expert subset of a single head from Dynamic {1,2,4}-bit banks into BF16 rotated."""
+    dev = t4_q.device
+    n_rows = int(t4_q.shape[1])
+    k_dim = int(t4_q.shape[2]) * 2
+    n_act = int(tier_id_sub.numel())
+    out = torch.empty((n_act, n_rows, k_dim), dtype=torch.bfloat16, device=dev)
+    can_triton = use_triton and triton is not None and dev.type == "cuda" and str(dev) not in _TRITON_FAILED_DEVICES
+
+    for tid_val in (4, 2, 1):
+        pos = (tier_id_sub == tid_val).nonzero().flatten()
+        if pos.numel() == 0:
+            continue
+        slots = tier_slot_sub.index_select(0, pos).long()
+        if tid_val == 4:
+            q_s = t4_q.index_select(0, slots)
+            sr_s = t4_sr.index_select(0, slots)
+            sc_s = t4_sc.index_select(0, slots)
+            u = _unpack_w4a8_rotated_triton(q_s, sr_s, sc_s, cb4, group_size=gs4) if can_triton else _decode_w4a8_rotated_pytorch(q_s, sr_s, sc_s, cb4, group_size=gs4)
+        elif tid_val == 2:
+            q_s = t2_q.index_select(0, slots)
+            sr_s = t2_sr.index_select(0, slots)
+            sc_s = t2_sc.index_select(0, slots)
+            u = _unpack_qtip_rotated_triton(q_s, sr_s, sc_s, cb2, group_size=gs2) if can_triton else _decode_qtip_pytorch(q_s, sr_s, sc_s, cb2, group_size=gs2)
+        else:
+            q_s = t1_q.index_select(0, slots)
+            sr_s = t1_sr.index_select(0, slots)
+            sc_s = t1_sc.index_select(0, slots)
+            u = _unpack_1bit_rotated_triton(q_s, sr_s, sc_s, group_size=gs1) if can_triton else _decode_1bit_pytorch(q_s, sr_s, sc_s, group_size=gs1)
+        out.index_copy_(0, pos, u)
+        del q_s, sr_s, sc_s, u
+    return out
+
+
+_DYN124_TENSOR_SFX = (
+    "weight_t4", "weight_s_rel_t4", "weight_s_channel_t4", "weight_codebook_t4",
+    "weight_t2", "weight_s_rel_t2", "weight_s_channel_t2", "weight_codebook_qtip",
+    "weight_t1", "weight_s_rel_t1", "weight_s_channel_t1",
+    "weight_tier_id", "weight_tier_slot",
+)
 
 
 def _grouped_mm_triton(x: Tensor, w: Tensor, tile_table: Tensor, bm: int) -> Tensor:
@@ -853,6 +1018,7 @@ class StreamingMagi2Wrapper:
     _BITS_BY_FORMAT = {
         "quip_e8p_2bit": 2,
         "qtip_tcq_2bit": 2,
+        "dyn_124_qtip": 2,
         "w3a8_int8": 3,
         "asym_w4a8_int8": 4,
         "prog_w24_int8": 4,
@@ -1336,7 +1502,8 @@ class StreamingMagi2Wrapper:
                 for sfx in (
                     "weight", "weight_b2", "weight_r2", "weight_idx", "weight_signs",
                     "weight_s_rel", "weight_s_channel", "weight_codebook",
-                    "weight_codebook_b2", "weight_codebook_e8p", "weight_codebook_qtip", "comfy_quant",
+                    "weight_codebook_b2", "weight_codebook_e8p", "weight_codebook_qtip",
+                    *_DYN124_TENSOR_SFX, "comfy_quant",
                 ):
                     skip.add(f"{prefix}.{sfx}")
             else:
@@ -1578,6 +1745,30 @@ class StreamingMagi2Wrapper:
             is_prog = gu_marker.get("format") == "prog_w24_int8" and dn_marker.get("format") == "prog_w24_int8"
             is_e8p = gu_marker.get("format") == "quip_e8p_2bit" and dn_marker.get("format") == "quip_e8p_2bit"
             is_qtip = gu_marker.get("format") == "qtip_tcq_2bit" and dn_marker.get("format") == "qtip_tcq_2bit"
+            is_dyn124 = gu_marker.get("format") == "dyn_124_qtip" and dn_marker.get("format") == "dyn_124_qtip"
+            if is_dyn124:
+                self._install_dyn124_experts(layer_idx, moe, gu_prefix, dn_prefix, gu_marker, dn_marker)
+                self._prefetch_next_non_moe(layer_idx + 1)
+                mlp_mod = layer.mlp
+                if hasattr(mlp_mod, "shared_gate_up_proj") and hasattr(mlp_mod, "modality_gate_up_proj"):
+                    self._orig_mlp_forwards[layer_idx] = mlp_mod.forward
+
+                    def _make_chunked_moe_mlp_d124(m, li: int):
+                        def _chunked_moe_mlp(x: Tensor, ctx) -> Tensor:
+                            sizes = list(ctx.sizes)
+                            x_norm = m.pre_norm(x, sizes)
+                            routed = m.merge_linear(m.moe_mlp(m.split_linear(x_norm)))
+                            if self._capture_moe_this_step:
+                                need_b = routed.numel() * 2
+                                avail = _mem_available_bytes()
+                                if avail is None or avail - need_b >= 4 * (1024**3):
+                                    self._moe_out_cache[li] = routed.detach().to(device="cpu", dtype=torch.bfloat16)
+                            return self._add_shared_and_modality_ffn(m, x_norm, routed, sizes)
+
+                        return _chunked_moe_mlp
+
+                    mlp_mod.forward = _make_chunked_moe_mlp_d124(mlp_mod, layer_idx)
+                return
             pack, gu_cb, dn_cb = self._get_layer_moe_source(layer_idx, gu_prefix, dn_prefix)
             gu_cb16 = (
                 pack["gu_cb16"] if (is_prog and pack is not None and "gu_cb16" in pack and pack["gu_cb16"] is not None)
@@ -2119,6 +2310,291 @@ class StreamingMagi2Wrapper:
         routed = mlp_mod.merge_linear(moe_out_flat)
         return self._add_shared_and_modality_ffn(mlp_mod, x_norm, routed, sizes)
 
+    def _get_dyn124_layer_source(self, layer_idx: int, gu_prefix: str, dn_prefix: str) -> dict[str, Tensor] | None:
+        """Return full cached Dynamic {1,2,4}-bit layer pack (VRAM or RAM), or None to stream per-head."""
+        if layer_idx in self._layer_moe_vram:
+            return self._layer_moe_vram[layer_idx]
+        if layer_idx in self._layer_moe_ram:
+            return self._layer_moe_ram[layer_idx]
+        if self.vram_cache_bytes <= 0 and self.ram_cache_bytes <= 0:
+            return None
+
+        est_bytes = 0
+        for pfx in (gu_prefix, dn_prefix):
+            for sfx in _DYN124_TENSOR_SFX:
+                k = f"{pfx}.{sfx}"
+                if k in self.reader:
+                    b0, b1 = self.reader.tensor_info(k)["data_offsets"]
+                    est_bytes += b1 - b0
+        can_vram = self.vram_cache_bytes > 0 and (self._layer_moe_vram_bytes + est_bytes <= self.vram_cache_bytes)
+        can_ram = self.ram_cache_bytes > 0 and (self._layer_moe_ram_bytes + self._layer_non_moe_cache_bytes + est_bytes <= self.ram_cache_bytes)
+        if not can_vram and not can_ram:
+            return None
+
+        read_big = self.reader.read_tensor_direct if self.reader.has_direct_io else (lambda n: self.reader.read_tensor(n, "cpu"))
+        pack: dict[str, Tensor] = {}
+        for side, pfx in (("gu", gu_prefix), ("dn", dn_prefix)):
+            for sfx in _DYN124_TENSOR_SFX:
+                k = f"{pfx}.{sfx}"
+                big = sfx in ("weight_t4", "weight_t2", "weight_t1", "weight_s_rel_t4", "weight_s_rel_t2", "weight_s_rel_t1")
+                pack[f"{side}_{sfx}"] = read_big(k) if big else self.reader.read_tensor(k, "cpu")
+        item_bytes = sum(_tensor_bytes(v) for v in pack.values())
+        if can_vram and self._layer_moe_vram_bytes + item_bytes <= self.vram_cache_bytes:
+            gpu_pack = {
+                k: v.to(self.device, dtype=torch.float32 if "codebook" in k else v.dtype)
+                for k, v in pack.items()
+            }
+            self._layer_moe_vram[layer_idx] = gpu_pack
+            self._layer_moe_vram_bytes += item_bytes
+            return gpu_pack
+        if can_ram and self._layer_moe_ram_bytes + self._layer_non_moe_cache_bytes + item_bytes <= self.ram_cache_bytes:
+            avail = _mem_available_bytes()
+            if avail is None or avail - item_bytes >= self._ram_reserve_bytes:
+                ram_pack = pack if self.reader.has_direct_io else {k: v.clone() for k, v in pack.items()}
+                self._layer_moe_ram[layer_idx] = ram_pack
+                self._layer_moe_ram_bytes += item_bytes
+                return ram_pack
+        return None
+
+    def _fetch_dyn124_head_gpu(
+        self, pack: dict[str, Tensor] | None, gu_prefix: str, dn_prefix: str, h: int, n4: int, n2: int, n1: int, E: int
+    ) -> dict[str, Tensor]:
+        dev = self.device
+        out: dict[str, Tensor] = {}
+        slices = {
+            "t4": (h * n4, (h + 1) * n4),
+            "t2": (h * n2, (h + 1) * n2),
+            "t1": (h * n1, (h + 1) * n1),
+            "meta": (h * E, (h + 1) * E),
+        }
+        if pack is not None:
+            for side in ("gu", "dn"):
+                for tier, (a, b) in (("t4", slices["t4"]), ("t2", slices["t2"]), ("t1", slices["t1"])):
+                    for stem in ("weight", "weight_s_rel", "weight_s_channel"):
+                        src = pack[f"{side}_{stem}_{tier}"][a:b]
+                        out[f"{side}_{stem}_{tier}"] = src if src.is_cuda else src.to(dev, non_blocking=False)
+                for mkey in ("weight_tier_id", "weight_tier_slot"):
+                    src = pack[f"{side}_{mkey}"][slices["meta"][0] : slices["meta"][1]]
+                    out[f"{side}_{mkey}"] = src if src.is_cuda else src.to(dev, non_blocking=False)
+                for cbk in ("weight_codebook_t4", "weight_codebook_qtip"):
+                    src = pack[f"{side}_{cbk}"]
+                    out[f"{side}_{cbk}"] = src if src.is_cuda else src.to(dev, dtype=torch.float32)
+            return out
+
+        for side, pfx in (("gu", gu_prefix), ("dn", dn_prefix)):
+            for tier, (a, b) in (("t4", slices["t4"]), ("t2", slices["t2"]), ("t1", slices["t1"])):
+                for stem in ("weight", "weight_s_rel", "weight_s_channel"):
+                    out[f"{side}_{stem}_{tier}"] = self.reader.read_slice0_range(f"{pfx}.{stem}_{tier}", a, b, device=dev)
+            for mkey in ("weight_tier_id", "weight_tier_slot"):
+                a, b = slices["meta"]
+                out[f"{side}_{mkey}"] = self.reader.read_slice0_range(f"{pfx}.{mkey}", a, b, device=dev)
+            for cbk in ("weight_codebook_t4", "weight_codebook_qtip"):
+                out[f"{side}_{cbk}"] = self.reader.read_tensor(f"{pfx}.{cbk}", dev).float()
+        return out
+
+    def _install_dyn124_experts(
+        self, layer_idx: int, moe: torch.nn.Module, gu_prefix: str, dn_prefix: str, gu_marker: dict, dn_marker: dict
+    ) -> None:
+        from inference.model.magi2 import swiglu7  # type: ignore
+
+        dev = self.device
+        epb = self.experts_per_batch
+        n4, n2, n1 = int(gu_marker["n4"]), int(gu_marker["n2"]), int(gu_marker["n1"])
+        gs4, gs2, gs1 = int(gu_marker.get("group_size_t4", 16)), int(gu_marker.get("group_size_t2", 64)), int(gu_marker.get("group_size_t1", 64))
+        gu_rot = int(gu_marker.get("convrot_groupsize", 256))
+        dn_rot = int(dn_marker.get("convrot_groupsize", 256))
+        pack = self._get_dyn124_layer_source(layer_idx, gu_prefix, dn_prefix)
+
+        def _dyn_experts(x: Tensor, probs: Tensor, ids: Tensor) -> Tensor:
+            S, lH, d = x.shape
+            E = moe.num_experts
+            out = torch.zeros(S, lH, d, dtype=torch.float32, device=dev)
+            use_triton_now = self.fast_grouped_mm and _can_use_triton(dev) and x.dtype == torch.bfloat16
+            hot_limit = max(2048, self.token_chunk * 8)
+
+            for h in range(lH):
+                if moe.head_start + h >= moe.num_heads:
+                    continue
+                if self.interrupt_cb is not None:
+                    self.interrupt_cb()
+                hd = self._fetch_dyn124_head_gpu(pack, gu_prefix, dn_prefix, h, n4, n2, n1, E)
+                flat = ids[h].flatten()
+                order = torch.argsort(flat, stable=True)
+                tokens = order // moe.top_k
+                weights = probs[h].flatten()[order]
+                counts = torch.bincount(flat, minlength=E).tolist()
+                head_x = x[:, h]
+                head_x_rot = rotate_groups(head_x, gu_rot).contiguous() if use_triton_now else None
+
+                sub_out_all = torch.empty(tokens.numel(), d, dtype=x.dtype, device=dev)
+                tok_cursor = 0
+                for lo in range(0, E, epb):
+                    hi = min(lo + epb, E)
+                    c_slice = counts[lo:hi]
+                    n_tok = sum(c_slice)
+                    if n_tok == 0:
+                        continue
+                    active_local = [lo + i for i, c in enumerate(c_slice) if c > 0]
+                    active_counts = [counts[e_i] for e_i in active_local]
+                    act_t = torch.tensor(active_local, dtype=torch.long, device=dev)
+                    w_gu_rot = _unpack_dyn124_rotated(
+                        hd["gu_weight_tier_id"].index_select(0, act_t),
+                        hd["gu_weight_tier_slot"].index_select(0, act_t),
+                        hd["gu_weight_t4"], hd["gu_weight_s_rel_t4"], hd["gu_weight_s_channel_t4"], hd["gu_weight_codebook_t4"], gs4,
+                        hd["gu_weight_t2"], hd["gu_weight_s_rel_t2"], hd["gu_weight_s_channel_t2"], hd["gu_weight_codebook_qtip"], gs2,
+                        hd["gu_weight_t1"], hd["gu_weight_s_rel_t1"], hd["gu_weight_s_channel_t1"], gs1,
+                        use_triton=use_triton_now,
+                    )
+                    w_dn_rot = _unpack_dyn124_rotated(
+                        hd["dn_weight_tier_id"].index_select(0, act_t),
+                        hd["dn_weight_tier_slot"].index_select(0, act_t),
+                        hd["dn_weight_t4"], hd["dn_weight_s_rel_t4"], hd["dn_weight_s_channel_t4"], hd["dn_weight_codebook_t4"], gs4,
+                        hd["dn_weight_t2"], hd["dn_weight_s_rel_t2"], hd["dn_weight_s_channel_t2"], hd["dn_weight_codebook_qtip"], gs2,
+                        hd["dn_weight_t1"], hd["dn_weight_s_rel_t1"], hd["dn_weight_s_channel_t1"], gs1,
+                        use_triton=use_triton_now,
+                    )
+                    if use_triton_now and head_x_rot is not None:
+                        for s_off in range(0, n_tok, hot_limit):
+                            s_end = min(s_off + hot_limit, n_tok)
+                            if n_tok > hot_limit:
+                                s_counts, cur = [], 0
+                                for n in active_counts:
+                                    s_counts.append(max(0, min(cur + n, s_end) - max(cur, s_off)))
+                                    cur += n
+                            else:
+                                s_counts = active_counts
+                            tile_table, bm = _build_tile_table(s_counts, dev)
+                            rows_rot = head_x_rot.index_select(0, tokens[tok_cursor + s_off : tok_cursor + s_end]).contiguous()
+                            gu_out = _grouped_mm_triton(rows_rot, w_gu_rot, tile_table, bm)
+                            hidden = _swiglu7_fast(gu_out)
+                            hidden_rot = rotate_groups(hidden, dn_rot).contiguous()
+                            sub_out_all[tok_cursor + s_off : tok_cursor + s_end] = _grouped_mm_triton(hidden_rot, w_dn_rot, tile_table, bm)
+                            del rows_rot, gu_out, hidden, hidden_rot, tile_table
+                    else:
+                        sub_in = head_x.index_select(0, tokens[tok_cursor : tok_cursor + n_tok])
+                        c_pos = 0
+                        for ai, n in enumerate(active_counts):
+                            rr = rotate_groups(sub_in[c_pos : c_pos + n], gu_rot)
+                            hh = swiglu7(rr @ w_gu_rot[ai].t()).to(x.dtype)
+                            sub_out_all[tok_cursor + c_pos : tok_cursor + c_pos + n] = rotate_groups(hh, dn_rot) @ w_dn_rot[ai].t()
+                            c_pos += n
+                    del w_gu_rot, w_dn_rot, act_t
+                    tok_cursor += n_tok
+                out[:, h].index_add_(0, tokens, sub_out_all.float() * weights[:, None])
+                del sub_out_all, hd
+            return out.to(x.dtype)
+
+        moe._experts = _dyn_experts
+
+    def _run_moe_heads_batched_dyn124(
+        self,
+        layer_idx: int,
+        moe: torch.nn.Module,
+        gu_prefix: str,
+        dn_prefix: str,
+        gu_marker: dict,
+        dn_marker: dict,
+        clip_heads: list[Tensor],
+        clip_probs: list[Tensor],
+        clip_ids: list[Tensor],
+    ) -> None:
+        from inference.model.magi2 import swiglu7  # type: ignore
+
+        B = len(clip_heads)
+        dev = self.device
+        dtype = clip_heads[0].dtype
+        d = clip_heads[0].shape[-1]
+        E = moe.num_experts
+        lH = moe.local_heads
+        epb = self.experts_per_batch
+        n4, n2, n1 = int(gu_marker["n4"]), int(gu_marker["n2"]), int(gu_marker["n1"])
+        gs4, gs2, gs1 = int(gu_marker.get("group_size_t4", 16)), int(gu_marker.get("group_size_t2", 64)), int(gu_marker.get("group_size_t1", 64))
+        gu_rot = int(gu_marker.get("convrot_groupsize", 256))
+        dn_rot = int(dn_marker.get("convrot_groupsize", 256))
+        pack = self._get_dyn124_layer_source(layer_idx, gu_prefix, dn_prefix)
+        use_triton_now = self.fast_grouped_mm and _can_use_triton(dev) and dtype == torch.bfloat16
+        hot_limit = max(2048, self.token_chunk * 8)
+
+        for h in range(lH):
+            if moe.head_start + h >= moe.num_heads:
+                continue
+            if self.interrupt_cb is not None:
+                self.interrupt_cb()
+            hd = self._fetch_dyn124_head_gpu(pack, gu_prefix, dn_prefix, h, n4, n2, n1, E)
+            clip_routings = []
+            for b in range(B):
+                flat = clip_ids[b][h].to(dev).flatten()
+                order = torch.argsort(flat, stable=True)
+                counts = torch.bincount(flat, minlength=E).tolist()
+                toks = order // moe.top_k
+                wts = clip_probs[b][h].to(dev).flatten()[order]
+                clip_routings.append((toks, wts, counts))
+            head_outs = [torch.zeros(clip_heads[b].shape[1], d, dtype=torch.float32, device=dev) for b in range(B)]
+
+            for lo in range(0, E, epb):
+                hi = min(lo + epb, E)
+                union_active = [lo + i for i in range(hi - lo) if any(r[2][lo + i] > 0 for r in clip_routings)]
+                if not union_active:
+                    continue
+                act_t = torch.tensor(union_active, dtype=torch.long, device=dev)
+                w_gu_rot = _unpack_dyn124_rotated(
+                    hd["gu_weight_tier_id"].index_select(0, act_t),
+                    hd["gu_weight_tier_slot"].index_select(0, act_t),
+                    hd["gu_weight_t4"], hd["gu_weight_s_rel_t4"], hd["gu_weight_s_channel_t4"], hd["gu_weight_codebook_t4"], gs4,
+                    hd["gu_weight_t2"], hd["gu_weight_s_rel_t2"], hd["gu_weight_s_channel_t2"], hd["gu_weight_codebook_qtip"], gs2,
+                    hd["gu_weight_t1"], hd["gu_weight_s_rel_t1"], hd["gu_weight_s_channel_t1"], gs1,
+                    use_triton=use_triton_now,
+                )
+                w_dn_rot = _unpack_dyn124_rotated(
+                    hd["dn_weight_tier_id"].index_select(0, act_t),
+                    hd["dn_weight_tier_slot"].index_select(0, act_t),
+                    hd["dn_weight_t4"], hd["dn_weight_s_rel_t4"], hd["dn_weight_s_channel_t4"], hd["dn_weight_codebook_t4"], gs4,
+                    hd["dn_weight_t2"], hd["dn_weight_s_rel_t2"], hd["dn_weight_s_channel_t2"], hd["dn_weight_codebook_qtip"], gs2,
+                    hd["dn_weight_t1"], hd["dn_weight_s_rel_t1"], hd["dn_weight_s_channel_t1"], gs1,
+                    use_triton=use_triton_now,
+                )
+                upos = {e_id: p for p, e_id in enumerate(union_active)}
+                for b in range(B):
+                    toks, wts, counts = clip_routings[b]
+                    c_slice = counts[lo:hi]
+                    n_tok = sum(c_slice)
+                    if n_tok == 0:
+                        continue
+                    tok_start = sum(counts[:lo])
+                    hx = clip_heads[b][h].to(dev, non_blocking=True)
+                    active_rem = [(upos[lo + i], cnt) for i, cnt in enumerate(c_slice) if cnt > 0]
+                    sub_out = torch.empty(n_tok, d, dtype=dtype, device=dev)
+                    if use_triton_now:
+                        hx_rot = rotate_groups(hx, gu_rot).contiguous()
+                        for s_off in range(0, n_tok, hot_limit):
+                            s_end = min(s_off + hot_limit, n_tok)
+                            s_pairs, cur = [], 0
+                            for ep_i, cnt in active_rem:
+                                ov = max(0, min(cur + cnt, s_end) - max(cur, s_off))
+                                if ov > 0:
+                                    s_pairs.append((ep_i, ov))
+                                cur += cnt
+                            tile_table, bm = _build_tile_table_indexed(s_pairs, dev)
+                            rr = hx_rot.index_select(0, toks[tok_start + s_off : tok_start + s_end]).contiguous()
+                            hh = _swiglu7_fast(_grouped_mm_triton(rr, w_gu_rot, tile_table, bm))
+                            sub_out[s_off:s_end] = _grouped_mm_triton(rotate_groups(hh, dn_rot).contiguous(), w_dn_rot, tile_table, bm)
+                            del rr, hh, tile_table
+                        del hx_rot
+                    else:
+                        sub_in = hx.index_select(0, toks[tok_start : tok_start + n_tok])
+                        c_pos = 0
+                        for ep_i, cnt in active_rem:
+                            rr = rotate_groups(sub_in[c_pos : c_pos + cnt], gu_rot)
+                            hh = swiglu7(rr @ w_gu_rot[ep_i].t()).to(dtype)
+                            sub_out[c_pos : c_pos + cnt] = rotate_groups(hh, dn_rot) @ w_dn_rot[ep_i].t()
+                            c_pos += cnt
+                    head_outs[b].index_add_(0, toks[tok_start : tok_start + n_tok], sub_out.float() * wts[tok_start : tok_start + n_tok, None])
+                    del hx, sub_out
+                del w_gu_rot, w_dn_rot, act_t
+            for b in range(B):
+                clip_heads[b][h].copy_(head_outs[b].to(dtype))
+            del head_outs, hd
+
     def _run_moe_heads_batched(
         self,
         layer_idx: int,
@@ -2156,6 +2632,12 @@ class StreamingMagi2Wrapper:
         is_prog = gu_marker.get("format") == "prog_w24_int8" and dn_marker.get("format") == "prog_w24_int8"
         is_e8p = gu_marker.get("format") == "quip_e8p_2bit" and dn_marker.get("format") == "quip_e8p_2bit"
         is_qtip = gu_marker.get("format") == "qtip_tcq_2bit" and dn_marker.get("format") == "qtip_tcq_2bit"
+        is_dyn124 = gu_marker.get("format") == "dyn_124_qtip" and dn_marker.get("format") == "dyn_124_qtip"
+        if is_dyn124:
+            self._run_moe_heads_batched_dyn124(
+                layer_idx, moe, gu_prefix, dn_prefix, gu_marker, dn_marker, clip_heads, clip_probs, clip_ids
+            )
+            return
         pack, gu_cb, dn_cb = self._get_layer_moe_source(layer_idx, gu_prefix, dn_prefix)
         gu_cb16 = (
             pack["gu_cb16"] if (is_prog and pack is not None and "gu_cb16" in pack and pack["gu_cb16"] is not None)
