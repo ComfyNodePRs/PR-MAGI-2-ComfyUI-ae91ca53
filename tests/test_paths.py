@@ -71,8 +71,18 @@ def test_unreadable_folder_is_skipped(root):
 
 def test_lora_list_names_no_missing_file(root):
     assert not any(name.endswith(".safetensors") for name in paths.choices_for("lora"))
+    for skip in (
+        "audio_latent_stats.safetensors",
+        "qwen3.5_27b_w4a8_int.safetensors",
+        "magi2_qtip_2bit.safetensors",
+        "magi2_w4a8_int.safetensors",
+        "magi2_lf_non_moe_w6a8.safetensors",
+    ):
+        (root / skip).touch()
+    assert not any(name.endswith(".safetensors") for name in paths.choices_for("lora"))
     (root / "mine.safetensors").touch()
-    assert paths.choices_for("lora") == ["mine.safetensors"]
+    (root / "magi2_dmd2_v3_g0020.safetensors").touch()
+    assert paths.choices_for("lora") == ["magi2_dmd2_v3_g0020.safetensors", "mine.safetensors"]
 
 
 def test_refused_pinned_memory_uses_normal_ram(monkeypatch):

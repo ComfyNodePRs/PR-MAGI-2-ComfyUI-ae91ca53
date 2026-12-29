@@ -110,7 +110,12 @@ def _is_asset(kind: str, child: Path) -> bool:
     elif kind == "vae":
         ok = child.is_file() and child.suffix.lower() == ".pth"
     elif kind == "lora":
-        ok = child.is_file() and child.suffix.lower() == ".safetensors"
+        low = child.name.lower()
+        excluded = (
+            low == "audio_latent_stats.safetensors"
+            or low.startswith(("qwen", "magi2_qtip", "magi2_w4a8", "magi2_lf_non_moe"))
+        )
+        ok = child.is_file() and child.suffix.lower() == ".safetensors" and not excluded
     elif kind == "progressive_experts":
         ok = is_progressive_experts_dir(child)
     return ok
