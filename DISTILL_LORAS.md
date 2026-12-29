@@ -43,6 +43,17 @@ hf download Alissonerdx/MAGI-2-ComfyUI loras/magi2_dmd2_v4_4-6step_WIP_g0120.saf
 
 To compare them, make the same video twice, with the same prompt and seed, and change only the LoRA.
 
+## Sigmas used in training
+
+v3 and v4 were trained with Euler steps, video shift 7 and audio shift 3. Each training iteration used 4 steps (55% of the time) or 6 steps (45%).
+
+| Steps | Video sigmas | Audio sigmas |
+| --- | --- | --- |
+| **6** | `1.0, 0.9722, 0.9333, 0.8750, 0.7778, 0.5833, 0.0` | `1.0, 0.9375, 0.8571, 0.7500, 0.6000, 0.3750, 0.0` |
+| 4 | `1.0, 0.9545, 0.8750, 0.7000, 0.0` | `1.0, 0.9000, 0.7500, 0.5000, 0.0` |
+
+`euler` with `magi2_shifted` and shifts 7 and 3 gives exactly these values, so you do not have to type them. Other samplers and sigmas work, but the LoRA was not trained for them. It was not trained for 8 steps either: they add detail in our tests.
+
 ## Why not 4 steps
 
 With 4 steps, fast movement leaves ghosts, and a person can appear twice.
