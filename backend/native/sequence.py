@@ -105,12 +105,13 @@ class _Clock:
 
 
 def _coords(
-    cfg: DataProxyConfig, grid, fps: float, stride: int, audio_len: int, text_len: int, refs: References, device
+    cfg: DataProxyConfig, grid, fps: float, stride: int, audio_len: int, text_len: int, refs: References, device,
+    times: Optional[tuple[torch.Tensor, torch.Tensor]] = None,
 ) -> list:
     """Grouped multimodal coords. On the text axis the video, the audio and every reference slot are one position
     each and the text one per token; on the time axis the generated clip (its video at ``fps``) comes first and the
     references (videos at ``REFERENCE_VIDEO_FPS``) follow one after another, each a second apart, a video and its own
-    track sharing a slot."""
+    track sharing a slot. ``times`` are the positions of the video and the audio when the clip is a part of a longer one."""
     clock, tpf, ref_fps = _Clock(cfg, stride, device), cfg.time_pos_fps, REFERENCE_VIDEO_FPS
     T, H, W = grid
     seconds = max(clock.video_seconds(T, fps), clock.audio_seconds(audio_len))
@@ -121,10 +122,10 @@ def _coords(
         axis = torch.arange(group, group + n, device=device) if text else torch.full((n,), group, device=device)
         coords.append(to_4axis(value, axis, zero_thw=text))
 
-    add(get_coords((T, H, W), (T, H, W), clock.video_positions(T, fps, seconds), device), cursor)
+    add(get_coords((T, H, W), (T, H, W), clock.video_positions(T, fps, seconds) if times is None else times[0], device), cursor)
     cursor += 1
     if audio_len:
-        audio_t = clock.audio_positions(audio_len, 0.0, seconds)
+        audio_t = clock.audio_positions(audio_len, 0.0, seconds) if times is None else times[1]
         add(get_coords((audio_len, 1, 1), (audio_len, 1, 1), audio_t, device), cursor)
         cursor += 1
     if text_len:
@@ -180,6 +181,7 @@ class Sequence:
         text: torch.Tensor,
         refs: References,
         device: torch.device,
+        times: Optional[tuple[torch.Tensor, torch.Tensor]] = None,
     ) -> None:
         self.cfg, self.grid, self.device = cfg, grid, device
         self.V, self.A, L = math.prod(grid), audio_len, text.shape[0]
@@ -196,7 +198,7 @@ class Sequence:
         )
         pad_coords = get_coords((pad, 1, 1), (pad, 1, 1), device=device)
         pad_coords = to_4axis(pad_coords, torch.zeros(pad, device=device), zero_thw=True)
-        self.coords = torch.cat(_coords(cfg, grid, fps, stride, audio_len, L, refs, device) + [pad_coords])
+        self.coords = torch.cat(_coords(cfg, grid, fps, stride, audio_len, L, refs, device, times) + [pad_coords])
 
         # Latent rows of everything but the noisy video and audio; text rows: the text, then the padding.
         self.static_x = torch.zeros(self.total, 64, device=device)

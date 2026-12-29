@@ -1324,7 +1324,7 @@ class MAGI2Sampler:
                 attention_backend=attention_backend,
                 save_resume_checkpoint=bool(save_resume_checkpoint),
                 preview_step=int(preview_step),
-                spark_keep_percent=float(spark_keep_percent),
+                spark_keep_percent=float(spark_keep_percent), window=latent_image.get("window"),
             )
         except torch.cuda.OutOfMemoryError as exc:
             from .backend.pipeline import longest_seconds
@@ -1342,7 +1342,7 @@ class MAGI2Sampler:
             ) from exc
         elapsed = time.time() - t0
         clips = int(out.get("batch_size", batch_size))
-        if sampler is None and sigmas is None and ref_latents is None and not save_resume_checkpoint:
+        if sampler is None and sigmas is None and ref_latents is None and not save_resume_checkpoint and not latent_image.get("window"):
             times.record(
                 os.path.basename(str(model["model_path"])), str(speed_mode),
                 times.tokens(width, height, seconds, fps), clips, int(steps), elapsed, str(attention_backend),
@@ -1451,6 +1451,31 @@ class MAGI2LoadSavedClip:
         return (load(file),)
 
 
+class MAGI2LongVideo:
+    CATEGORY = "MAGI-2"
+    RETURN_TYPES = ("MAGI2_LATENT",)
+    RETURN_NAMES = ("latent",)
+    FUNCTION = "apply"
+    DESCRIPTION = (
+        "Experimental. Makes a long video as overlapping windows. Every layer is loaded once and works on all of them, "
+        "so the card only needs room for one window. Put it between Empty Latent and Sampler."
+    )
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "latent": ("MAGI2_LATENT",),
+                "seconds": ("FLOAT", {"default": 30.0, "min": 5.0, "max": 120.0, "step": 0.5, "tooltip": "Length of the whole video. Replaces the seconds of Empty Latent."}),
+                "window_seconds": ("FLOAT", {"default": 10.0, "min": 1.0, "max": 20.0, "step": 0.5, "tooltip": "Length of one window. Longer windows keep people and places more alike, and need more memory."}),
+                "overlap_seconds": ("FLOAT", {"default": 2.5, "min": 0.3, "max": 10.0, "step": 0.1, "tooltip": "How much of a window is shared with the next one. More overlap hides the joins and takes longer."}),
+            }
+        }
+
+    def apply(self, latent, seconds, window_seconds, overlap_seconds):
+        return ({**latent, "seconds": float(seconds), "window": (float(window_seconds), float(overlap_seconds))},)
+
+
 class MAGI2HardwareAdvisor:
     CATEGORY = "MAGI-2"
     RETURN_TYPES = ("MAGI2_SWAP", "STRING", "INT", "FLOAT", "FLOAT")
@@ -1556,6 +1581,7 @@ _REGISTRY = [
     (MAGI2W4A8EncodeReferences, "MAGI-2 · Encode References (R2V)"),
     (MAGI2W4A8DecodeBatch, "MAGI-2 · Decode Batch (All Clips)"),
     (MAGI2LoadSavedClip, "MAGI-2 · Load Saved Clip"),
+    (MAGI2LongVideo, "MAGI-2 · Long Video (Experimental)"),
     # Legacy V1 nodes kept for 100% backward compatibility with saved workflows
     (MAGI2W4A8BlockSwap, "MAGI-2 · Memory & Swap (Legacy)"),
     (MAGI2W4A8ModelLoader, "MAGI-2 · Load Model (Legacy)"),

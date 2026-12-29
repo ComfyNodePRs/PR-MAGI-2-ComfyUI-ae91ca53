@@ -1096,17 +1096,19 @@ def sample_latents(
     guide_audio: dict | None = None,
     film_cb: Callable | None = None,
     plan_cb: Callable | None = None,
+    window: tuple[float, float] | None = None,
 ) -> dict:
     """Run joint video + stereo audio denoising with layer-streamed W4A8 MAGI-2.
 
     ``guide_audio``: result of ``encode_guide_audio``; its latents stay clean, so the video follows that sound.
     ``film_cb(step, video_x0)``: called after every step with the clip as it looks so far, [C, T, H, W].
-    ``plan_cb(dict)``: called once before the first step with the memory settings of this run."""
+    ``plan_cb(dict)``: called once before the first step with the memory settings of this run.
+    ``window``: (seconds, overlap) to make one long video of overlapping windows, see ``windows``."""
     code_dir: Path = model_bundle["code_dir"]
     ensure_magi2_imports(code_dir)
     from .native.config import load_config
     from .native.transformer import Magi2Transformer
-    from .native.sequence import References, Sequence
+    from .native.sequence import References, Sequence, _Clock
     from .native.sampling import denoise, latent_lengths, sample_noise
 
     device = get_device()
@@ -1166,6 +1168,21 @@ def sample_latents(
     )
 
     prompt_texts = list(cond.get("texts") or [cond["text"]])
+    from . import windows
+
+    parts = windows.plan(float(seconds), float(window[0]), float(window[1]), float(fps), ec.vae_stride[0]) if window else None
+    if parts is not None:
+        if not use_official_euler or cache_mode != "Off (Exact)":
+            raise ValueError("Long Video works with sampler_name euler, scheduler magi2_shifted, the default shifts and speed_mode Exact.")
+        if first_frame is not None or guide is not None or int(batch_size) > 1:
+            raise ValueError("Long Video cannot be used with a first frame, your own sound or batch_size above 1 yet.")
+        if len(prompt_texts) not in (1, parts.count):
+            raise ValueError(f"This video has {parts.count} windows. Give one prompt for all of them or {parts.count} prompts, not {len(prompt_texts)}.")
+        if len(prompt_texts) == 1:
+            prompt_texts = prompt_texts * parts.count
+        T, A, save_resume_checkpoint, preview_step = parts.window_frames, parts.window_audio, False, 0
+        print("[MAGI2-W4A8] Long video in windows: " + ", ".join(
+            f"{s:.1f}-{s + T * ec.vae_stride[0] / fps:.1f} s" for s in parts.starts), flush=True)
     per_prompt_batch = max(1, int(batch_size))
     clip_prompt_idx = [u for u in range(len(prompt_texts)) for _ in range(per_prompt_batch)]
     batch_n = len(clip_prompt_idx)
@@ -1280,8 +1297,10 @@ def sample_latents(
             text=t.to(device),
             refs=refs_obj,
             device=device,
+            times=None if parts is None else windows.positions(
+                _Clock(ec.data_proxy_config, ec.vae_stride[0], device), parts, n, float(fps)),
         )
-        for t in prompt_texts
+        for n, t in enumerate(prompt_texts)
     ]
     clip_seqs = [seqs_unique[u] for u in clip_prompt_idx]
     seq_lens = [s.valid for s in seqs_unique]
@@ -1532,6 +1551,12 @@ def sample_latents(
             ropes = [ropes_u[u] for u in clip_prompt_idx]
             ctxs = [ctxs_u[u] for u in clip_prompt_idx]
             text_rows_list = [trows_u[u] for u in clip_prompt_idx]
+            if parts is not None:  # one noise for the whole video: windows agree where they overlap
+                noise = sample_noise((1, ec.z_dim, parts.frames, *grid[1:]), seed=int(seed), stream="base_video", device=device)[0]
+                videos = windows.split(noise, parts.video, T, 1)
+                noise = sample_noise((1, parts.audio_rows, 64), seed=int(seed), stream="base_audio", device=device)[0]
+                audios = windows.split(noise, parts.audio, A, 0)
+                del noise
             audios = [_hold_audio(a) for a in audios]
             t_grid, h_grid, w_grid = clip_seqs[0].grid
             start_step = 0
@@ -1609,6 +1634,11 @@ def sample_latents(
                     audios[b] = _hold_audio(audios[b] - a_vel * da)
                     del hid_b, out_b, v_vel, a_vel
                 del hiddens_cpu
+                if parts is not None:
+                    whole_video = windows.join(videos, parts.video, parts.frames, 1)
+                    whole_audio = windows.join(audios, parts.audio, parts.audio_rows, 0)
+                    videos = windows.split(whole_video, parts.video, T, 1)
+                    audios = windows.split(whole_audio, parts.audio, A, 0)
                 if want_preview and x0_hats:
                     try:
                         p_img = _render_batch_preview(
@@ -1647,6 +1677,8 @@ def sample_latents(
                 )
             if ckpt_path is not None:
                 ckpt_path.unlink(missing_ok=True)
+            if parts is not None:
+                videos, audios, batch_n = [whole_video], [whole_audio], 1
             video_cpus = [v.detach().cpu() for v in videos]
             audio_cpus = [a.detach().cpu() for a in audios]
             del videos, audios, ropes_u, ctxs_u, trows_u, ropes, ctxs, text_rows_list
