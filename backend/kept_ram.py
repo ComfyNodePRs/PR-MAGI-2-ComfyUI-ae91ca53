@@ -8,7 +8,9 @@ from torch import Tensor
 
 KEEP = False
 Pack = dict[str, "Tensor | None"]
-_packs: dict[tuple[str, int | str], Pack] = {}
+_packs: dict[tuple[str, int], Pack] = {}
+# EntroPack exact-pinned slab caches kept across videos: (model_dir_str -> (ram_cache, non_moe_cpu, meta_cache))
+_ep_state: dict[str, tuple[dict, dict, dict]] = {}
 
 
 def _size(pack: Pack) -> int:
@@ -17,7 +19,11 @@ def _size(pack: Pack) -> int:
 
 def held() -> int:
     """Bytes that would be free again after ``drop()``."""
-    return sum(map(_size, _packs.values()))
+    ep_bytes = 0
+    for ram_c, nm_c, _ in _ep_state.values():
+        ep_bytes += sum(t.numel() * t.element_size() for t in ram_c.values() if t is not None)
+        ep_bytes += sum(t.numel() * t.element_size() for t in nm_c.values() if t is not None)
+    return sum(map(_size, _packs.values())) + ep_bytes
 
 
 def put(model: str, packs: dict[int, Pack]) -> None:
@@ -33,26 +39,31 @@ def take(model: str, layer: int) -> Pack | None:
     return _packs.pop((model, layer), None)
 
 
+def put_ep(model: str, ram_cache: dict, non_moe_cpu: dict, meta_cache: dict) -> None:
+    """Retain EntroPack pinned RAM slabs, raw non-MoE tensors, and parsed CPU headers across videos."""
+    if not KEEP or (not ram_cache and not non_moe_cpu):
+        return
+    drop(all_but=f"ep:{model}")
+    _ep_state[f"ep:{model}"] = (dict(ram_cache), dict(non_moe_cpu), dict(meta_cache))
+
+
+def take_ep(model: str, limit: int) -> tuple[dict, dict, dict] | None:
+    """Pop retained EntroPack caches for ``model`` so the next run skips cold SSD reads & pinning. Slabs beyond
+    ``limit`` bytes and every other model are dropped: two of them do not fit in RAM."""
+    state = _ep_state.pop(f"ep:{model}", None)
+    drop()
+    if state is None:
+        return None
+    slabs, used = {}, 0
+    for key, t in state[0].items():
+        size = t.numel() * t.element_size()
+        if used + size <= limit:
+            slabs[key], used = t, used + size
+    return slabs, state[1], state[2]
+
+
 def drop(all_but: str | None = None) -> None:
     for key in [k for k in _packs if k[0] != all_but]:
         del _packs[key]
-
-
-def put_tensors(model: str, tensors: dict[str, Tensor]) -> None:
-    """The same for weights that are kept one by one (EntroPack)."""
-    if KEEP:
-        _packs.update({(model, name): {"gu_q": t} for name, t in tensors.items() if t.is_pinned()})
-
-
-def take_tensors(model: str, limit: int) -> dict[str, Tensor]:
-    """Everything kept for ``model``, up to ``limit`` bytes. The rest and other models are dropped."""
-    out: dict[str, Tensor] = {}
-    used = 0
-    for key in [k for k in _packs if k[0] == model and isinstance(k[1], str)]:
-        t = _packs.pop(key)["gu_q"]
-        size = t.numel() * t.element_size()
-        if used + size <= limit:
-            out[key[1]] = t
-            used += size
-    drop()
-    return out
+    for key in [k for k in _ep_state if k != all_but]:
+        del _ep_state[key]

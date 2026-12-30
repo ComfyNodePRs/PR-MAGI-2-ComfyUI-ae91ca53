@@ -207,6 +207,52 @@ def test_hardware_aware_router_bias(tmp_path: Path) -> None:
         eo._import_entropack = orig_imp
 
 
+def test_keep_in_ram_reuses_slabs_zero_ssd(tmp_path: Path):
+    import json
+    import types
+    import torch
+    from safetensors.torch import save_file
+    from backend import entropack_ops as eo
+    from backend import kept_ram
+
+    key = "block.layers.2.mlp.moe_mlp.W_gate_up.ep_slab_000"
+    t = torch.arange(32, dtype=torch.uint8)
+    save_file({key: t}, str(tmp_path / "model-00001-of-00001.safetensors"))
+    (tmp_path / "model.safetensors.index.json").write_text(
+        json.dumps(
+            {
+                "metadata": {"format": "magi2_entropack_v1", "target_bpp": 2.3, "non_moe_bpp": 6.0, "chunk_experts": 64},
+                "weight_map": {key: "model-00001-of-00001.safetensors"},
+            }
+        )
+    )
+    orig_imp = eo._import_entropack
+    eo._import_entropack = lambda: types.SimpleNamespace(EntroPackLossyConfig=lambda **kw: kw)
+    prev_keep = kept_ram.KEEP
+    try:
+        kept_ram.drop()
+        kept_ram.KEEP = True
+        r1 = eo.EntroPackSlabReader(tmp_path, device="cpu", ram_cache_bytes=1024, pin_memory=False)
+        got1 = r1._read_slab_cpu(key)
+        assert r1.ssd_reads == 1 and r1.ram_hits == 0
+        r1.close()
+        assert kept_ram.held() == 32
+
+        r2 = eo.EntroPackSlabReader(tmp_path, device="cpu", ram_cache_bytes=1024, pin_memory=False)
+        got2 = r2._read_slab_cpu(key)
+        assert r2.ssd_reads == 0 and r2.ram_hits == 1
+        assert torch.equal(got1, got2)
+        r2.close()
+
+        kept_ram.KEEP = False
+        kept_ram.drop()
+        assert kept_ram.held() == 0
+    finally:
+        kept_ram.KEEP = prev_keep
+        kept_ram.drop()
+        eo._import_entropack = orig_imp
+
+
 def test_mlps_in_parts_are_the_same() -> None:
     from types import SimpleNamespace
 
@@ -223,29 +269,6 @@ def test_mlps_in_parts_are_the_same() -> None:
     x = torch.randn(5200, 64, dtype=torch.bfloat16)
     with torch.no_grad():
         assert torch.allclose(long_video.dense_mlp_forward(mlp, x.clone(), ctx).float(), mlp(x, ctx).float(), atol=1e-2)
-
-
-def test_weights_kept_for_the_next_video(monkeypatch) -> None:
-    import torch
-
-    from backend import kept_ram
-
-    class Pinned(torch.Tensor):
-        def is_pinned(self, device=None):
-            return True
-
-    def weight():
-        return torch.zeros(100, dtype=torch.uint8).as_subclass(Pinned)
-
-    kept_ram.drop()
-    kept_ram.put_tensors("a", {"x": weight()})
-    assert kept_ram.held() == 0  # off
-    monkeypatch.setattr(kept_ram, "KEEP", True)
-    kept_ram.put_tensors("a", {"x": weight(), "y": weight(), "loose": torch.zeros(100, dtype=torch.uint8)})
-    assert kept_ram.held() == 200
-    assert list(kept_ram.take_tensors("a", 150)) == ["x"] and kept_ram.held() == 0
-    kept_ram.put_tensors("a", {"x": weight()})
-    assert kept_ram.take_tensors("b", 1000) == {} and kept_ram.held() == 0
 
 
 def test_moe_layer_in_parts_is_the_same() -> None:
@@ -267,3 +290,16 @@ def test_moe_layer_in_parts_is_the_same() -> None:
     x = torch.randn(5200, 64, dtype=torch.bfloat16)
     with torch.no_grad():
         assert torch.allclose(long_video.moe_mlp_forward(layer, x.clone(), ctx).float(), layer(x, ctx).float(), atol=1e-2)
+
+
+def test_another_model_drops_the_kept_one(monkeypatch) -> None:
+    import torch
+
+    from backend import kept_ram
+
+    monkeypatch.setattr(kept_ram, "KEEP", True)
+    slabs = {"x": torch.zeros(100, dtype=torch.uint8), "y": torch.zeros(100, dtype=torch.uint8)}
+    kept_ram.put_ep("a", slabs, {}, {})
+    assert list(kept_ram.take_ep("a", 150)[0]) == ["x"] and kept_ram.held() == 0
+    kept_ram.put_ep("a", slabs, {}, {})
+    assert kept_ram.take_ep("b", 1000) is None and kept_ram.held() == 0

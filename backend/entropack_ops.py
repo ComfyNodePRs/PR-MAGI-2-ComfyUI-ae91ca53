@@ -297,11 +297,8 @@ class EntroPackSlabReader:
         self._max_open_handles: int = 16
         self._shard_hdr: dict[str, tuple[int, dict[str, Any]]] = {}
         self._shard_meta: dict[str, dict[str, Any]] = {}
-        from . import kept_ram
-
-        # the weights of the last video, when keep_in_ram is on
-        self._ram_cache: OrderedDict[str, Tensor] = OrderedDict(kept_ram.take_tensors(str(self.model_dir), self.ram_cache_bytes))
-        self._ram_used: int = sum(t.numel() * t.element_size() for t in self._ram_cache.values())
+        self._ram_cache: OrderedDict[str, Tensor] = OrderedDict()
+        self._ram_used: int = 0
         # Non-MoE raw/compressed CPU cache so non-MoE params are never re-read from SSD every step
         self._non_moe_cpu: dict[str, Tensor] = {}
         # Static first-K-layers compressed uint8 slab VRAM cache (avoids cyclic LRU thrashing when cache < model)
@@ -345,6 +342,25 @@ class EntroPackSlabReader:
             [torch.cuda.Event(), torch.cuda.Event()] if self.enable_ping_pong else []
         )
         self._slot_primed: list[bool] = [False, False]
+        # Restore retained pinned RAM slabs & headers when keep_in_ram=True (skips 216s cold read!)
+        try:
+            from . import kept_ram
+
+            restored = kept_ram.take_ep(str(self.model_dir), self.ram_cache_bytes)
+            if restored is not None:
+                old_ram, old_nm, old_meta = restored
+                self._ram_cache.update(old_ram)
+                self._ram_used = sum(t.numel() * t.element_size() for t in self._ram_cache.values())
+                self._non_moe_cpu.update(old_nm)
+                self._ep_meta_cache.update(old_meta)
+                print(
+                    f"[MAGI2-EntroPack] keep_in_ram restored {len(self._ram_cache)} slabs "
+                    f"({self._ram_used / (1024**3):.1f} GiB) + {len(self._non_moe_cpu)} non-MoE tensors "
+                    "(0 SSD reads!)",
+                    flush=True,
+                )
+        except Exception:
+            pass
         # Reuse MAGI-2-ComfyUI's verified SM120 Triton grouped GEMM when available (4-27x faster than Python loop!)
         self._grouped_mm = None
         self._build_tile_table = None
@@ -380,6 +396,13 @@ class EntroPackSlabReader:
             self._io_pool.shutdown(wait=True, cancel_futures=True)
             self._io_pool = None
         with self._lock:
+            try:
+                from . import kept_ram
+
+                if kept_ram.KEEP and (self._ram_cache or self._non_moe_cpu):
+                    kept_ram.put_ep(str(self.model_dir), self._ram_cache, self._non_moe_cpu, self._ep_meta_cache)
+            except Exception:
+                pass
             for fd in self._fds.values():
                 try:
                     os.close(fd)
@@ -389,9 +412,6 @@ class EntroPackSlabReader:
             self._fd_locks.clear()
             self._fd_order.clear()
             self._shard_hdr.clear()
-            from . import kept_ram
-
-            kept_ram.put_tensors(str(self.model_dir), self._ram_cache)
             self._ram_cache.clear()
             self._ram_used = 0
             self._non_moe_cpu.clear()
