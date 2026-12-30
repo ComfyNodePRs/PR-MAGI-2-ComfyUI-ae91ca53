@@ -56,7 +56,9 @@ def cuda_kernels(device: str):
         import comfy_kitchen as ck
         from comfy_kitchen.backends import cuda
 
-        if not (callable(getattr(cuda, "sol_key_order", None)) and cuda.sol_attn_is_available(torch.device(device), 128)):
+        if not callable(getattr(cuda, "sol_key_order", None)) or 128 not in cuda.SOL_ATTN_HEAD_DIMS:
+            return None
+        if torch.cuda.get_device_capability(torch.device(device)) < (7, 5):
             return None
         return cuda if ck.list_backends().get("cuda", {}).get("available") else None
     except Exception:  # another library version, or no such card

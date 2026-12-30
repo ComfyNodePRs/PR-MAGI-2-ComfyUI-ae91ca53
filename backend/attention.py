@@ -147,7 +147,11 @@ def grouped(q, k, v, sinks, valid, mode, tau=-4.0, rows=None):
         import inspect
 
         import comfy_kitchen as ck
-        if not _sol_attn_available(ck, q.device, dim):
+        if mode == "Spark" and dim == 128:  # also where ComfyUI turned the kernels off, with a PyTorch for CUDA 12
+            from .kitchen import cuda_kernels
+
+            ck = cuda_kernels(str(q.device)) or ck
+        if not getattr(ck, "SOL_ATTN_HEAD_DIMS", None) and not _sol_attn_available(ck, q.device, dim):
             raise RuntimeError(f"{mode} requires a compatible Comfy Kitchen GPU kernel; switch back to Default or Flash H8.")
         if mode == "Spark":
             if "key_order_from" not in inspect.signature(ck.sol_attn).parameters:
