@@ -297,8 +297,11 @@ class EntroPackSlabReader:
         self._max_open_handles: int = 16
         self._shard_hdr: dict[str, tuple[int, dict[str, Any]]] = {}
         self._shard_meta: dict[str, dict[str, Any]] = {}
-        self._ram_cache: OrderedDict[str, Tensor] = OrderedDict()
-        self._ram_used: int = 0
+        from . import kept_ram
+
+        # the weights of the last video, when keep_in_ram is on
+        self._ram_cache: OrderedDict[str, Tensor] = OrderedDict(kept_ram.take_tensors(str(self.model_dir), self.ram_cache_bytes))
+        self._ram_used: int = sum(t.numel() * t.element_size() for t in self._ram_cache.values())
         # Non-MoE raw/compressed CPU cache so non-MoE params are never re-read from SSD every step
         self._non_moe_cpu: dict[str, Tensor] = {}
         # Static first-K-layers compressed uint8 slab VRAM cache (avoids cyclic LRU thrashing when cache < model)
@@ -386,6 +389,9 @@ class EntroPackSlabReader:
             self._fd_locks.clear()
             self._fd_order.clear()
             self._shard_hdr.clear()
+            from . import kept_ram
+
+            kept_ram.put_tensors(str(self.model_dir), self._ram_cache)
             self._ram_cache.clear()
             self._ram_used = 0
             self._non_moe_cpu.clear()
@@ -1100,8 +1106,14 @@ class EntroPackMagi2Wrapper:
     def _install_wrappers(self) -> None:
         import time
 
+        from types import MethodType
+
+        from .long_video import dense_mlp_forward, moe_mlp_forward
+
         total = len(self.model.block.layers)
         for i, layer in enumerate(self.model.block.layers):
+            # in parts: at once, the last layers of a 5 s video at 896x512 need 13 GB
+            layer.mlp.forward = MethodType(moe_mlp_forward if hasattr(layer.mlp, "moe_mlp") else dense_mlp_forward, layer.mlp)
             orig_fwd = layer.forward
 
             def _make(idx: int, fn):

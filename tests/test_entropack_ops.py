@@ -205,3 +205,65 @@ def test_hardware_aware_router_bias(tmp_path: Path) -> None:
         r.close()
     finally:
         eo._import_entropack = orig_imp
+
+
+def test_mlps_in_parts_are_the_same() -> None:
+    from types import SimpleNamespace
+
+    import torch
+
+    from backend import long_video
+    from backend.native import transformer as T
+
+    torch.manual_seed(0)
+    mlp = T.MLP(64, 96, 3)
+    for p in mlp.parameters():
+        torch.nn.init.normal_(p, std=0.1)
+    ctx = SimpleNamespace(sizes=[5000, 200, 0])
+    x = torch.randn(5200, 64, dtype=torch.bfloat16)
+    with torch.no_grad():
+        assert torch.allclose(long_video.dense_mlp_forward(mlp, x.clone(), ctx).float(), mlp(x, ctx).float(), atol=1e-2)
+
+
+def test_weights_kept_for_the_next_video(monkeypatch) -> None:
+    import torch
+
+    from backend import kept_ram
+
+    class Pinned(torch.Tensor):
+        def is_pinned(self, device=None):
+            return True
+
+    def weight():
+        return torch.zeros(100, dtype=torch.uint8).as_subclass(Pinned)
+
+    kept_ram.drop()
+    kept_ram.put_tensors("a", {"x": weight()})
+    assert kept_ram.held() == 0  # off
+    monkeypatch.setattr(kept_ram, "KEEP", True)
+    kept_ram.put_tensors("a", {"x": weight(), "y": weight(), "loose": torch.zeros(100, dtype=torch.uint8)})
+    assert kept_ram.held() == 200
+    assert list(kept_ram.take_tensors("a", 150)) == ["x"] and kept_ram.held() == 0
+    kept_ram.put_tensors("a", {"x": weight()})
+    assert kept_ram.take_tensors("b", 1000) == {} and kept_ram.held() == 0
+
+
+def test_moe_layer_in_parts_is_the_same() -> None:
+    from types import SimpleNamespace
+
+    import torch
+
+    from backend import long_video
+    from backend.native import transformer as T
+
+    torch.manual_seed(0)
+    moe = SimpleNamespace(num_heads=2, num_experts=4, top_k=2, route_scale=1.0, expert_intermediate_size=16,
+                          split_merge_intermediate_size=64, shared_expert_intermediate_size=32, modality_specific_expert_intermediate_size=32)
+    layer = T.MoELayer(SimpleNamespace(hidden_size=64, moe_config=moe))
+    for p in layer.parameters():
+        torch.nn.init.normal_(p, std=0.1)
+    layer.moe_mlp = torch.nn.Identity()
+    ctx = SimpleNamespace(sizes=[5000, 200, 0])
+    x = torch.randn(5200, 64, dtype=torch.bfloat16)
+    with torch.no_grad():
+        assert torch.allclose(long_video.moe_mlp_forward(layer, x.clone(), ctx).float(), layer(x, ctx).float(), atol=1e-2)

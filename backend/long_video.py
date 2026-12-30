@@ -82,6 +82,20 @@ def dense_mlp_forward(self, x: Tensor, ctx) -> Tensor:
     return out
 
 
+def moe_mlp_forward(self, x: Tensor, ctx) -> Tensor:
+    """``MoELayer.forward`` with the shared experts in parts. The result is the same."""
+    from .native.transformer import swiglu7
+
+    x = self.pre_norm(x, ctx.sizes)
+    out = self.merge_linear(self.moe_mlp(self.split_linear(x)))
+    for lo, hi, part in segments(ctx.sizes):
+        rows = x[lo:hi]
+        shared = self.shared_down_proj(swiglu7(self.shared_gate_up_proj(rows)).to(x.dtype))
+        specific = swiglu7(self.modality_gate_up_proj(rows, part)).to(x.dtype)
+        out[lo:hi] += shared + self.modality_down_proj(specific, part)
+    return out
+
+
 def norm_forward(self, x: Tensor, sizes) -> Tensor:
     """``RMSNorm.forward`` in parts and over ``x``: the FP32 copies of a whole long video do not fit."""
     from .native.transformer import rms_norm

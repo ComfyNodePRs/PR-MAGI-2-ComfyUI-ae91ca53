@@ -8,7 +8,7 @@ from torch import Tensor
 
 KEEP = False
 Pack = dict[str, "Tensor | None"]
-_packs: dict[tuple[str, int], Pack] = {}
+_packs: dict[tuple[str, int | str], Pack] = {}
 
 
 def _size(pack: Pack) -> int:
@@ -36,3 +36,23 @@ def take(model: str, layer: int) -> Pack | None:
 def drop(all_but: str | None = None) -> None:
     for key in [k for k in _packs if k[0] != all_but]:
         del _packs[key]
+
+
+def put_tensors(model: str, tensors: dict[str, Tensor]) -> None:
+    """The same for weights that are kept one by one (EntroPack)."""
+    if KEEP:
+        _packs.update({(model, name): {"gu_q": t} for name, t in tensors.items() if t.is_pinned()})
+
+
+def take_tensors(model: str, limit: int) -> dict[str, Tensor]:
+    """Everything kept for ``model``, up to ``limit`` bytes. The rest and other models are dropped."""
+    out: dict[str, Tensor] = {}
+    used = 0
+    for key in [k for k in _packs if k[0] == model and isinstance(k[1], str)]:
+        t = _packs.pop(key)["gu_q"]
+        size = t.numel() * t.element_size()
+        if used + size <= limit:
+            out[key[1]] = t
+            used += size
+    drop()
+    return out
