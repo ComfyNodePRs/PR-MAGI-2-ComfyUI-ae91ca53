@@ -29,7 +29,8 @@ def segments(sizes, part: int = PART):
 
 def attention_forward(self, x: Tensor, rope: Tensor, ctx) -> Tensor:
     """``Attention.forward`` without full-length FP32 copies. ``x`` is written over: nobody needs it afterwards."""
-    from .attention import backend, local_parts, over_queries
+    from .attention import backend, head_need, local_parts, over_queries
+    from .gate_budget import head_need as find_need
     from .native import transformer as T
 
     rows, H, G, D = x.shape[0], self.num_heads_q, self.num_heads_kv, self.head_dim
@@ -44,6 +45,8 @@ def attention_forward(self, x: Tensor, rope: Tensor, ctx) -> Tensor:
         q[at] = T.apply_rope(self.q_norm(pq.reshape(-1, H, D), sizes), rope[at]).to(q.dtype)
         k[at] = T.apply_rope(self.k_norm(pk.reshape(-1, G, D), sizes), rope[at]).to(k.dtype)
         v[at] = pv.reshape(-1, G, D).to(v.dtype)
+    need = head_need.set(find_need(gate, v, self.linear_proj, ctx.sizes)
+                         if backend.get() == "Similar" else None)
     token = over_queries.set(True)
     try:
         clips = getattr(ctx, "clips", None)
@@ -60,6 +63,7 @@ def attention_forward(self, x: Tensor, rope: Tensor, ctx) -> Tensor:
                 out[first:last] = T.attention_with_sinks(q[first:last], k[first:last], v[first:last], self.sinks, valid)
     finally:
         over_queries.reset(token)
+        head_need.reset(need)
     del q, k, v
     for lo, hi, sizes in segments(ctx.sizes):
         part = (out[ctx.perm[lo:hi]].float() * gate[lo:hi, :, None]).flatten(1).bfloat16()

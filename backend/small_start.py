@@ -17,6 +17,7 @@ def small_grid(grid: tuple[int, int, int], scale: float) -> tuple[int, int, int]
     return grid[0], max(1, round(grid[1] * scale)), max(1, round(grid[2] * scale))
 
 
+DTYPE = torch.bfloat16  # of the VAE that enlarges between two stages
 GROW = ["Off", "2 sizes", "3 sizes"]
 
 
@@ -49,20 +50,32 @@ def resize(latent: Tensor, height: int, width: int) -> Tensor:
     return out.transpose(0, 1).to(latent.dtype)
 
 
+def retime(video: Tensor, frames: int) -> Tensor:
+    """[C, T, H, W] to another number of frames over the same time, in parts that fit on the card."""
+    if video.shape[1] == frames:
+        return video
+    at = torch.linspace(0, video.shape[1] - 1, frames, device=video.device)
+    low = at.floor().long().clamp(max=video.shape[1] - 2)
+    part = (at - low).to(torch.float32)[None, :, None, None]
+    return torch.lerp(video[:, low].float(), video[:, low + 1].float(), part).to(video.dtype)
+
+
 @torch.no_grad()
-def enlarge_picture(clean: Tensor, height: int, width: int, vae_path, stride: int = 16) -> Tensor:
+def enlarge_picture(clean: Tensor, height: int, width: int, vae_path, stride: int = 16, frames: int | None = None) -> Tensor:
     """The same through the pictures: decode, enlarge, encode. Values between two latent pixels mean nothing to the
     model, and enlarging the latent itself leaves small blocks and bright edges."""
     from .native.vae2_2 import get_vae2_2
 
-    vae = get_vae2_2(str(vae_path), clean.device, weight_dtype=torch.float32)
+    vae = get_vae2_2(str(vae_path), clean.device, weight_dtype=DTYPE)
     try:
-        small = vae.decode(clean[None].float())[0].cpu()
+        small = vae.decode(clean[None].to(DTYPE))[0].float().cpu()
+        if frames is not None and frames != clean.shape[1]:
+            small = retime(small, 1 + (frames - 1) * 4)
         large = torch.empty(small.shape[0], small.shape[1], height * stride, width * stride)
         for lo in range(0, small.shape[1], 16):
             large[:, lo:lo + 16] = resize(small[:, lo:lo + 16].to(clean.device), height * stride, width * stride).cpu()
         del small
-        return vae.encode(large.clamp_(-1, 1)[None].to(clean.device))[0].to(clean.dtype)
+        return vae.encode(large.clamp_(-1, 1)[None].to(clean.device, DTYPE))[0].to(clean.dtype)
     finally:
         del vae
         gc.collect()

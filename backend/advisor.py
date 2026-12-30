@@ -197,7 +197,10 @@ def _detect_ram() -> tuple[float, float]:
 
 def automatic_ram_gb() -> float:
     """What ``ram_gb = 0`` means: the RAM that is free now, less enough for the system and the text encoder."""
+    from . import kept_ram
+
     total, free = _detect_ram()
+    free += kept_ram.held() / 1024**3  # the experts of the last video: this one takes them over
     return float(int(max(0.0, free - max(20.0, 0.22 * total))))
 
 

@@ -66,6 +66,7 @@ class SwapConfig:
     ram_cache_gb: float = 0.0
     vram_cache_gb: float = 0.0
     direct_io: bool = True
+    keep_in_ram: bool = False
 
 
 NATIVE_CONFIG = Path(__file__).resolve().parent / "native" / "magi2.json"
@@ -1296,6 +1297,11 @@ def sample_latents(
         if progress_cb is not None:
             progress_cb(ticks[0], eff_steps * total_layers)
 
+    from . import kept_ram, pread_safetensors, w4a8_ops
+
+    kept_ram.KEEP = w4a8_ops.LOCK_RAM = pread_safetensors.FILL_FIRST = bool(swap.keep_in_ram)
+    if not swap.keep_in_ram:
+        kept_ram.drop()
     joined = batch_n > 1 and cache_mode == "Off (Exact)"  # all clips in one pass, see clips.py
     if _is_ep:
         wrapper = EntroPackMagi2Wrapper(
@@ -1439,7 +1445,7 @@ def sample_latents(
         save_resume_checkpoint = False
         for g in dict.fromkeys(step_grids):
             step_seqs[g] = clip_seqs[0] if g == grid else Sequence(
-                ec.data_proxy_config, grid=g, fps=float(fps), stride=ec.vae_stride[0], audio_len=A,
+                ec.data_proxy_config, grid=g, fps=float(fps) * (0.5 if g[0] != grid[0] else 1.0), stride=ec.vae_stride[0], audio_len=A,
                 text=prompt_texts[0].to(device), refs=refs_obj, device=device)
         print("[MAGI2-W4A8] Small start: " + ", ".join(
             f"{step_grids.count(g)} step(s) at {g[2] * ec.vae_stride[2]}x{g[1] * ec.vae_stride[1]}" for g in step_seqs), flush=True)
@@ -1447,11 +1453,13 @@ def sample_latents(
             print("[MAGI2-W4A8] Small start: Wan2.2_VAE.pth is not in models/vae. Without it the enlarged video is less clean. "
                   "Download: hf download Wan-AI/Wan2.2-TI2V-5B Wan2.2_VAE.pth --local-dir models/vae", flush=True)
 
-    def _enlarged(clean: torch.Tensor, height: int, width: int) -> torch.Tensor:
+    def _enlarged(clean: torch.Tensor, frames: int, height: int, width: int, t: float) -> torch.Tensor:
         t_s = time.time()
-        for attempt in range(2 if vae_path is not None else 0):
+        # Almost pure noise comes on top: the blocks that a direct enlargement leaves are not visible under it.
+        by_picture = vae_path is not None and (t < 0.95 or frames != clean.shape[1])
+        for attempt in range(2 if by_picture else 0):
             try:
-                out = small_start.enlarge_picture(clean, height, width, vae_path, ec.vae_stride[1])
+                out = small_start.enlarge_picture(clean, height, width, vae_path, ec.vae_stride[1], frames)
                 print(f"[MAGI2-W4A8] Enlarged to {width * ec.vae_stride[2]}x{height * ec.vae_stride[1]} in {time.time() - t_s:.1f}s", flush=True)
                 return out
             except torch.cuda.OutOfMemoryError:
@@ -1459,7 +1467,7 @@ def sample_latents(
                     wrapper.free_card()
                 gc.collect()
                 torch.cuda.empty_cache()
-        return small_start.resize(clean, height, width)
+        return small_start.resize(small_start.retime(clean, frames), height, width)
 
     seq_lens = [s.valid for s in seqs_unique]
     tok_desc = str(seq_lens[0]) if len(set(seq_lens)) == 1 else f"{min(seq_lens)}-{max(seq_lens)} (var)"
@@ -1501,7 +1509,8 @@ def sample_latents(
             state_gb = tokens * 24576 * 2 / 2**30
             on_card = long_video.needed_gb(tokens) + state_gb + 2.0 <= free_gb
             run_model[0] = long_video.enable(model, device if on_card else None)
-            fitting = 0.0
+            # the common weights of all layers are waited for in every step, so they get the room that is left
+            fitting = min(vram_cache_gb, max(0.0, free_gb - long_video.needed_gb(tokens) - state_gb - 4.0)) if on_card else 0.0
             if not on_card:
                 wrapper.keep_ram_free(tokens * 24576 * 2)
             epb, tchunk = min(epb, 64), 4096  # there is room now, and small parts would be slow
@@ -1586,7 +1595,7 @@ def sample_latents(
                 backend.set(step_backend(attention_backend, spark_warmup, sigmas_sched, step=i))
                 video_lat = _hold_single(video_lat)
                 audio_lat = _hold_audio(audio_lat)
-                video_t = video_ts[i].repeat(T)
+                video_t = video_ts[i].repeat(step_grids[i][0] if small_count else T)
                 if ff_dev is not None:
                     video_t[0] = 0
                 v_video, v_audio = (step_seqs[step_grids[i]] if small_count else clip_seqs[0]).forward(model, video_lat, video_t, audio_lat, audio_t=_audio_time(audio_ts[i]))
@@ -1605,7 +1614,7 @@ def sample_latents(
                         print(f"[MAGI2-W4A8] Preview failed at step {i + 1:02d} (non-fatal): {exc}", flush=True)
                 if small_count and i + 1 < eff_steps and step_grids[i + 1] != step_grids[i]:
                     size = step_grids[i + 1]
-                    clean = _enlarged(_hold_single(video_lat - v_video * video_ts[i].to(video_lat.device)), *size[1:])
+                    clean = _enlarged(_hold_single(video_lat - v_video * video_ts[i].to(video_lat.device)), *size, float(video_ts[i + 1]))
                     noise = sample_noise((1, ec.z_dim, *size), seed=int(seed), stream="base_video", device=device)[0]
                     video_lat = small_start.add_noise(clean, noise, float(video_ts[i + 1]))
                     del clean, noise

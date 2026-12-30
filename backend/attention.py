@@ -20,6 +20,8 @@ last_layer = ContextVar("magi2_last_layer", default=False)
 local_parts = ContextVar("magi2_local_parts", default=None)
 # "Similar" is exact in the first half of the steps, which decide what is in the video
 sparse_now = ContextVar("magi2_sparse_now", default=True)
+# how much of the layer's output each query head can make up, [H] (``gate_budget.head_need``), or None
+head_need = ContextVar("magi2_head_need", default=None)
 
 
 def exact_mode() -> str:
@@ -192,6 +194,20 @@ def grouped(q, k, v, sinks, valid, mode, tau=-4.0, rows=None):
     rows = valid if rows is None else rows
     out = q if over_queries.get() else torch.empty_like(q)
     out[rows:].zero_()
+    if mode == "Similar" and head_need.get() is not None and rows == valid:
+        from .gate_budget import share_out
+        from .similar_attention import attention as similar
+
+        def arranged(t, at):
+            return torch.nn.functional.pad(t.index_select(1, at).index_select(0, order).transpose(0, 1), (0, 0, 1, 0))
+        for group, keep in share_out(head_need.get(), spark_keep.get()):
+            at = torch.tensor(group, device=q.device)
+            x = arranged(q, at)
+            y = similar(x, arranged(k, at // repeat), arranged(v, at // repeat), exact, keep, kernels)[:, 1:].transpose(0, 1)
+            del x
+            for i, h in enumerate(group):
+                out[order, h] = y[:, i]
+        return out
     for lo in range(0, heads, 8):
         hi = min(lo + 8, heads)
         x = q[:rows, lo:hi].transpose(0, 1).contiguous()  # a copy: its place in q is free for the result

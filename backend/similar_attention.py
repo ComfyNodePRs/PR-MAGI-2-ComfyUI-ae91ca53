@@ -5,7 +5,8 @@ want the same keys and the keys of a block are wanted together. So queries and k
 every head, in which similar ones are neighbours. Comfy Kitchen's kernel then reads the most important key blocks exactly
 and every other block as one summary. Sound and text are exact, as keys and as queries.
 
-Sorting both sides is an idea of Mamad-Attn by mamad8c. The code here is our own, on top of Comfy Kitchen's kernels."""
+This is close to Spark-Attn (arXiv 2611.24256), whose variant Spark-H3 dagger also groups queries and keys separately. We took
+the sorting of both sides from Mamad-Attn by mamad8c. The kernels are Comfy Kitchen's."""
 
 from __future__ import annotations
 

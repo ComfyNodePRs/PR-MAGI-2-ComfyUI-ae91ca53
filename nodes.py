@@ -1015,6 +1015,11 @@ class MAGI2LoadModel:
                     "default": "Auto", "advanced": True,
                     "tooltip": "Target average bpw for progressive experts.",
                 }),
+                "keep_in_ram": ("BOOLEAN", {
+                    "default": False, "advanced": True,
+                    "tooltip": "Only for the QTIP versions, when you make several videos in a row. The experts in RAM stay there, locked, after a video: "
+                               "the next one starts sooner. That RAM is not free for other programs until you make a video with this off or restart ComfyUI.",
+                }),
             },
         }
 
@@ -1054,6 +1059,7 @@ class MAGI2LoadModel:
         model_path_override: str = "",
         progressive_experts_dir: str = "Auto",
         progressive_bpw: str = "Auto",
+        keep_in_ram: bool = False,
     ):
         from .backend.advisor import automatic_ram_gb
         from .backend.pipeline import SwapConfig
@@ -1075,6 +1081,7 @@ class MAGI2LoadModel:
             ram_cache_gb=float(ram_gb),
             vram_cache_gb=float(vram_cache_gb),
             direct_io=bool(direct_io),
+            keep_in_ram=bool(keep_in_ram),
         )
         return ({
             "model_path": model_path,

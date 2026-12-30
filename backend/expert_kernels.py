@@ -64,6 +64,17 @@ def tiles(counts: list[int], rows: int, device: torch.device) -> Tensor:
     return (out.pin_memory() if device.type == "cuda" else out).to(device, non_blocking=True)
 
 
+def tiles_on_card(counts: Tensor, first_row: int, end_row: int, rows: int, total: int) -> Tensor:
+    """``tiles`` of the rows [first_row, end_row) from counts that are on the card, without a copy to it. ``total`` is
+    the number of tiles."""
+    ends = counts.cumsum(0)
+    starts, ends = (ends - counts).clamp(first_row, end_row) - first_row, ends.clamp(first_row, end_row) - first_row
+    each = (ends - starts + rows - 1) // rows
+    expert = torch.repeat_interleave(torch.arange(len(counts), device=counts.device), each, output_size=total)
+    start = starts[expert] + (torch.arange(total, device=counts.device) - (each.cumsum(0) - each)[expert]) * rows
+    return torch.stack([start, torch.minimum(start + rows, ends[expert]), expert], dim=1).int()
+
+
 def gate_up(x: Tensor, w: Tensor, counts: list[int]) -> Tensor:
     """``swiglu(x @ w[expert].T)`` for BF16 rows sorted by expert; ``w`` is [experts, 2 F, K]."""
     rows, k = x.shape

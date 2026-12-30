@@ -270,6 +270,23 @@ class _WinPinnedOwner:
         )
 
 
+FILL_FIRST = False
+_POPULATE_WRITE = 23  # madvise, Linux 5.14 and newer
+_TOUCH_POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="magi2-touch")
+
+
+def _touch_pages(libc, ptr: int, size: int) -> None:
+    """Has the system create the pages of new memory, in several threads. Locking them afterwards is quick, while locking
+    memory without pages creates them in one thread (8 GB: 1.1 s against 4.7 s). An older system refuses: nothing is lost."""
+    part = max(64 << 20, -(-size // 8 // _ALIGN) * _ALIGN)
+    jobs = [
+        _TOUCH_POOL.submit(libc.madvise, ctypes.c_void_p(ptr + at), ctypes.c_size_t(min(part, size - at)), ctypes.c_int(_POPULATE_WRITE))
+        for at in range(0, size, part)
+    ]
+    for job in jobs:
+        job.result()
+
+
 def _alloc_exact_pinned_u8(nbytes: int, pin_memory: bool = True) -> torch.Tensor:
     """Allocate exact-size page-aligned pinned uint8 buffer without PyTorch 2.x power-of-2 bloat."""
     global _EXACT_PIN_WARNED
@@ -290,6 +307,8 @@ def _alloc_exact_pinned_u8(nbytes: int, pin_memory: bool = True) -> torch.Tensor
                 )
                 if ptr and ptr != _MMAP_MAP_FAILED:
                     ptr_int = int(ptr)
+                    if FILL_FIRST:
+                        _touch_pages(libc, ptr_int, alloc_bytes)
                     torch.cuda.current_device()
                     err = int(cudart.cudaHostRegister(ctypes.c_void_p(ptr_int), ctypes.c_size_t(alloc_bytes), 0))
                     if err == 0:
