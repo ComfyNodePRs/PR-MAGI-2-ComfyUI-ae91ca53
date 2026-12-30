@@ -239,6 +239,17 @@ class EntroPackSlabReader:
         self.model_dir = Path(model_dir)
         self._direct_io = bool(direct_io) and hasattr(os, "O_DIRECT") and hasattr(os, "preadv")
         self._direct_fds: dict[str, int] = {}
+        self._order: list[str] | None = None  # slabs in reading order, made on first use
+        self._place: dict[str, int] = {}
+        self._first_of: dict[int, str] = {}  # layer -> its first slab
+        self._size: dict[str, int] = {}
+        self._plan = None
+        self._plan_for: tuple[int, int] | None = None
+        self._lap = self._last = self._cursor = 0
+        self._queued: dict[str, int] = {}
+        self._staging: list[Tensor] = []  # locked buffers for slabs that only pass through
+        self._staging_made = 0
+        self._leaving: list[tuple[Any, Tensor]] = []
         self.device = torch.device(device)
         self.ram_cache_bytes = max(0, int(ram_cache_bytes))
         self.vram_cache_bytes = max(0, int(vram_cache_bytes))
@@ -294,7 +305,7 @@ class EntroPackSlabReader:
             self.non_moe_bpp: self._non_moe_cfg,
         }
 
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()  # a finished read may give its buffer back while the queue is changed
         self._fds: dict[str, int] = {}
         self._fd_locks: dict[str, threading.Lock] = {}
         self._fd_order: list[str] = []
@@ -428,6 +439,11 @@ class EntroPackSlabReader:
             self._ram_cache.clear()
             self._ram_used = 0
             self._non_moe_cpu.clear()
+        for event, _ in self._leaving:
+            event.synchronize()
+        self._leaving.clear()
+        self._staging.clear()
+        self._queued.clear()
         self._vram_cache.clear()
         self._vram_used = 0
         self._gpu_slab.clear()
@@ -526,6 +542,93 @@ class EntroPackSlabReader:
                     break
                 self._inflight[key] = self._io_pool.submit(self._load_slab, key)
 
+    def _slab_plan(self):
+        """Where the slabs live (see ``slab_plan``), made again when a budget changed."""
+        from . import slab_plan
+
+        budgets = (self.ram_cache_bytes, self.vram_cache_bytes)
+        if self._plan_for != budgets:
+            if self._order is None:
+                order = slab_plan.reading_order(self.weight_map)
+                for key in order:
+                    start, end = self._open_shard(self.weight_map[key])[2][key]["data_offsets"]
+                    self._size[key] = end - start
+                self._place = {key: i for i, key in enumerate(order)}
+                for key in order:
+                    self._first_of.setdefault(int(key.split(".")[2]), key)
+                self._order = order
+            self._plan = slab_plan.make(self._order, self._size, *budgets) if self._order else None
+            self._plan_for = budgets
+            if self._plan is not None:
+                gb = lambda keys: sum(self._size[k] for k in keys) / 1024**3  # noqa: E731
+                print(
+                    f"[MAGI2-EntroPack] The model is larger than its share of RAM: {gb(self._plan.card):.0f} GB stay on the card, "
+                    f"{gb(self._order) - gb(self._plan.card) - gb(self._plan.disk):.0f} GB in RAM, "
+                    f"{gb(self._plan.disk):.0f} GB are read from the disk in every step",
+                    flush=True,
+                )
+        return self._plan
+
+    def _queue_ahead(self, key: str) -> bool:
+        """Have the workers read the next slabs that are in neither memory. False for a model without a known order."""
+        self._slab_plan()
+        at = self._place.get(key)
+        if at is None or self._io_pool is None:
+            return False
+        with self._lock:
+            if at < self._last:
+                self._lap += 1  # the next step began
+            self._last = at
+            now = self._lap * len(self._order) + at
+            for old in [k for k, when in self._queued.items() if when < now]:
+                del self._queued[old]
+                fut = self._inflight.pop(old, None)  # no token used it
+                if fut is not None and not fut.cancel():
+                    fut.add_done_callback(lambda f: None if f.cancelled() or f.exception() else self._recycle(f.result()))
+            self._cursor = max(self._cursor, now + 1)
+            while len(self._inflight) < self.prefetch_ahead and self._cursor < now + len(self._order):
+                nxt = self._order[self._cursor % len(self._order)]
+                if nxt not in self._ram_cache and nxt not in self._vram_cache and nxt not in self._inflight:
+                    self._inflight[nxt] = self._io_pool.submit(self._load_slab, nxt)
+                    self._queued[nxt] = self._cursor
+                self._cursor += 1
+        return True
+
+    def begin_layer(self, li: int) -> bool:
+        """Plan the memory and start reading for layer ``li``. False for a model without a known order."""
+        self._slab_plan()
+        first = self._first_of.get(li)
+        return first is not None and self._queue_ahead(first)
+
+    def _staging_buffer(self, size: int) -> Tensor | None:
+        """A locked buffer to pass a slab through, or ``None`` when all are in use."""
+        with self._lock:
+            waiting = []
+            for event, raw in self._leaving:
+                if event.query():
+                    self._staging.append(raw)
+                else:
+                    waiting.append((event, raw))
+            self._leaving = waiting
+            for i, raw in enumerate(self._staging):
+                if raw.numel() >= size:
+                    return self._staging.pop(i)
+            if self._staging_made >= self.prefetch_ahead + 6:
+                return None
+            self._staging_made += 1
+        return self._alloc_exact_pinned((max(size, max(self._size.values(), default=0) + 3 * 4096),), torch.uint8, pin_memory=True)
+
+    def _recycle(self, blob: Tensor, event=None) -> None:
+        """Give the buffer of a slab back, once the copy to the card marked by ``event`` is over."""
+        raw = getattr(blob, "_staging", None)
+        if raw is not None:
+            blob._staging = None
+            with self._lock:
+                if event is None:
+                    self._staging.append(raw)
+                else:
+                    self._leaving.append((event, raw))
+
     def _direct_fd(self, shard_name: str) -> int | None:
         """The shard opened without the page cache, or ``None`` where the file system does not allow it."""
         with self._lock:
@@ -537,8 +640,9 @@ class EntroPackSlabReader:
                     self._direct_io = False
             return fd
 
-    def _read_direct(self, key: str, pin: bool) -> Tensor | None:
-        """Read a slab from the disk straight into the memory where it stays. ``None`` if that is not possible."""
+    def _read_direct(self, key: str, keep: bool) -> Tensor | None:
+        """Read a slab from the disk straight into the memory where it stays, or into a buffer to pass it to the card.
+        ``None`` if that is not possible."""
         shard_name = self.weight_map[key]
         _, data_start, hdr, _ = self._open_shard(shard_name)
         info = hdr[key]
@@ -552,10 +656,16 @@ class EntroPackSlabReader:
         page = 4096
         skip = (data_start + start) % page  # the file is read from the page before
         size = skip + nbytes + 2 * page
-        if pin and self._alloc_exact_pinned is not None:
-            raw = self._alloc_exact_pinned((size,), torch.uint8, pin_memory=True)
+        staging = None
+        if self.pin_memory and self._alloc_exact_pinned is not None:
+            if keep:
+                raw = self._alloc_exact_pinned((size,), torch.uint8, pin_memory=True)
+            else:
+                raw = staging = self._staging_buffer(size)
+                if raw is None:
+                    raw = torch.empty(size, dtype=torch.uint8)
         else:
-            raw = torch.empty(size, dtype=torch.uint8, pin_memory=pin)
+            raw = torch.empty(size, dtype=torch.uint8, pin_memory=self.pin_memory and keep)
         at = -raw.data_ptr() % page
         span = -(-(skip + nbytes) // page) * page
         view = memoryview(raw.numpy())[at : at + span]
@@ -569,19 +679,23 @@ class EntroPackSlabReader:
             done += got
             if got <= 0 or (got % page and done < skip + nbytes):
                 return None
-        return raw[at + skip : at + skip + nbytes]
+        blob = raw[at + skip : at + skip + nbytes]
+        blob._staging = staging
+        return blob
 
     def _load_slab(self, key: str) -> Tensor:
         """Read a slab in a worker, and keep it in (locked) RAM while there is room."""
         info = self._open_shard(self.weight_map[key])[2][key]
         nbytes = info["data_offsets"][1] - info["data_offsets"][0]
-        # The first slabs stay: every step reads all of them in the same order, so replacing old ones would never hit.
+        plan = self._plan
+        passes = plan is not None and (key in plan.disk or key in plan.card)
+        # What is in RAM stays: every step reads all slabs in the same order, so replacing old ones would never hit.
         with self._lock:
-            keep = self._ram_used + nbytes <= self.ram_cache_bytes and key not in self._ram_cache
+            keep = not passes and self._ram_used + nbytes <= self.ram_cache_bytes and key not in self._ram_cache
             if keep:
                 self._ram_used += nbytes
         try:
-            blob = self._read_direct(key, pin=keep and self.pin_memory)
+            blob = self._read_direct(key, keep)
             if blob is None:
                 blob = self._pread_tensor_raw(key, False)
                 if keep and self.pin_memory:
@@ -687,6 +801,8 @@ class EntroPackSlabReader:
         nbytes = int(blob_gpu.numel())
         if self.vram_cache_bytes <= 0 or nbytes > self.vram_cache_bytes:
             return blob_gpu
+        if self._plan is not None and key not in self._plan.card:
+            return blob_gpu
         existing = self._vram_cache.get(key)
         if existing is not None:
             return existing
@@ -745,9 +861,13 @@ class EntroPackSlabReader:
             with torch.cuda.stream(stream):
                 cur = self._get_gpu_slot(role, nbytes)
                 cur.copy_(blob_cpu, non_blocking=True)
+            if getattr(blob_cpu, "_staging", None) is not None:
+                self._recycle(blob_cpu, stream.record_event())
         else:
             cur = self._get_gpu_slot(role, nbytes)
             cur.copy_(blob_cpu, non_blocking=True)
+            if getattr(blob_cpu, "_staging", None) is not None:
+                self._recycle(blob_cpu, torch.cuda.current_stream(self.device).record_event())
         return False, cur
 
     def decode_slab_gpu(self, key: str, role: str, is_non_moe: bool = False) -> Tensor:
@@ -872,7 +992,7 @@ class EntroPackSlabReader:
                 for j2 in range(ji + 1, min(len(active_jobs), ji + 1 + max(1, self.prefetch_ahead // 2))):
                     ahead_keys.append(active_jobs[j2][0])
                     ahead_keys.append(active_jobs[j2][1])
-                if ahead_keys:
+                if not self._queue_ahead(dn_key):
                     self.prefetch_slabs(ahead_keys)
 
                 xh = x_heads[pos]
@@ -1111,8 +1231,7 @@ class EntroPackMagi2Wrapper:
 
         last_layer.set(li == len(self.model.block.layers) - 1)
 
-        # Kick off async SSD pread for the first slabs of the next layer
-        if li + 1 in self._layer_logical:
+        if not self.reader.begin_layer(li) and li + 1 in self._layer_logical:
             self.reader.prefetch_layer_slabs(li + 1, max_slabs=2)
 
         for logical in self._layer_logical.get(li, ()):
