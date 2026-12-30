@@ -46,6 +46,7 @@ Using exact zero-bias E8 shell entropy (`N_E8(||v||²=2k) = 240·σ₃(k)`) and 
 - **Naive fixed-ball `E8P` (`2.0–2.77 bpw`)** suffered severe Gaussian tail clipping (`ht_l2 = 0.45–0.80`) compared to shell-variable `E8 + 2-tier / tile-rANS`.
 - **Asymmetric allocation helps:** giving `W_down` slightly higher precision (`s_dn ≈ 0.72–0.80 × s_gu`) lowers output error at the same total GB.
 - **PCIe / RAM read volume per expert (`3.15M` params):** `BF16 = 6.29 MB`, `W4A8 = 1.67 MB (1.0×)`, `E8@3.21b = 1.26 MB (1.32×)`, `E8@2.30b = 0.90 MB (1.85×)`, `E8@1.99b = 0.78 MB (2.14×)`.
+- **Fused Triton `FWHT-256` cost (measured on RTX A6000, BF16):** **`0.0155 ms`** (`4096×512`, **22.3×** faster than PyTorch) and **`0.0569 ms`** (`4096×2048`, **29.1×** faster than PyTorch), `max_err = 0.00775` — rotation overhead is essentially **zero** at inference time.
 
 ## 4. 2025–2026 Literature Shortlist (Ranked for MAGI-2-ComfyUI)
 
