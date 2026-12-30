@@ -297,7 +297,7 @@ class EntroPackSlabReader:
         self._max_open_handles: int = 16
         self._shard_hdr: dict[str, tuple[int, dict[str, Any]]] = {}
         self._shard_meta: dict[str, dict[str, Any]] = {}
-        self._ram_cache: OrderedDict[str, Tensor] = OrderedDict()
+        self._ram_cache: dict[str, Tensor] = {}
         self._ram_used: int = 0
         # Non-MoE raw/compressed CPU cache so non-MoE params are never re-read from SSD every step
         self._non_moe_cpu: dict[str, Tensor] = {}
@@ -359,8 +359,11 @@ class EntroPackSlabReader:
                     "(0 SSD reads!)",
                     flush=True,
                 )
-        except Exception:
-            pass
+        except Exception as exc:
+            print(
+                f"[MAGI2-EntroPack] Warning: keep_in_ram restore failed ({exc}); reading from SSD",
+                flush=True,
+            )
         # Reuse MAGI-2-ComfyUI's verified SM120 Triton grouped GEMM when available (4-27x faster than Python loop!)
         self._grouped_mm = None
         self._build_tile_table = None
@@ -401,8 +404,11 @@ class EntroPackSlabReader:
 
                 if kept_ram.KEEP and (self._ram_cache or self._non_moe_cpu):
                     kept_ram.put_ep(str(self.model_dir), self._ram_cache, self._non_moe_cpu, self._ep_meta_cache)
-            except Exception:
-                pass
+            except Exception as exc:
+                print(
+                    f"[MAGI2-EntroPack] Warning: keep_in_ram save failed ({exc})",
+                    flush=True,
+                )
             for fd in self._fds.values():
                 try:
                     os.close(fd)
@@ -557,7 +563,6 @@ class EntroPackSlabReader:
         with self._lock:
             cached = self._ram_cache.get(key)
             if cached is not None:
-                self._ram_cache.move_to_end(key)
                 self.ram_hits += 1
                 return cached
             fut = self._inflight.pop(key, None)
@@ -576,7 +581,14 @@ class EntroPackSlabReader:
             import time
 
             self._telemetry_cb((time.perf_counter() - _t_ssd) * 1000.0, nbytes)
-        will_cache = self.ram_cache_bytes > 0 and nbytes <= self.ram_cache_bytes
+        # Static first-N-GiB pinning: for sequential layer sweeps, cyclic LRU gives 0% hits
+        # whenever model > ram_cache (evicting L2..Lk right before the next step needs them).
+        with self._lock:
+            will_cache = (
+                self.ram_cache_bytes > 0
+                and self._ram_used + nbytes <= self.ram_cache_bytes
+                and key not in self._ram_cache
+            )
         # Only pay cudaHostAlloc/pin_memory copy when the slab will actually stay cached in RAM
         # (benchmarked +43% faster cold SSD reads when ram_cache_bytes == 0).
         if will_cache and self.pin_memory and not blob.is_pinned():
@@ -593,11 +605,9 @@ class EntroPackSlabReader:
                 pass
         if will_cache:
             with self._lock:
-                while self._ram_used + nbytes > self.ram_cache_bytes and self._ram_cache:
-                    _, old = self._ram_cache.popitem(last=False)
-                    self._ram_used -= old.numel() * old.element_size()
-                self._ram_cache[key] = blob
-                self._ram_used += nbytes
+                if self._ram_used + nbytes <= self.ram_cache_bytes and key not in self._ram_cache:
+                    self._ram_cache[key] = blob
+                    self._ram_used += nbytes
         return blob
 
     def _get_gpu_slot(self, role: Any, nbytes: int) -> Tensor:

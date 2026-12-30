@@ -303,3 +303,39 @@ def test_another_model_drops_the_kept_one(monkeypatch) -> None:
     assert list(kept_ram.take_ep("a", 150)[0]) == ["x"] and kept_ram.held() == 0
     kept_ram.put_ep("a", slabs, {}, {})
     assert kept_ram.take_ep("b", 1000) is None and kept_ram.held() == 0
+
+
+def test_ram_cache_static_pin_avoids_lru_thrash(tmp_path: Path) -> None:
+    import types
+    import torch
+    from safetensors.torch import save_file
+    from backend import entropack_ops as eo
+
+    keys = [f"s{i}" for i in range(4)]
+    tensors = {k: torch.full((64,), i, dtype=torch.uint8) for i, k in enumerate(keys)}
+    shard = tmp_path / "model-00001-of-00001.safetensors"
+    save_file(tensors, str(shard))
+    (tmp_path / "model.safetensors.index.json").write_text(
+        json.dumps(
+            {
+                "metadata": {"format": "magi2_entropack_v1", "target_bpp": 2.0, "non_moe_bpp": 6.0, "chunk_experts": 64},
+                "weight_map": {k: shard.name for k in keys},
+            }
+        )
+    )
+    orig_imp = eo._import_entropack
+    eo._import_entropack = lambda: types.SimpleNamespace(EntroPackLossyConfig=lambda **kw: kw)
+    try:
+        # Budget fits 3 of 4 slabs (192 / 256 bytes): static pin keeps s0, s1, s2 pinned across sweeps
+        r = eo.EntroPackSlabReader(tmp_path, device="cpu", ram_cache_bytes=192, pin_memory=False)
+        for _ in range(2):
+            for k in keys:
+                out = r._read_slab_cpu(k)
+                assert torch.equal(out, tensors[k])
+        # Sweep 1: 4 SSD reads (s0,s1,s2 cached; s3 uncached). Sweep 2: 3 RAM hits + 1 SSD read!
+        assert r.ram_hits == 3
+        assert r.ssd_reads == 5
+        assert set(r._ram_cache.keys()) == {"s0", "s1", "s2"}
+        r.close()
+    finally:
+        eo._import_entropack = orig_imp
