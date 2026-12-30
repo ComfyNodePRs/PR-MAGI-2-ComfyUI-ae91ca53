@@ -922,6 +922,13 @@ def hadamard(size: int, device: torch.device) -> Tensor:
 def rotate_groups(x: Tensor, size: int) -> Tensor:
     if not size:
         return x
+    if size == 256 and x.is_cuda and x.dtype == torch.bfloat16 and x.shape[-1] % 256 == 0 and x.numel() >= 524288:
+        try:
+            from .entropack_kernels import fast_convrot_256
+
+            return fast_convrot_256(x)
+        except Exception:
+            pass
     grouped = x.reshape(*x.shape[:-1], x.shape[-1] // size, size)
     h = hadamard(size, x.device)
     if h.dtype != x.dtype:
