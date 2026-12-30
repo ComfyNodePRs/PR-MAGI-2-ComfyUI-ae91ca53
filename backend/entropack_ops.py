@@ -37,15 +37,63 @@ def is_entropack_dir(path: str | Path) -> bool:
         return False
 
 
+def _patch_entropack_device_caps() -> None:
+    """Compat shim for PyTorch < 2.10 where _CudaDeviceProperties lacks max_threads_per_block."""
+    try:
+        from entropack.backends.cuda import device as ep_dev  # type: ignore
+    except Exception:
+        return
+    if getattr(ep_dev.caps, "_magi2_patched", False):
+        return
+    _orig_caps = ep_dev.caps
+
+    def _safe_caps(device=None):
+        index = ep_dev.device_index(device)
+        cached = ep_dev._caps_cache.get(index)
+        if cached is not None:
+            return cached
+        props = torch.cuda.get_device_properties(index)
+        if hasattr(props, "max_threads_per_block"):
+            return _orig_caps(device)
+        max_tpb = 1024
+        try:
+            import cupy  # type: ignore
+
+            max_tpb = int(cupy.cuda.Device(index).attributes.get("MaxThreadsPerBlock", 1024))
+        except Exception:
+            pass
+        queried = ep_dev.DeviceCaps(
+            index=index,
+            name=props.name,
+            compute_capability=(props.major, props.minor),
+            sm_count=props.multi_processor_count,
+            warp_size=getattr(props, "warp_size", 0) or ep_dev._FALLBACK_WARP_SIZE,
+            max_threads_per_block=max_tpb,
+            threads_per_sm=props.max_threads_per_multi_processor,
+            regs_per_sm=props.regs_per_multiprocessor,
+            shared_per_block=props.shared_memory_per_block,
+            shared_optin=ep_dev._shared_optin(index, props),
+            shared_per_sm=props.shared_memory_per_multiprocessor,
+            l2_bytes=getattr(props, "L2_cache_size", 0),
+        )
+        ep_dev._caps_cache[index] = queried
+        return queried
+
+    _safe_caps._magi2_patched = True  # type: ignore[attr-defined]
+    ep_dev.caps = _safe_caps
+
+
 def _import_entropack():
     try:
         import entropack as ep  # type: ignore
 
+        _patch_entropack_device_caps()
         return ep
     except ImportError as exc:
         raise ImportError(
             "This model uses the EntroPack E8+tile-rANS format. Install it with: "
-            "pip install entropack cupy-cuda12x  (or cupy-cuda13x for CUDA 13 PyTorch)."
+            'pip install --no-deps entropack "cupy-cuda12x<14" "dahuffman>=0.4"  '
+            "(pin cupy-cuda12x<14 if cuda-bindings>=13 is installed; never downgrade torch)."
         ) from exc
 
 
