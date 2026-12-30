@@ -27,15 +27,28 @@ import torch
 from torch import Tensor
 
 
+def _read_safetensors_meta_only(path: Path) -> dict[str, Any]:
+    with path.open("rb") as f:
+        hdr_len = struct.unpack("<Q", f.read(8))[0]
+        hdr = json.loads(f.read(hdr_len).decode("utf-8"))
+    return hdr.get("__metadata__", {}) or {}
+
+
 def is_entropack_dir(path: str | Path) -> bool:
-    """Return True if ``path`` holds a ``magi2_entropack_v1`` sharded index."""
+    """Return True if ``path`` is a ``magi2_entropack_v1`` sharded dir or single ``.safetensors`` file."""
     p = Path(path)
+    if p.is_file() and p.suffix == ".safetensors":
+        try:
+            meta = _read_safetensors_meta_only(p)
+            return meta.get("entropack_format") in ("magi2_entropack_v1", "magi2_entropack_v2")
+        except Exception:
+            return False
     idx = p / "model.safetensors.index.json"
     if not idx.is_file():
         return False
     try:
         meta = json.loads(idx.read_text()).get("metadata", {})
-        return meta.get("format") == "magi2_entropack_v1"
+        return meta.get("format") in ("magi2_entropack_v1", "magi2_entropack_v2")
     except Exception:
         return False
 
@@ -221,14 +234,28 @@ class EntroPackSlabReader:
         self.io_threads = max(1, int(io_threads))
         self.prefetch_ahead = max(0, int(prefetch_ahead))
         self.enable_ping_pong = bool(enable_ping_pong) and self.device.type == "cuda"
+        self.is_single_file = self.model_dir.is_file() and self.model_dir.suffix == ".safetensors"
 
-        idx_path = self.model_dir / "model.safetensors.index.json"
-        idx_obj = json.loads(idx_path.read_text())
-        self.meta: dict[str, Any] = idx_obj.get("metadata", {})
-        if self.meta.get("format") != "magi2_entropack_v1":
-            raise ValueError(f"Not a magi2_entropack_v1 index: {idx_path}")
-
-        self.weight_map: dict[str, str] = idx_obj["weight_map"]
+        if self.is_single_file:
+            _, hdr, _ = _read_safetensors_header(self.model_dir)
+            raw_meta = _read_safetensors_meta_only(self.model_dir)
+            self.meta = {
+                "format": raw_meta.get("entropack_format", "magi2_entropack_v1"),
+                "target_bpp": float(raw_meta.get("target_bpp", 2.3)),
+                "non_moe_bpp": float(raw_meta.get("non_moe_bpp", 6.0)),
+                "chunk_experts": int(raw_meta.get("chunk_experts", 64)),
+                "total_comp_bytes": self.model_dir.stat().st_size,
+            }
+            self.weight_map = {k: self.model_dir.name for k in hdr}
+            self._base_dir = self.model_dir.parent
+        else:
+            idx_path = self.model_dir / "model.safetensors.index.json"
+            idx_obj = json.loads(idx_path.read_text())
+            self.meta = idx_obj.get("metadata", {})
+            if self.meta.get("format") not in ("magi2_entropack_v1", "magi2_entropack_v2"):
+                raise ValueError(f"Not a magi2_entropack index: {idx_path}")
+            self.weight_map = idx_obj["weight_map"]
+            self._base_dir = self.model_dir
         self.chunk_experts: int = int(self.meta.get("chunk_experts", 64))
         self.target_bpp: float = float(self.meta.get("target_bpp", 2.3))
         self.non_moe_bpp: float = float(self.meta.get("non_moe_bpp", 6.0))
@@ -338,7 +365,7 @@ class EntroPackSlabReader:
                             os.close(old_fd)
                         except OSError:
                             pass
-                path = self.model_dir / shard_name
+                path = self._base_dir / shard_name
                 if shard_name not in self._shard_hdr:
                     data_start, hdr, ep_meta = _read_safetensors_header(path)
                     self._shard_hdr[shard_name] = (data_start, hdr)

@@ -131,3 +131,34 @@ def test_telemetry_simulations_and_svg(tmp_path: Path) -> None:
     assert "INT8+ConvRot v2" in rep
     assert "REAP 50% prune" in rep
     assert svg.is_file() and "<polyline" in svg.read_text(encoding="utf-8")
+
+
+def test_single_file_entropack_reader(tmp_path: Path) -> None:
+    import types
+    import torch
+    from safetensors.torch import save_file
+    import backend.entropack_ops as eo
+
+    t1 = torch.arange(0, 1024, dtype=torch.uint8)
+    sf = tmp_path / "magi2_entropack_2.3b.safetensors"
+    save_file(
+        {"k1": t1},
+        str(sf),
+        metadata={
+            "entropack_format": "magi2_entropack_v1",
+            "target_bpp": "2.3",
+            "non_moe_bpp": "6.0",
+            "chunk_experts": "64",
+            "entropack_meta": json.dumps({}),
+        },
+    )
+    assert eo.is_entropack_dir(sf)
+    orig_imp = eo._import_entropack
+    eo._import_entropack = lambda: types.SimpleNamespace(EntroPackLossyConfig=lambda **kw: kw)
+    try:
+        r = eo.EntroPackSlabReader(sf, device="cpu", ram_cache_bytes=0, pin_memory=False)
+        assert r.is_single_file
+        assert torch.equal(r._read_slab_cpu("k1"), t1)
+        r.close()
+    finally:
+        eo._import_entropack = orig_imp
