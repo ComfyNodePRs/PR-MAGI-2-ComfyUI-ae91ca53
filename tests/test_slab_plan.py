@@ -54,6 +54,7 @@ def test_reader_with_little_ram_reads_only_what_it_must(tmp_path, monkeypatch):
     real = r._load_slab
     r._load_slab = lambda key: (seen.append(key), real(key))[1]
     for step in range(3):
+        r.prefetch_next_step = step < 2
         for k in keys:
             if "qkv" in k:
                 assert r.begin_layer(int(k.split(".")[2]))
@@ -65,9 +66,30 @@ def test_reader_with_little_ram_reads_only_what_it_must(tmp_path, monkeypatch):
         if step == 0:
             assert sorted(set(seen)) == sorted(keys) and len(seen) <= len(keys) + 4
             seen.clear()
+        if step < 2:
+            assert r._inflight  # keep the next pass warm
+    assert not r._inflight  # no speculative reads after the final pass
     plan = r._plan
     assert set(r._vram_cache) == plan.card and not set(r._ram_cache) & (plan.card | plan.disk)
     assert set(seen) == plan.disk  # later steps read only the slabs that belong on the disk
     assert len(seen) <= 3 * len(plan.disk)
     assert r._ram_used <= 26 << 20
     r.close()
+
+
+def test_last_step_without_telemetry():
+    wrapper = object.__new__(eo.EntroPackMagi2Wrapper)
+    layer = types.SimpleNamespace(mlp=types.SimpleNamespace(), forward=lambda x: x)
+    wrapper.model = types.SimpleNamespace(block=types.SimpleNamespace(layers=[layer]))
+    wrapper.reader = types.SimpleNamespace()
+    wrapper.telemetry = types.SimpleNamespace(enabled=False)
+    wrapper.interrupt_cb = wrapper.layer_progress_cb = None
+    wrapper._step_idx, wrapper.total_steps = 0, 2
+    observed = []
+    wrapper._load_layer = lambda idx: observed.append(wrapper.reader.prefetch_next_step)
+    wrapper._unload_layer = lambda idx: None
+    wrapper._install_wrappers()
+    assert layer.forward(1) == 1
+    assert layer.forward(2) == 2
+    assert observed == [True, False]
+    assert wrapper._step_idx == 2

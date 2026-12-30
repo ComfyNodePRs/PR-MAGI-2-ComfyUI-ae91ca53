@@ -237,6 +237,7 @@ class EntroPackSlabReader:
         self._plan = None
         self._plan_for: tuple[int, int] | None = None
         self._lap = self._last = self._cursor = 0
+        self.prefetch_next_step = True
         self._queued: dict[str, int] = {}
         self._staging: list[Tensor] = []  # locked buffers for slabs that only pass through
         self._staging_made = 0
@@ -527,7 +528,7 @@ class EntroPackSlabReader:
             return
         with self._lock:
             for key in keys:
-                if key not in self.weight_map or key in self._ram_cache or key in self._inflight:
+                if key not in self.weight_map or key in self._ram_cache or key in self._vram_cache or key in self._inflight:
                     continue
                 if len(self._inflight) >= self.prefetch_ahead:
                     break
@@ -577,7 +578,9 @@ class EntroPackSlabReader:
                 if fut is not None and not fut.cancel():
                     fut.add_done_callback(lambda f: None if f.cancelled() or f.exception() else self._recycle(f.result()))
             self._cursor = max(self._cursor, now + 1)
-            while len(self._inflight) < self.prefetch_ahead and self._cursor < now + len(self._order):
+            # On the last pass, wrapping around would read slabs nobody will use.
+            stop = now + len(self._order) if self.prefetch_next_step else (self._lap + 1) * len(self._order)
+            while len(self._inflight) < self.prefetch_ahead and self._cursor < stop:
                 nxt = self._order[self._cursor % len(self._order)]
                 if nxt not in self._ram_cache and nxt not in self._vram_cache and nxt not in self._inflight:
                     self._inflight[nxt] = self._io_pool.submit(self._load_slab, nxt)
@@ -1336,6 +1339,8 @@ class EntroPackMagi2Wrapper:
                 def _wrapped(*args, **kwargs):
                     if self.interrupt_cb is not None:
                         self.interrupt_cb()
+                    if idx == 0:
+                        self.reader.prefetch_next_step = self._step_idx + 1 < self.total_steps
                     if self.telemetry.enabled and idx == 0:
                         self._step_t0 = time.perf_counter()
                         self.telemetry.begin_step(self._step_idx + 1)
@@ -1373,6 +1378,9 @@ class EntroPackMagi2Wrapper:
                         self._step_idx += 1
                         if self._step_idx in (1, 2) or self._step_idx == self.total_steps:
                             print(self.telemetry.format_report(self.simulation_svg_path), flush=True)
+                    elif idx == total - 1:
+                        # Streaming and LoRA schedules also need progress without metrics.
+                        self._step_idx += 1
                     if self.layer_progress_cb is not None:
                         self.layer_progress_cb(idx + 1, total)
                     return res

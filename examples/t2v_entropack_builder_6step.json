@@ -1,5 +1,5 @@
 {
-  "last_node_id": 10,
+  "last_node_id": 12,
   "last_link_id": 11,
   "nodes": [
     {
@@ -547,6 +547,54 @@
         "",
         12.0
       ]
+    },
+    {
+      "id": 11,
+      "type": "Note",
+      "title": "EntroPack Builder • How to use it",
+      "pos": [
+        40,
+        1060
+      ],
+      "size": [
+        520,
+        550
+      ],
+      "flags": {},
+      "order": 10,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {},
+      "widgets_values": [
+        "1. Set strategy to Edge-Protected (Best Quality/GB), budget_gb to 160 and download_now to false. Leave ram_reserve_gb at 12. It only affects Auto (Fit My RAM).\n\n2. Connect summary to a text display output node. Mute SaveVideo while building so you can run the Builder separately. Queue the workflow and check the recipe and estimated size. Preview downloads nothing.\n\n3. Optional: set local_source_root to the parent folder of your entropack_*_sharded folders. The Builder reuses local files through hardlinks when possible.\n\n4. Set download_now to true and queue again. The Builder assembles 41 model shards, downloads any missing ones and writes the index.\n\n5. Refresh the model list and select the new folder in MAGI-2 · Load Model. Mute the Builder branch and re-enable SaveVideo before generating."
+      ],
+      "color": "#234",
+      "bgcolor": "#345"
+    },
+    {
+      "id": 12,
+      "type": "Note",
+      "title": "Experimental • Visual quality",
+      "pos": [
+        40,
+        1660
+      ],
+      "size": [
+        520,
+        270
+      ],
+      "flags": {},
+      "order": 11,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {},
+      "widgets_values": [
+        "Visual quality is unknown until you generate samples. The preview estimates file size and average bits per weight. Neither predicts how your video will look.\n\nEdge-Protected gives priority to early and late layers based on a heuristic. To evaluate your mix, compare short clips using the same prompt, seed, resolution and sampler settings as a reference model."
+      ],
+      "color": "#432",
+      "bgcolor": "#653"
     }
   ],
   "links": [

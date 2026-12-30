@@ -12,6 +12,8 @@ Think of **EntroPack** as **a smarter ZIP built specifically for your GPU**:
 
 ![How EntroPack Works (in 10 Seconds)](../assets/entropack_how_it_works.png)
 
+The graphic shows the experimental 3.4b + LDLQ size estimate. The published 3.4b checkpoint is about 213 GB. For two clips with shared checkpoint reads, see the [RTX 4090 batch test](BENCHMARKS.md#two-seeds-in-one-pass-on-an-rtx-4090).
+
 ---
 
 ## Why EntroPack Beats Traditional Quantization on MAGI-2
@@ -37,10 +39,13 @@ All tiers keep non-MoE weights (attention, `split`/`merge`, `shared_expert`, `mo
 | **`entropack_2b_sharded`** | `2.0 b` | **~131 GB** | `0.3242` | `0.95204` | `0.3155 / 0.95342` | **`5.34 ms`** | **`6.30× / 1.65×`** |
 | **`entropack_1.7b_sharded`** | `1.7 b` | **~113 GB** | *pending* | *pending* | *(~0.399 / 0.930 ref)* | *pending* | *pending* |
 | *Bar: `TARGET_W4A8_gs64`* | `4.25 b` | *`255.5 GB`* | *`0.1134`* | *`0.99364`* | — | *`8.84 ms` (no dq!)* | *`3.81× / 1.00×`* |
+| *Ref: `qtip_2bit_sharded`* | `2.0 b` | *`137.3 GB`* | *`0.3709`* | *`0.93495`* | — | — | — |
 | *Ref: `RTN_Lloyd2bit_gs64`* | `2.25 b` | *`139.6 GB`* | *`0.4151`* | *`0.92394`* | — | — | — |
 | *Ref: `BF16`* | `16.0 b` | *`936.8 GB`* | *`0`* | *`1.00000`* | — | *`33.65 ms`* | *`1.00× / —`* |
 
 *\*Measured on RTX A6000 (`64` real experts × `64` tokens/expert, pinned RAM → single-slab H2D → GPU decompress → BF16 GEMM). The `W4A8` baseline of `8.84 ms` excludes W4A8 dequantization overhead.*
+
+**How to read the QTIP comparison.** We compared decoded [QTIP 2-bit weights](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/tree/main/qtip_2bit_sharded) with BF16 using the first 64 experts of layer 10, 1,536 synthetic inputs (seed 23) and the same top-1 routing for both. Two RTX 5090s reproduced the same relative L2 error (0.3709) and cosine similarity (0.93495) on expert outputs. The W4A8 cross-check gave 0.1137 versus the original 0.1134. These metrics do not predict visual quality. The percentages in the graphic use RTN as the baseline.
 
 ### Highlights
 - **`entropack_3.4b_sharded`** matches `W4A8` quality (and **beats** it with `LDLQ`), saves **`~44–48 GB`**, and still streams **faster** than W4A8 H2D alone!
@@ -233,10 +238,35 @@ The direct reader also cut the first step from 172 s to 63 s when the whole mode
 
 Because every MoE layer (`L2..L37`) lives in its own independent `.safetensors` shard (`model-00004` .. `model-00039`) and all 5 tiers (`1.7b`, `2b`, `2.3b`, `3b`, `3.4b`) share **100% identical tensor keys (`5,392`), `chunk_experts=64`, and non-MoE `6.0b` weights**, custom **Mixed-BPP** checkpoints can be assembled **with zero re-quantization**:
 
-1. Pick a strategy: **`Edge-Protected (Best Quality/GB)`**, **`Balanced Uniform`**, **`Auto (Fit My RAM)`**, or **`Custom Layer Recipe`** (e.g. `2-6:3.4, 7-32:2.3, 33-37:3.4`).
-2. Preview instantly with `download_now = False` (or `--dry-run` in CLI) — zero bytes downloaded.
-3. Enable `download_now = True` to download **only the 41 selected shards** (or hardlink local `entropack_*_sharded` folders via `local_source_root`) and write one `model.safetensors.index.json` compatible with **`Load Model`** and **`MAGI2Sampler`**.
-4. `backend/entropack_ops.py` reads `per_shard_bpp` and `mixed_bpp` directly from `model.safetensors.index.json`.
+> [!IMPORTANT]
+> **Experimental visual quality**
+> Visual quality is unknown until you generate samples. The preview estimates file size and average bits per weight. Neither predicts how your video will look.
+>
+> Edge-Protected gives priority to early and late layers based on a heuristic. To evaluate your mix, compare short clips using the same prompt, seed, resolution and sampler settings as a reference model.
+
+### Build a 160 GB mix in ComfyUI
+
+Open the [Builder workflow](../examples/t2v_entropack_builder_6step.json). The Builder starts disconnected. Running the video branch alone skips it.
+
+1. Set strategy to Edge-Protected (Best Quality/GB), budget_gb to 160 and download_now to false. Leave ram_reserve_gb at 12. It only affects Auto (Fit My RAM).
+
+2. Connect summary to a text display output node. Mute SaveVideo while building so you can run the Builder separately. Queue the workflow and check the recipe and estimated size. Preview downloads nothing.
+
+3. Optional: set local_source_root to the parent folder of your entropack_*_sharded folders. The Builder reuses local files through hardlinks when possible.
+
+4. Set download_now to true and queue again. The Builder assembles 41 model shards, downloads any missing ones and writes the index.
+
+5. Refresh the model list and select the new folder in MAGI-2 · Load Model. Mute the Builder branch and re-enable SaveVideo before generating.
+
+The 160 GB budget targets model size on disk. Available memory and cache settings determine how much of the model stays in RAM or VRAM.
+
+### Other strategies
+
+- **Balanced Uniform** selects the highest single tier that fits the budget.
+- **Auto (Fit My RAM)** uses available RAM after subtracting `ram_reserve_gb` in GiB.
+- **Custom Layer Recipe** uses your layer assignments, such as `2-6:3.4, 7-32:2.3, 33-37:3.4`, and ignores `budget_gb`.
+
+### Command line
 
 ```bash
 # Preview best mix for a 160 GB budget
@@ -246,7 +276,6 @@ python build_entropack_mix.py --budget-gb 160 --dry-run
 python build_entropack_mix.py --strategy "Auto (Fit My RAM)" --output-dir /path/to/entropack_mix
 ```
 
-> **Note:** `Edge-Protected` uses an early/late-layer heuristic prior until real per-layer sensitivity is measured across `L2..L37`.
 
 ### Ready-to-Use Workflows
 - [`examples/t2v_entropack_builder_6step.json`](../examples/t2v_entropack_builder_6step.json) — includes **`MAGI-2 · EntroPack Builder`** (safe `download_now=False` preview), **DMD2 v3 `g0042` (6 steps)**, **`Spark (30%)` + `Kitchen Attention` warmup**, and live **`show_simulations`**.

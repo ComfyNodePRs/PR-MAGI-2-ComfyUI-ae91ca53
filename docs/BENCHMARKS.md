@@ -64,6 +64,25 @@ Two models of the same size (128 GiB) on the same machine, with the RAM that a h
 
 Side by side, with these numbers below the picture: [neon sign (128 GB)](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/compare_qtip2bit_entropack128_sign.mp4) · [face (128 GB)](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/compare_qtip2bit_entropack128_face.mp4) · [neon sign (actual 64 GB PC)](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/compare_pc64_ep128_vs_qtip_sign.mp4) · [face (actual 64 GB PC)](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/compare_pc64_ep128_vs_qtip_face.mp4)
 
+### Two seeds in one pass on an RTX 4090
+
+[Open the ComfyUI workflow](../examples/t2v_entropack_batch2.json) or use the [API example](../examples/t2v_entropack_batch2_api.json). Both use automatic cache settings by default. Select the installed EntroPack 2b checkpoint and DMD2 g0042 LoRA. Keep both Save Video nodes enabled. The two Decode nodes select clips 0 and 1 from one sampler output.
+
+We measured the unified EntroPack 2b model on a Linux RTX 4090 with 44 GiB of RAM cache and 6 GiB of VRAM cache. The process used about 55–56 GiB of host RAM. Each run started a new process and generated a 640×352 rally scene at 12.5 fps, 41 frames, four Euler steps, Exact mode, default attention and top-k 8. The individual runs used seed 42. The batch added seed 43.
+
+| Reader and batch | Direct reads, total | Sampler, total | Sampler per clip | Peak allocated VRAM |
+|---|---:|---:|---:|---:|
+| Original (`2d4ca0d`), one clip | 360.19 GB | 118.06 s | 118.06 s | 11.68 GiB |
+| Original, repeat | 360.19 GB | 116.64 s | 116.64 s | 11.68 GiB |
+| Stop prefetch at the final step, one clip | 359.78 GB | 115.10 s | 115.10 s | 11.68 GiB |
+| Same change, two clips | 359.78 GB | 131.56 s | 65.78 s | 12.27 GiB |
+
+**Batching halved checkpoint reads per clip** to 179.89 GB and reduced sampler time per clip by 42.8% compared with the modified single-clip run. The two clips took longer together than one clip alone. The sampler times exclude text encoding, decoding and MP4 export.
+
+Stopping speculative reads at the end saved 404 MB across the entire individual run. Steps 2–4 averaged 20.90 s with the change and 21.33 s and 20.87 s in the two original runs. These measurements do not establish a steady-state speedup. All runs used 12 readers. Direct read totals include alignment and prefetch for the checkpoint only.
+
+All five MP4s decoded with 41 frames and stereo audio. Even the two original runs differed at the pixel level with the same seed. This test checks generation and resource use. It does not establish visual equivalence.
+
 ### EntroPack on RTX 3090 / 4090 / 5090 (`74b43f5`)
 
 Measured with DMD2 v3 LoRA (`6–8` steps, `12.5 fps`, `keep_in_ram=True`). Starting with **`74b43f5`**, Linux slab reads use **`O_DIRECT` + `backend/slab_plan.py`** directly into pinned memory (zero OS page cache, no VRAM/RAM duplication, cold Step 1 cut from `172–212 s` down to `38–63 s`). Since `b607833`, Windows reads directly from the SSD too. That reader was tested on Windows alone, not yet with a whole video.
