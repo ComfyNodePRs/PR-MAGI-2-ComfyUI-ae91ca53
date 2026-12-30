@@ -158,10 +158,10 @@ function createPanel(node) {
         ctx.clearRect(0, 0, cw, ch);
 
         const latest = data.latest || {};
-        simMeta.textContent = `${data.target_bpp}b · SSD ${data.ssd_mb_s || 0}MB/s · V:${latest.vram_hits || 0} R:${latest.ram_hits || 0}`;
+        simMeta.textContent = `${data.target_bpp}b · Disk ${(Number(data.ssd_mb_s || 0) / 1000).toFixed(1)} GB/s · GPU hits ${latest.vram_hits || 0} · RAM hits ${latest.ram_hits || 0}`;
 
         // Left half: live layer latency sparkline; right half: what-if speedup curve
-        const split = Math.floor(cw * 0.38);
+        const split = Math.floor(cw * 0.36);
         const layers = data.layers || [];
         if (layers.length > 0) {
             const vals = layers.map((x) => x.total_ms);
@@ -183,17 +183,27 @@ function createPanel(node) {
             ctx.stroke();
             ctx.fillStyle = C.muted;
             ctx.font = "9px system-ui";
-            ctx.fillText(`L${(data.layer_idx || 0) + 1} ${vals[vals.length - 1].toFixed(0)}ms`, 4, 10);
-            ctx.fillText("SSD", 4, ch - 8);
+            ctx.fillText(`Layer ${(data.layer_idx || 0) + 1}: ${vals[vals.length - 1].toFixed(0)} ms`, 4, 10);
+            ctx.fillStyle = C.coral;
+            ctx.fillText("Shaded = Disk wait", 4, ch - 8);
         }
 
+        const labelMap = {
+            "Current (live)": "Now",
+            "+ INT8+ConvRot v2": "+INT8",
+            "Tier -> 2.3b": "2.3b",
+            "Tier -> 2.0b": "2.0b",
+            "+ REAP 50% prune": "Prune50",
+            "+ 100% RAM cache": "All RAM",
+            "+ RAM + INT8 v2": "RAM+I8",
+        };
         const sims = data.sims || [];
         if (sims.length > 0) {
             const x0 = split + 10;
-            const xw = cw - x0 - 12;
-            const maxS = Math.max(1, ...sims.map((s) => s.step_s)) * 1.18;
+            const xw = cw - x0 - 16;
+            const maxS = Math.max(1, ...sims.map((s) => s.step_s)) * 1.22;
             const sx = (i) => x0 + xw * (sims.length === 1 ? 0.5 : i / (sims.length - 1));
-            const sy = (v) => ch - 30 - (ch - 44) * (v / maxS);
+            const sy = (v) => ch - 30 - (ch - 48) * (v / maxS);
             ctx.strokeStyle = C.line;
             ctx.lineWidth = 1;
             ctx.beginPath();
@@ -208,19 +218,22 @@ function createPanel(node) {
             sims.forEach((s, i) => {
                 const px = sx(i), py = sy(s.step_s);
                 ctx.beginPath();
-                ctx.arc(px, py, 3, 0, Math.PI * 2);
+                ctx.arc(px, py, 3.2, 0, Math.PI * 2);
                 ctx.fillStyle = i === 0 ? C.coral : C.cyan;
                 ctx.fill();
                 ctx.fillStyle = C.text;
                 ctx.font = "9px system-ui";
                 ctx.textAlign = "center";
-                ctx.fillText(`${s.speedup_vs_current.toFixed(1)}x`, px, py - 6);
+                ctx.fillText(`${s.speedup_vs_current.toFixed(1)}x`, px, py - 7);
                 ctx.fillStyle = C.muted;
-                ctx.fillText(s.name.replace(/^\+\s*/, "").slice(0, 6), px, ch - 16);
+                const short = labelMap[s.name] || s.name.replace(/^\+\s*/, "").replace(/\s*\(.*\)/, "").slice(0, 7);
+                ctx.fillText(short, px, ch - 16);
+                ctx.fillStyle = C.soft;
+                ctx.fillText(`${s.step_s < 10 ? s.step_s.toFixed(1) : Math.round(s.step_s)}s`, px, ch - 6);
             });
             ctx.textAlign = "left";
             ctx.fillStyle = C.muted;
-            ctx.fillText("WHAT-IF (s/step ↓)", x0, 10);
+            ctx.fillText("ESTIMATED SPEED (lower is faster)", x0, 10);
         }
 
         const tot = Math.max(1, latest.total_ms || 1);

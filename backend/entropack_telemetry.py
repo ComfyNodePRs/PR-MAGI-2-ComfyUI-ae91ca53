@@ -215,11 +215,15 @@ class EntroPackTelemetry:
         if snap is not None and snap.total_ms > 0:
             ssd_pct = snap.ssd_ms / snap.total_ms * 100.0
             if ssd_pct >= 45.0:
-                tip = f"SSD-bound ({ssd_pct:.0f}%): RAM cache or REAP 50% unlocks the biggest jump ({best.speedup_vs_current:.1f}x)." if best else f"SSD-bound ({ssd_pct:.0f}%)"
+                tip = (
+                    f"Bottleneck: Disk ({ssd_pct:.0f}% of step) — more RAM or a smaller model makes it up to {best.speedup_vs_current:.1f}x faster."
+                    if best
+                    else f"Bottleneck: Disk ({ssd_pct:.0f}% of step)"
+                )
             elif self.supports_int8_tc:
-                tip = "GPU/decode-bound: INT8+ConvRot-256 v2 (sm_80+ Tensor Cores) is the top next speedup."
+                tip = "Bottleneck: GPU compute — INT8+ConvRot v2 (Tensor Cores) is the biggest next speedup."
             else:
-                tip = "Balanced run: keep VRAM compressed cache enabled to maximize hits."
+                tip = "Balanced run — keep VRAM cache enabled so experts stay on the GPU."
         return {
             "phase": phase,
             "step_idx": step_idx,
