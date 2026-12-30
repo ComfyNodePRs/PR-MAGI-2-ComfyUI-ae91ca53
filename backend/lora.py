@@ -67,6 +67,17 @@ def active(entries: Sequence[tuple], step: int) -> list[tuple[Tensor, Tensor, fl
     return [(a, b, scale) for a, b, scale, first, last in entries if first <= step + 1 <= last]
 
 
+def schedule(lora_specs: Sequence[dict] | None, steps: int) -> Tensor:
+    """The times of ``steps`` steps from 1 to 0, before the shift. Steps before the first one with a LoRA are as short
+    as in a video of 16 steps, because the model alone cannot take the long ones; the others share what is left."""
+    firsts = [max(1, int(s.get("first_step") or 1)) for s in (lora_specs or []) if float(s.get("strength", 1.0)) != 0.0]
+    alone = min(firsts) - 1 if firsts else 0
+    if not 0 < alone < steps or steps >= 16:
+        return torch.linspace(1.0, 0.0, steps + 1, dtype=torch.float32)
+    turn = 1.0 - alone / 16
+    return torch.cat([torch.linspace(1.0, turn, alone + 1), torch.linspace(turn, 0.0, steps - alone + 1)[1:]]).float()
+
+
 def load_lora_entries(lora_specs: Sequence[dict]) -> dict[str, list[tuple[Tensor, Tensor, float, int, int]]]:
     """Load one or more ``{"path": Path|str, "strength": float}`` LoRAs onto CPU BF16. ``first_step`` and ``last_step``,
     counted from 1, limit a LoRA to some steps; a ``last_step`` of 0 is the end."""

@@ -898,7 +898,8 @@ class MAGI2W4A8LoadLoRA:
                 }),
                 "first_step": ("INT", {
                     "default": 1, "min": 1, "max": 64, "advanced": True,
-                    "tooltip": "The LoRA starts at this step. Before it the model works alone, which decides the scene and its motion.",
+                    "tooltip": "The LoRA starts at this step. Before it the model works alone, in short steps as in a video of 16 steps, and decides "
+                               "the scene and its motion. For a DMD2 LoRA try 5 with 8 steps. Needs euler and magi2_shifted for the short steps.",
                 }),
                 "last_step": ("INT", {
                     "default": 0, "min": 0, "max": 64, "advanced": True,

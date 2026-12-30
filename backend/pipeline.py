@@ -29,6 +29,7 @@ from PIL import Image, ImageDraw
 
 from . import card_memory, long_video
 from .lora import for_size
+from .lora import schedule as lora_schedule
 from .paths import find_audio_stats, find_tokenizer_dir
 from .prompt_format import maybe_render_enhancer_json, normalize_r2v_tags
 from .qwen_w4a8 import W4A8JointTextEncoder
@@ -1434,7 +1435,7 @@ def sample_latents(
         if use_official_euler and batch_n == 1:
             from .native.sampling import _shift
 
-            schedule = torch.linspace(1.0, 0.0, eff_steps + 1, dtype=torch.float32)
+            schedule = lora_schedule(loras, eff_steps)
             video_ts, audio_ts = _shift(schedule, float(video_shift)), _shift(schedule, float(audio_shift))
             ff_dev = None if first_frame is None else first_frame.to(device)
 
@@ -1614,7 +1615,7 @@ def sample_latents(
             from .native.sequence import sinusoidal_embedding_1d, tokens
             from .native.sampling import _shift
 
-            schedule = torch.linspace(1.0, 0.0, int(steps) + 1, dtype=torch.float32)
+            schedule = lora_schedule(loras, int(steps))
             video_ts, audio_ts = _shift(schedule, ec.shift), _shift(schedule, ec.audio_shift)
             ff_dev = None if first_frame is None else first_frame.to(device)
 
