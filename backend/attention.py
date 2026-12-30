@@ -18,6 +18,13 @@ over_queries = ContextVar("magi2_over_queries", default=False)
 last_layer = ContextVar("magi2_last_layer", default=False)
 # long videos: the parts of ``local_attention.plan``, when tokens only look at the seconds nearby
 local_parts = ContextVar("magi2_local_parts", default=None)
+# "Similar" is exact in the first half of the steps, which decide what is in the video
+sparse_now = ContextVar("magi2_sparse_now", default=True)
+
+
+def exact_mode() -> str:
+    """The fastest kernel that is (nearly) exact here."""
+    return "SageAttention" if find_spec("sageattention") else "Flash H8"
 
 
 def dispatch(original):
@@ -26,8 +33,8 @@ def dispatch(original):
         mode = backend.get()
         if mode == "Default" or not valid:
             return original(q, k, v, sinks, valid, *args, **kwargs)
-        if mode == "Spark" and last_layer.get():
-            mode = "SageAttention" if find_spec("sageattention") else "Flash H8"
+        if (mode == "Spark" and last_layer.get()) or (mode == "Similar" and (last_layer.get() or not sparse_now.get())):
+            mode = exact_mode()
         return grouped(q, k, v, sinks, valid, mode)
     return attention
 
@@ -148,7 +155,16 @@ def grouped(q, k, v, sinks, valid, mode, tau=-4.0, rows=None):
             order, exact = _spark_order(valid, q.device)
             if exact + 4 * BLOCK >= valid:  # nothing left to make sparse
                 mode = "Flash H8"
-    elif mode == "SageAttention":
+    elif mode == "Similar":
+        from .kitchen import cuda_kernels
+
+        kernels = cuda_kernels(str(q.device))
+        if kernels is None:
+            raise RuntimeError("Similar needs an NVIDIA card and a newer comfy-kitchen (0.2.44 or later); update it or pick another attention_backend.")
+        order, exact = _spark_order(valid, q.device)
+        if exact + 4 * BLOCK >= valid:
+            mode = exact_mode()
+    if mode == "SageAttention":
         try:
             from sageattention import sageattn
         except ImportError as exc:
@@ -182,6 +198,13 @@ def grouped(q, k, v, sinks, valid, mode, tau=-4.0, rows=None):
             y = ck.sol_attn(x.unsqueeze(2), append_sink(keys), append_sink(values),
                             tau=tau, key_bias=logits, sink_blocks=[valid // 64, valid // 64 + 1])
             y = y.squeeze(2)
+        elif mode == "Similar":
+            from .similar_attention import attention as similar
+
+            def with_sink(t):  # one zero key stands for the learned sink, as in Spark
+                return torch.nn.functional.pad(t.index_select(1, order), (0, 0, 1, 0))
+            out[order, lo:hi] = similar(with_sink(x), with_sink(keys), with_sink(values), exact, spark_keep.get(), kernels)[:, 1:].transpose(0, 1)
+            continue
         elif mode == "Spark":
             # Spark takes no key bias. One zero key (logit 0, no value) stands for the learned sink, whose logit is
             # close to 0 in every MAGI-2 layer and tiny against the sum over thousands of keys.

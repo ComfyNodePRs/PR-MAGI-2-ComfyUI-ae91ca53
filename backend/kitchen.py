@@ -49,6 +49,20 @@ def _native(device: str):
     return cuda
 
 
+@lru_cache(maxsize=None)
+def cuda_kernels(device: str):
+    """Comfy Kitchen's CUDA module with ``sol_key_order``, also where ComfyUI turned it off, or None."""
+    try:
+        import comfy_kitchen as ck
+        from comfy_kitchen.backends import cuda
+
+        if not (callable(getattr(cuda, "sol_key_order", None)) and cuda.sol_attn_is_available(torch.device(device), 128)):
+            return None
+        return cuda if ck.list_backends().get("cuda", {}).get("available") else None
+    except Exception:  # another library version, or no such card
+        return None
+
+
 def function(name: str, device: torch.device):
     """``comfy_kitchen.<name>``, or its CUDA version where ComfyUI turned that off."""
     import comfy_kitchen as ck

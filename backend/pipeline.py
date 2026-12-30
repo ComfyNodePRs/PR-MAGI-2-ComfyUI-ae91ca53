@@ -1230,7 +1230,8 @@ def sample_latents(
         progressive_bpw=model_bundle.get("progressive_bpw", "Off"),
     )
 
-    from .attention import local_parts
+    from .attention import layout, local_parts, sparse_now
+    refs_rows = [0]
 
     local, small_count = None, 0
     step_counter = [0]
@@ -1262,8 +1263,13 @@ def sample_latents(
     def _timed_forward(*args, **kwargs):
         check_interrupted()
         t_s = time.time()
+        sparse = attention_backend == "Similar" and step_counter[0] >= steps // 2
+        sparse_now.set(sparse)
+        if small_count:  # the rows of the video in this step's size
+            size = step_seqs[step_grids[min(step_counter[0], len(step_grids) - 1)]]
+            layout.set((size.V, refs_rows[0]))
         if local is not None:  # the first steps decide what is in the picture: there the whole video has to agree
-            local_parts.set(None if step_counter[0] < small_count + local_seconds[2] else local)
+            local_parts.set(None if sparse or step_counter[0] < small_count + local_seconds[2] else local)
         out = None
         while out is None:
             try:
@@ -1276,6 +1282,7 @@ def sample_latents(
         return out
 
     def _forward_clips(hiddens, ropes, ctxs):
+        sparse_now.set(attention_backend == "Similar" and wrapper._step_idx >= steps // 2)
         if not joined:
             return wrapper.run_batched_step(hiddens, ropes, ctxs)
         out = None
@@ -1412,13 +1419,15 @@ def sample_latents(
     if plan_cb is not None:
         plan_cb({"auto": auto, "vram_cache_gb": round(float(vram_cache_gb), 1), "ram_cache_gb": round(wrapper.ram_cache_bytes / 2**30, 1),
                  "experts_per_batch": int(epb), "token_chunk": int(tchunk)})
-    from .attention import backend, layout, spark_keep
+    from .attention import backend, spark_keep
+    sparse_token = sparse_now.set(True)
     local_token = local_parts.set(local)
     attention_token = backend.set(attention_backend)
     spark_token = spark_keep.set(float(spark_keep_percent) / 100)
-    attention_label = f"Spark (keep {float(spark_keep_percent):g}%)" if attention_backend == "Spark" else attention_backend
+    attention_label = f"{attention_backend} (keep {float(spark_keep_percent):g}%)" if attention_backend in ("Spark", "Similar") else attention_backend
     seq0 = clip_seqs[0]
-    layout_token = layout.set((seq0.V, seq0.valid - seq0.V - seq0.A - prompt_texts[clip_prompt_idx[0]].shape[0]))
+    refs_rows[0] = seq0.valid - seq0.V - seq0.A - prompt_texts[clip_prompt_idx[0]].shape[0]
+    layout_token = layout.set((seq0.V, refs_rows[0]))
     ckpt_path: Path | None = None
     if save_resume_checkpoint and (use_official_euler or (sampler is None and sigmas is None and sampler_name == "euler")):
         ckpt_path = _make_checkpoint_path(
@@ -1758,6 +1767,7 @@ def sample_latents(
         backend.reset(attention_token)
         local_parts.reset(local_token)
         layout.reset(layout_token)
+        sparse_now.reset(sparse_token)
         spark_keep.reset(spark_token)
         wrapper.close()
         step_seqs.clear()

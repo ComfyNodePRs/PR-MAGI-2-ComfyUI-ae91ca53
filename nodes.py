@@ -393,9 +393,9 @@ class MAGI2W4A8Sampler:
                 "sigmas": ("SIGMAS", {
                     "tooltip": "Optional native ComfyUI SIGMAS wire (e.g. BasicScheduler, BetaSamplingScheduler, SplitSigmas). Overrides steps & scheduler.",
                 }),
-                "attention_backend": (["Default", "Flash H8", "SageAttention", "Sol Sparse", "Spark"], {
+                "attention_backend": (["Default", "Flash H8", "SageAttention", "Sol Sparse", "Spark", "Similar"], {
                     "default": "Default",
-                    "tooltip": "Default keeps native attention. Flash H8 reduces temporary VRAM. SageAttention 2 and the experimental Comfy Kitchen modes Sol Sparse and Spark approximate attention and may alter motion or audio. Spark helps on long or large videos.",
+                    "tooltip": "Default keeps native attention. Flash H8 reduces temporary VRAM. SageAttention 2 and the experimental Comfy Kitchen modes Sol Sparse and Spark approximate attention and may alter motion or audio. Spark helps on long or large videos. Similar (experimental) sorts tokens that are alike together, for long or large videos; the first half of the steps stays exact.",
                 }),
                 "ref_latents": ("MAGI2_REF_LATENTS", {
                     "tooltip": "Optional encoded R2V references from MAGI-2 · Encode References (R2V).",
@@ -410,7 +410,7 @@ class MAGI2W4A8Sampler:
                 }),
                 "spark_keep_percent": ("FLOAT", {
                     "default": 20.0, "min": 5.0, "max": 95.0, "step": 5.0,
-                    "tooltip": "Only for attention_backend Spark: percent of the video blocks read exactly. Higher is closer to full attention and slower.",
+                    "tooltip": "Only for attention_backend Spark and Similar: percent of the video blocks read exactly. Higher is closer to full attention and slower.",
                 }),
             },
         }
@@ -1208,7 +1208,7 @@ class MAGI2Sampler:
                 "top_k": ("INT", {"default": 8, "min": 1, "max": 8, "advanced": True}),
                 "video_shift": ("FLOAT", {"default": 7.0, "min": 0.5, "max": 15.0, "step": 0.5, "advanced": True}),
                 "audio_shift": ("FLOAT", {"default": 3.0, "min": 0.5, "max": 15.0, "step": 0.5, "advanced": True}),
-                "attention_backend": (["Default", "Flash H8", "SageAttention", "Sol Sparse", "Spark"], {
+                "attention_backend": (["Default", "Flash H8", "SageAttention", "Sol Sparse", "Spark", "Similar"], {
                     "default": "Default", "advanced": True,
                 }),
                 "spark_keep_percent": ("FLOAT", {

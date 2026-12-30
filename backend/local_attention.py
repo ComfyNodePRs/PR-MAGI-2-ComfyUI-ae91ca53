@@ -63,9 +63,11 @@ def _take(t: Tensor, ranges: Ranges) -> Tensor:
 
 def attention(q: Tensor, k: Tensor, v: Tensor, sinks: Tensor, valid: int, parts: list[Part], mode: str) -> Tensor:
     """``attention_with_sinks`` for a plan. The result is written over ``q``."""
-    from .attention import grouped, over_queries
+    from .attention import exact_mode, grouped, over_queries
 
-    if mode != "SageAttention":
+    if mode == "Similar":
+        mode = exact_mode()
+    elif mode != "SageAttention":
         mode = "Flash H8"  # exact; the sparse ones choose their own keys and would gain little here
     token = over_queries.set(True)
     try:
