@@ -284,8 +284,10 @@ class EntroPackSlabReader:
         self._shard_meta: dict[str, dict[str, Any]] = {}
         self._ram_cache: OrderedDict[str, Tensor] = OrderedDict()
         self._ram_used: int = 0
-        # Compressed uint8 slab VRAM LRU cache (4-7x denser than BF16!)
-        self._vram_cache: OrderedDict[str, Tensor] = OrderedDict()
+        # Non-MoE raw/compressed CPU cache so non-MoE params are never re-read from SSD every step
+        self._non_moe_cpu: dict[str, Tensor] = {}
+        # Static first-K-layers compressed uint8 slab VRAM cache (avoids cyclic LRU thrashing when cache < model)
+        self._vram_cache: dict[str, Tensor] = {}
         self._vram_used: int = 0
         self.vram_hits: int = 0
         self.ram_hits: int = 0
@@ -302,7 +304,19 @@ class EntroPackSlabReader:
 
         # Reusable GPU high-water-mark slab buffers (2 slots for ping-pong overlap!)
         self._gpu_slab: dict[Any, Tensor] = {}
-        self._ct_cache: dict[tuple[Any, int, int], Any] = {}
+        # Parsed CompressedTensor header cache keyed by UNIQUE slab key (never (role, nbytes, ptr)!)
+        self._ep_meta_cache: dict[str, tuple[dict[str, Any], int, tuple[int, ...], torch.dtype]] = {}
+        self._ct_parse_fn = None
+        self._ct_views_fn = None
+        self._ct_parse_dtype_fn = None
+        try:
+            from entropack.compression import compressed_tensor as _ep_ct
+
+            self._ct_parse_fn = _ep_ct._parse_quant_state
+            self._ct_views_fn = _ep_ct._views
+            self._ct_parse_dtype_fn = _ep_ct._parse_dtype
+        except Exception:
+            pass
         self._copy_stream: torch.cuda.Stream | None = (
             torch.cuda.Stream(device=self.device) if self.enable_ping_pong else None
         )
@@ -337,7 +351,6 @@ class EntroPackSlabReader:
     def clear_vram_cache(self) -> None:
         self._vram_cache.clear()
         self._vram_used = 0
-        self._ct_cache = {k: v for k, v in self._ct_cache.items() if k[0] != "vram_cached"}
 
     def close(self) -> None:
         with self._lock:
@@ -359,10 +372,11 @@ class EntroPackSlabReader:
             self._shard_hdr.clear()
             self._ram_cache.clear()
             self._ram_used = 0
+            self._non_moe_cpu.clear()
         self._vram_cache.clear()
         self._vram_used = 0
         self._gpu_slab.clear()
-        self._ct_cache.clear()
+        self._ep_meta_cache.clear()
         self._slot_primed = [False, False]
 
     def _open_shard(self, shard_name: str) -> tuple[int, int, dict[str, Any], dict[str, Any]]:
@@ -540,18 +554,35 @@ class EntroPackSlabReader:
             alloc_n = max(nbytes, int(nbytes * 1.05))
             cap = torch.empty(alloc_n, dtype=torch.uint8, device=self.device)
             self._gpu_slab[role] = cap
-            self._ct_cache = {k: v for k, v in self._ct_cache.items() if k[0] != role}
         return cap[:nbytes]
 
+    def _cache_ep_meta_from_cpu(self, key: str, blob_cpu: Tensor) -> None:
+        """Parse EntroPack JSON header ONCE on CPU bytes (0 GPU syncs, 0 D2H stalls)."""
+        if key in self._ep_meta_cache or self._ct_parse_fn is None or self._ct_parse_dtype_fn is None:
+            return
+        try:
+            meta, offset = self._ct_parse_fn(blob_cpu)
+            shape = tuple(meta["shape"])
+            dt = self._ct_parse_dtype_fn(meta["dtype"])
+            self._ep_meta_cache[key] = (meta, offset, shape, dt)
+        except Exception:
+            pass
+
     def _maybe_cache_vram_slab(self, key: str, blob_gpu: Tensor) -> Tensor:
+        """Pin slabs permanently in VRAM until the budget fills (optimal for cyclic 36L sweeps).
+
+        Pure LRU thrashing occurs whenever ``vram_cache_bytes < total_moe_bytes`` (0% hit rate +
+        constant ``clone()`` churn). Freezing the first K layers guarantees permanent hits.
+        """
         nbytes = int(blob_gpu.numel())
         if self.vram_cache_bytes <= 0 or nbytes > self.vram_cache_bytes:
             return blob_gpu
+        existing = self._vram_cache.get(key)
+        if existing is not None:
+            return existing
+        if self._vram_used + nbytes > self.vram_cache_bytes:
+            return blob_gpu
         try:
-            while self._vram_used + nbytes > self.vram_cache_bytes and self._vram_cache:
-                _, old = self._vram_cache.popitem(last=False)
-                self._vram_used -= int(old.numel())
-                self._ct_cache.pop(("vram_cached", int(old.numel()), int(old.data_ptr())), None)
             kept = blob_gpu.clone()
             self._vram_cache[key] = kept
             self._vram_used += nbytes
@@ -560,15 +591,21 @@ class EntroPackSlabReader:
             # Never crash on VRAM pressure — just skip caching this slab
             return blob_gpu
 
-    def _decompress_gpu_blob(self, role: Any, blob_gpu: Tensor, is_non_moe: bool = False) -> Tensor:
-        nbytes = int(blob_gpu.numel())
-        ck = (role, nbytes, int(blob_gpu.data_ptr()))
-        ct = self._ct_cache.get(ck)
-        if ct is None:
-            if len(self._ct_cache) > 32:
-                self._ct_cache.clear()
+    def _decompress_gpu_blob(self, key: str, blob_gpu: Tensor, is_non_moe: bool = False) -> Tensor:
+        parsed = self._ep_meta_cache.get(key)
+        if parsed is not None and self._ct_views_fn is not None:
+            meta, offset, shape, dt = parsed
+            ct_cls = self._ep.CompressedTensor
+            ct = torch.Tensor._make_wrapper_subclass(
+                ct_cls, shape, dtype=dt, device=blob_gpu.device, requires_grad=False
+            )
+            ct.entropack_quant_state = blob_gpu
+            ct.header = meta["header"]
+            ct.encoded_dtype = dt
+            ct.buffers = self._ct_views_fn(blob_gpu, meta, offset)
+            ct.validate()
+        else:
             ct = self._ep.CompressedTensor.from_state_dict({"entropack_quant_state": blob_gpu})
-            self._ct_cache[ck] = ct
         cfg = self._non_moe_cfg if is_non_moe else self._moe_cfg
         return self._ep.decompress(ct, cfg)
 
@@ -576,10 +613,10 @@ class EntroPackSlabReader:
         """Return ``(from_vram_cache, gpu_uint8_blob)`` for ``key``."""
         cached_v = self._vram_cache.get(key)
         if cached_v is not None:
-            self._vram_cache.move_to_end(key)
             self.vram_hits += 1
             return True, cached_v
         blob_cpu = self._read_slab_cpu(key)
+        self._cache_ep_meta_from_cpu(key, blob_cpu)
         nbytes = int(blob_cpu.numel())
         if stream is not None:
             with torch.cuda.stream(stream):
@@ -593,16 +630,19 @@ class EntroPackSlabReader:
     def decode_slab_gpu(self, key: str, role: str, is_non_moe: bool = False) -> Tensor:
         """Transfer one contiguous uint8 slab via VRAM cache / H2D and decode on GPU."""
         from_v, blob_gpu = self._stage_slab_h2d(key, role)
-        if not from_v and not is_non_moe and self.vram_cache_bytes > 0:
+        if not from_v and self.vram_cache_bytes > 0:
             blob_gpu = self._maybe_cache_vram_slab(key, blob_gpu)
-            from_v = blob_gpu is self._vram_cache.get(key)
-        return self._decompress_gpu_blob("vram_cached" if from_v else role, blob_gpu, is_non_moe=is_non_moe)
+        return self._decompress_gpu_blob(key, blob_gpu, is_non_moe=is_non_moe)
 
     def load_param(self, logical_key: str, device: torch.device | None = None) -> Tensor:
-        """Load a raw or ``linear_entropack`` non-MoE parameter into ``device``."""
+        """Load a raw or ``linear_entropack`` non-MoE parameter into ``device`` (cached in RAM/VRAM)."""
         dev = device or self.device
         if logical_key in self.weight_map:
-            return self._pread_tensor_raw(logical_key).to(dev)
+            cached_cpu = self._non_moe_cpu.get(logical_key)
+            if cached_cpu is None:
+                cached_cpu = self._pread_tensor_raw(logical_key)
+                self._non_moe_cpu[logical_key] = cached_cpu
+            return cached_cpu.to(dev, non_blocking=True)
         slab_key = f"{logical_key}.ep_slab_000"
         if slab_key in self.weight_map:
             w = self.decode_slab_gpu(slab_key, role="non_moe", is_non_moe=True)
@@ -722,16 +762,10 @@ class EntroPackSlabReader:
                     _kick_h2d(ji + 1)
                 if not g_v and self.vram_cache_bytes > 0:
                     g_blob = self._maybe_cache_vram_slab(gu_key, g_blob)
-                    g_v = g_blob is self._vram_cache.get(gu_key)
                 if not d_v and self.vram_cache_bytes > 0:
                     d_blob = self._maybe_cache_vram_slab(dn_key, d_blob)
-                    d_v = d_blob is self._vram_cache.get(dn_key)
-                w_gu = self._decompress_gpu_blob("vram_cached" if g_v else ("gu", slot), g_blob).reshape(
-                    cs, 2 * d_expert, D
-                )
-                w_dn = self._decompress_gpu_blob("vram_cached" if d_v else ("dn", slot), d_blob).reshape(
-                    cs, D, d_expert
-                )
+                w_gu = self._decompress_gpu_blob(gu_key, g_blob).reshape(cs, 2 * d_expert, D)
+                w_dn = self._decompress_gpu_blob(dn_key, d_blob).reshape(cs, D, d_expert)
                 self._compute_done[slot].record(compute_stream)
             else:
                 w_gu = self.decode_slab_gpu(gu_key, role="gu").reshape(cs, 2 * d_expert, D)
@@ -910,7 +944,7 @@ class EntroPackMagi2Wrapper:
     def _load_layer(self, li: int) -> None:
         layer = self.model.block.layers[li]
         from .lora import apply_lora_delta
-        from .native.transformer import swiglu7
+        from .w4a8_ops import _swiglu7_fast
 
         # Kick off async SSD pread for the first slabs of the next layer
         if li + 1 in self._layer_logical:
@@ -964,7 +998,7 @@ class EntroPackMagi2Wrapper:
                     head_start=moe.head_start,
                     num_experts=moe.num_experts,
                     top_k=moe.top_k,
-                    swiglu_fn=swiglu7,
+                    swiglu_fn=_swiglu7_fast,
                     d_expert=moe.d_expert,
                 ).to(x.dtype)
 

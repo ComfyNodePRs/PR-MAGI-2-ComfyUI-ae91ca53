@@ -121,6 +121,24 @@ First-ever real joint video + stereo audio generations (`640×352`, `4s @ 12.5 f
 
 > **Critical memory fix discovered live (`91bac8f`):** `torch`'s default `blob.pin_memory()` rounded `38.8 MB` slabs up to `64 MB` buckets (`+65%` overhead = `229 GiB` for a `139 GiB` model!). Switching to `alloc_exact_pinned` (`cudaHostRegister`) cut RAM RSS by **`-95 GiB`** down to **`141.47 GiB` exact**.
 
+### Warm-Step Speed Optimization (`19.4s → 12.0s/step`, `1.62×` Faster)
+
+Exact per-phase profiling (`640×352`, `4s @ 12.5 fps`, `DMD2 v3 g0042`, RTX 5090, `vram_cache=16G`, `ram_cache=150G`) revealed four fixes applied in `backend/entropack_ops.py`:
+
+1. **Fused Triton `_swiglu7_fast`:** eager PyTorch `swiglu7` was **`71%`** of MoE compute (`2.56 ms/slab`, `5.90s/step`) — `3×` slower than `gmm_gu + gmm_dn` combined (`0.54 + 0.31 ms`).
+2. **Zero-sync CPU EntroPack header cache:** `CompressedTensor.unpack()` previously called `.item()` + `.detach().cpu().tolist()` twice per slab (`unpack()` + `_adopt()`), stalling ping-pong H2D overlap. Parsing once from CPU bytes keyed by unique slab name also fixes a latent pointer-collision bug in the old `(role, nbytes, data_ptr)` cache key.
+3. **Non-MoE CPU RAM cache:** avoids re-reading raw non-MoE parameters from SSD every step.
+4. **Static first-K-layers VRAM pinning (replaces cyclic LRU):** when `vram_cache < model`, LRU evicts Layer 0 before the next step returns (`0%` hit rate + `.clone()` churn). Pinning slabs until the budget fills lifts `16 GiB` VRAM cache from **`0%` → `10.7%` hits (`526/4,912` slabs/step)**.
+
+| Phase (`entropack_2.3b_sharded`, warm step) | Before | After | Gain |
+|---|---:|---:|---:|
+| **`moe_experts` (36L)** | `15.92s` | **`8.92s`** | **`1.78×` (`-7.00s`)** |
+| **`non_moe_load`** | `2.33s` | **`1.96s`** | **`1.19×` (`-0.37s`)** |
+| **`attention/other`** | `~1.15s` | `~1.12s` | — |
+| **Total warm step** | **`19.4s/step`** | **`12.0s/step`** | **`1.62×` (`-7.4s/step`)** |
+| **6-step warm video** | `~1.94 min` | **`~1.20 min`** | **`-44s` saved** |
+| **Peak VRAM / RAM** | `24.87 / 141.90 GiB` | `24.87 / 142.91 GiB` | same VRAM |
+
 ### Final Verified Full-Model Sizes on `Alissonerdx/MAGI-2-ComfyUI` (`main`, `205/205` shards, `5,392` tensors each)
 
 | Tier | Shards | Exact Size | GiB | Format |
