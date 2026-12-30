@@ -86,9 +86,38 @@ A mistake worth knowing about: our first runs with the new ranking showed very l
 
 What we want to take from it: choosing, summarizing and reading in one pass (its preparation takes 0.5 ms), and 4 bits only for blocks of little weight, with INT8 for the important ones.
 
+## Spark and our sorted attention, side by side
+
+Same INT8 kernels, same saved tokens, eight heads. Average of nine samples (three with 34,913 tokens, six with 78,993), RTX 5090, everything included:
+
+| Blocks read | Spark (one order) | Sorted (separate orders for queries and keys) |
+|---|---:|---:|
+| 10% | 9.6% / 6.4 ms | 8.4% / 8.0 ms |
+| 20% | 6.1% / 9.4 ms | 5.0% / 11.1 ms |
+| 40% | 3.2% / 16.2 ms | 2.5% / 18.1 ms |
+
+Separate orders lower the error by 13 to 24% and cost about 1 to 2 ms more. This is an improvement inside the Spark family, not a new kind of attention: the Spark-Attn paper also describes separate partitions for queries and keys.
+
+## Votes and moving summaries: good on paper, slower in practice
+
+We combined two ideas: every query votes for the blocks it needs, as in [PARK](https://arxiv.org/abs/2609.38978), and summaries that move with the query (see above). In a PyTorch simulation without rounding, reading 20%, the error fell to between 1.6 and 2.8%, against 6.6 to 8.8% for Spark on the same samples.
+
+Then we ran it in the INT8 kernel, with 3 directions, and counted sorting, summaries, votes and attention:
+
+| Layer, tokens | Sorted, reads 20% | Sorted, reads 40% | New, 64 voters, reads 20% | New, 16 voters, reads 20% |
+|---|---:|---:|---:|---:|
+| 33, 34,880 | 6.7% / 4.7 ms | 3.0% / 6.1 ms | 4.6% / 9.1 ms | 5.6% / 8.5 ms |
+| 3, 78,976 | 5.1% / 13.6 ms | 2.9% / 22.8 ms | 10.7% / 30.7 ms | 10.7% / 24.9 ms |
+| 33, 78,976 | 5.8% / 13.5 ms | 2.6% / 22.5 ms | 3.8% / 30.4 ms | 4.8% / 24.8 ms |
+
+**It loses.** Reading 40% with the simple kernel is both faster and more exact. The result for layer 3 is also worse than an earlier version of the same summaries, so this quick preparation has a fault or a limit we did not look for. Even without that, preparing the summaries (7 ms) and the votes (1.5 to 7 ms) costs more than it saves. We stopped here.
+
+## Half the frame rate in the middle steps
+
+[C2S](https://arxiv.org/abs/2612.10446) also lowers the resolution in time. We made steps 2 to 4 of 8 with half of the latent frames, for a 30 s video at 720×512. The total fell from 339 to 313 s, but the moving background became blurred and the palm trees doubled. Rejected. One video, one seed.
+
 ## Next
 
-- Prepare the summaries in CUDA, and see whether the whole is still faster.
 - Find what makes some heads hard, and give them more blocks.
 - Try three levels: important blocks in INT8, blocks of little weight in 4 bits, the rest as summaries.
 - Lower the fixed cost of the kernel, which is about 4 ms at 79,000 tokens before most blocks are read.

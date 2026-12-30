@@ -56,7 +56,7 @@ def test_clean_nodes_keep_advanced_collapsed():
     assert "vram_preset" in adv_m and "model_path_override" in adv_m and "direct_io" in adv_m
 
     vis_l, adv_l = _visible_and_advanced(mod.NODE_CLASS_MAPPINGS["MAGI2EmptyLatent"])
-    assert vis_l == ["width", "height", "seconds", "fps", "batch_size", "first_frame", "vae"]
+    assert vis_l == ["width", "height", "seconds", "fps", "batch_size", "first_frame", "vae", "guide_audio"]
     assert "vae_name" in adv_l
 
     vis_s, adv_s = _visible_and_advanced(mod.NODE_CLASS_MAPPINGS["MAGI2Sampler"])
