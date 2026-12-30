@@ -47,13 +47,13 @@ function upstreamNode(node, inputName) {
 
 function estimateTokens(w, h, seconds, fps) {
     const sec = Math.max(0, Number(seconds) || 0);
-    if (sec === 0) return { vLat: 1, aLat: 0, vTok: Math.max(1, (h / 16) | 0) * Math.max(1, (w / 16) | 0) };
+    if (sec === 0) return { frames: 1, vLat: 1, aLat: 0, vTok: Math.max(1, (h / 16) | 0) * Math.max(1, (w / 16) | 0) };
     const tail = Number(fps) === 25 ? 1 : 0;
     const vLat = Math.max(1, Math.ceil((Math.round(sec * fps) - 1 - tail) / 4) + 1);
     const clip = (1 + 4 * (vLat - 1) + tail) / fps;
     const aLat = Math.max(1, Math.ceil((clip * 44100) / 1024));
     const vTok = vLat * Math.max(1, (h / 16) | 0) * Math.max(1, (w / 16) | 0);
-    return { vLat, aLat, vTok };
+    return { frames: 4 * vLat - 3, vLat, aLat, vTok };
 }
 
 function readPlan(node) {
@@ -463,7 +463,7 @@ function createPanel(node) {
         if (now - lastDraw < 65) return;
         lastDraw = now;
 
-        const { vTok, aLat } = estimateTokens(plan.width, plan.height, plan.seconds, plan.fps);
+        const { frames, vTok, aLat } = estimateTokens(plan.width, plan.height, plan.seconds, plan.fps);
         const steps = running || state.phase === "done" ? Math.max(1, state.steps || plan.steps) : plan.steps;
         const pct = state.total > 0 ? Math.min(100, (state.cur / state.total) * 100) : 0;
         bar.style.width = state.phase === "done" ? "100%" : `${pct.toFixed(1)}%`;
@@ -482,12 +482,12 @@ function createPanel(node) {
             badge.style.color = C.cyan;
             badge.textContent = `DONE · ${fmtSec(state.elapsed_s)}`;
             headline.textContent = `Finished ${steps} steps in ${fmtSec(state.elapsed_s)}`;
-            subnote.textContent = `${plan.width}×${plan.height} · ${plan.seconds}s @ ${plan.fps} fps · ${plan.speedMode}`;
+            subnote.textContent = `${plan.width}×${plan.height} · ${plan.seconds}s @ ${plan.fps} fps = ${frames} frames · ${plan.speedMode}`;
         } else {
             badge.style.color = C.sky;
             badge.textContent = "PLAN VIEW";
             askTime(plan, steps);
-            headline.textContent = `${plan.width}×${plan.height} · ${plan.seconds}s @ ${plan.fps} fps · ${steps} steps${guess ? ` · about ${fmtSec(guess)}` : ""}`;
+            headline.textContent = `${plan.width}×${plan.height} · ${plan.seconds}s @ ${plan.fps} fps = ${frames} frames · ${steps} steps${guess ? ` · about ${fmtSec(guess)}` : ""}`;
             subnote.textContent = `${plan.modelName || "MAGI-2"} · ${plan.speedMode} · ~${(vTok / 1000).toFixed(1)}k vid + ${aLat} aud tokens`;
         }
 

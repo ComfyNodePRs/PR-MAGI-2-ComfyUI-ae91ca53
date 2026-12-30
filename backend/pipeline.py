@@ -1208,7 +1208,7 @@ def sample_latents(
             flush=True,
         )
     print(
-        f"[MAGI2-W4A8] {width}x{height} @ {fps:g} fps, {seconds:g}s ({T} vid / {A} aud latents), "
+        f"[MAGI2-W4A8] {width}x{height} @ {fps:g} fps, {seconds:g}s = {4 * T - 3} frames ({T} vid / {A} aud latents), "
         f"steps={eff_steps}, sampler={'custom' if sampler is not None else sampler_name}, "
         f"scheduler={'custom' if sigmas is not None else scheduler} (v_shift={video_shift:g}, a_shift={audio_shift:g}), "
         f"top_k={top_k}, seed={seed}, batch={batch_n}, prompts={len(prompt_texts)}, cache={cache_mode} | preset={swap.vram_preset} "
