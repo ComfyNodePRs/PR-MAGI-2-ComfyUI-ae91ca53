@@ -118,6 +118,18 @@ Measured locally on **RTX 5090 (32 GB, PCIe Gen5)** against real uploaded shard 
 
 ---
 
+## Planned Feature: Mixed-BPP Auto Model Builder (`MAGI2EntroPackBuilder`)
+
+Because every MoE layer (`L2..L37`) lives in its own independent `.safetensors` shard and all 5 tiers (`1.7b`, `2b`, `2.3b`, `3b`, `3.4b`) share **identical tensor keys, `chunk_experts=64`, and non-MoE `6.0b` weights**, custom **Mixed-BPP** checkpoints can be assembled **with zero re-quantization**:
+
+1. User picks a goal/budget (e.g., *"Fit my RAM"*, *"Best quality up to 160 GB"*, or a quality-vs-size slider).
+2. Reads available RAM/VRAM/disk and picks a per-layer shard recipe informed by measured layer sensitivity (e.g., sensitive early/late layers at `3.4b`, middle layers at `2.3b`, tolerant layers at `2b`/`1.7b` → near-`3.0–3.4b` quality in `~155–165 GB`).
+3. Downloads **only the 41 selected shards** from `Alissonerdx/MAGI-2-ComfyUI@entropack` and writes a single `model.safetensors.index.json` compatible with existing `Load Model` + `MAGI2Sampler` nodes.
+4. `backend/entropack_ops.py` will read per-chunk `target_bpp` from `__metadata__.entropack_meta` (~5-line change).
+5. **Implementation waits** until all 41/41 shards complete and per-layer sensitivity is measured on real videos (no guessing!).
+
+---
+
 ## References
 - **Study & raw benchmark tables:** [docs/QUANTIZATION_STUDY.md](QUANTIZATION_STUDY.md)
 - **EntroPack:** https://github.com/modelscope/entropack (`Apache-2.0`, [arXiv:2609.34185](https://arxiv.org/abs/2609.34185))
