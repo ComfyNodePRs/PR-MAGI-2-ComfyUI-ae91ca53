@@ -50,16 +50,22 @@ Each `.safetensors` shard stores:
 
 ---
 
-## Optional Dependency Install (Experimental Branch Only)
+## Optional Dependency Install
 
-`EntroPack` is **lazy-imported** by [`backend/entropack_ops.py`](../backend/entropack_ops.py) — users who run QTIP/W4A8 do not need to install it. No PyTorch downgrades are required (works on `torch >= 2.10`).
+`EntroPack` is **lazy-imported** by [`backend/entropack_ops.py`](../backend/entropack_ops.py) — users who run QTIP/W4A8 do not need to install it. **Recommended (safe, auto-detects CUDA 12.x vs 13.x, never modifies `torch`):**
+
+```bash
+python install_entropack.py
+```
+
+Manual equivalent:
 
 ```bash
 # PyTorch built for CUDA 12.x (e.g. cu128):
 pip install "numpy>=1.23" "dahuffman>=0.4" "cupy-cuda12x<14"
 pip install --no-deps entropack
 
-# PyTorch built for CUDA 13.x:
+# PyTorch built for CUDA 13.x (e.g. cu130):
 pip install "numpy>=1.23" "dahuffman>=0.4" "cupy-cuda13x>=14"
 pip install --no-deps entropack
 ```

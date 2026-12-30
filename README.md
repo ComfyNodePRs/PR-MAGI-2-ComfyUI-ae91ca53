@@ -31,6 +31,14 @@ Other cards and 32, 64, 128 or 256 GB of RAM, with our times: [Your PC](docs/YOU
 
 **One single file instead of a folder with many parts?** Add `--format single` to the command (not for Ternary).
 
+**Using EntroPack models (`entropack_*`)?** Run this once first — it auto-detects CUDA 12.x vs 13.x and never modifies `torch`:
+
+```bash
+python install_entropack.py
+```
+
+*(What it installs: `numpy>=1.23`, `dahuffman>=0.4`, `cupy-cuda12x<14` for CUDA 12.x or `cupy-cuda13x>=14` for CUDA 13.x, and `entropack` with `--no-deps`. You do **not** need this for QTIP, W4A8 or Ternary. See [docs/ENTROPACK.md](docs/ENTROPACK.md).)*
+
 The model on another SSD: add `--dir D:/magi2`. Details in the [setup guide](SETUP_GUIDE.md).
 
 **3. Make a video.** Restart ComfyUI, drag [`t2v_clean.json`](examples/t2v_clean.json) onto it, write your prompt and press Run.
@@ -81,7 +89,7 @@ Still stuck? [Open an issue](https://github.com/alisson-anjos/MAGI-2-ComfyUI/iss
 - [How to write prompts](docs/PROMPTS.md)
 - [Every node](docs/NODES.md) and [attention options](ATTENTION.md)
 - [Samples](SAMPLES.md) and [benchmarks](docs/BENCHMARKS.md)
-- Experiments: [attention](docs/ATTENTION_STUDY.md) and [quantization](docs/QUANTIZATION_STUDY.md)
+- Experiments: [attention](docs/ATTENTION_STUDY.md), [quantization](docs/QUANTIZATION_STUDY.md), and [EntroPack](docs/ENTROPACK.md) *(optional runtime: `python install_entropack.py`, never modifies `torch`)*
 - [Model files on Hugging Face](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI)
 
 ## License

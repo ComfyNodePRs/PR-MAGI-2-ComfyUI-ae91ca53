@@ -106,10 +106,17 @@ def _import_entropack():
         _patch_entropack_device_caps()
         return ep
     except ImportError as exc:
+        cuda_ver = getattr(torch.version, "cuda", None) or ""
+        if str(cuda_ver).startswith("13"):
+            cupy_hint = '"cupy-cuda13x>=14"'
+        else:
+            cupy_hint = '"cupy-cuda12x<14"'
         raise ImportError(
-            "This model uses the EntroPack E8+tile-rANS format. Install it with: "
-            'pip install --no-deps entropack "cupy-cuda12x<14" "dahuffman>=0.4"  '
-            "(pin cupy-cuda12x<14 if cuda-bindings>=13 is installed; never downgrade torch)."
+            "This model uses the EntroPack E8+tile-rANS format. "
+            "Run `python install_entropack.py` inside the MAGI-2-ComfyUI folder "
+            f"(auto-detects CUDA and never modifies torch), or install manually with: "
+            f'pip install "numpy>=1.23" "dahuffman>=0.4" {cupy_hint} && '
+            "pip install --no-deps entropack"
         ) from exc
 
 
