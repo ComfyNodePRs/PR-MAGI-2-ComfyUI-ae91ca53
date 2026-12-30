@@ -80,6 +80,8 @@ class EntroPackTelemetry:
     supports_fp8_tc: bool = False
     ping_pong_enabled: bool = True
     device_name: str = "GPU"
+    backend_label: str = "ENTROPACK"
+    has_breakdown: bool = True
     min_emit_interval_s: float = 0.1
     sim_cb: Any = None
     steps: list[StepSnapshot] = field(default_factory=list)
@@ -202,6 +204,8 @@ class EntroPackTelemetry:
             vram_free_bytes=self.vram_free_bytes,
             supports_int8_tc=self.supports_int8_tc,
             ping_pong_enabled=self.ping_pong_enabled,
+            has_breakdown=self.has_breakdown,
+            backend_label=self.backend_label,
         )
 
     def build_live_payload(self, *, phase: str, layer_idx: int, step_idx: int) -> dict[str, Any]:
@@ -213,19 +217,27 @@ class EntroPackTelemetry:
         best = max(sims[1:], key=lambda p: p.speedup_vs_current, default=None) if len(sims) > 1 else None
         tip = ""
         if snap is not None and snap.total_ms > 0:
-            ssd_pct = snap.ssd_ms / snap.total_ms * 100.0
-            if ssd_pct >= 45.0:
-                tip = (
-                    f"Bottleneck: Disk ({ssd_pct:.0f}% of step) — more RAM or a smaller model makes it up to {best.speedup_vs_current:.1f}x faster."
-                    if best
-                    else f"Bottleneck: Disk ({ssd_pct:.0f}% of step)"
-                )
-            elif self.supports_int8_tc:
-                tip = "Bottleneck: GPU compute — INT8+ConvRot v2 (Tensor Cores) is the biggest next speedup."
+            if not self.has_breakdown:
+                cur_s = snap.total_ms / 1000.0
+                tip = f"Live step pace: {cur_s:.1f}s/step ({cur_s * self.total_steps / 60:.1f} min for {self.total_steps} steps)."
+                if self.backend_label != "ENTROPACK":
+                    tip += " Try DMD2 LoRA (6-8 steps) or Flash H8/Spark for the biggest speedup."
             else:
-                tip = "Balanced run — keep VRAM cache enabled so experts stay on the GPU."
+                ssd_pct = snap.ssd_ms / snap.total_ms * 100.0
+                if ssd_pct >= 45.0:
+                    tip = (
+                        f"Bottleneck: Disk ({ssd_pct:.0f}% of step) — more RAM or a smaller model makes it up to {best.speedup_vs_current:.1f}x faster."
+                        if best
+                        else f"Bottleneck: Disk ({ssd_pct:.0f}% of step)"
+                    )
+                elif self.supports_int8_tc:
+                    tip = "Bottleneck: GPU compute — INT8+ConvRot v2 (Tensor Cores) is the biggest next speedup."
+                else:
+                    tip = "Balanced run — keep VRAM cache enabled so experts stay on the GPU."
         return {
             "phase": phase,
+            "backend_label": self.backend_label,
+            "has_breakdown": self.has_breakdown,
             "step_idx": step_idx,
             "total_steps": self.total_steps,
             "layer_idx": layer_idx,
@@ -281,6 +293,8 @@ def simulate_speedups(
     vram_free_bytes: int = 0,
     supports_int8_tc: bool = False,
     ping_pong_enabled: bool = True,
+    has_breakdown: bool = True,
+    backend_label: str = "ENTROPACK",
 ) -> list[SimulationPoint]:
     """Project step time under realistic hardware/kernel upgrades using real timers."""
     cur_s = max(0.001, snap.total_ms / 1000.0)
@@ -299,6 +313,17 @@ def simulate_speedups(
             speedup_vs_current=round(cur_s / s, 2),
             note=note,
         )
+
+    if not has_breakdown:
+        pts_nb = [_pt("Current (live)", cur_s, f"Measured live pace across layers ({backend_label})")]
+        if total_steps > 8:
+            pts_nb.append(_pt("DMD2 8 steps", cur_s * (8.0 / total_steps), "Use DMD2 v3 LoRA at 8 steps instead of " + str(total_steps)))
+        if total_steps > 6:
+            pts_nb.append(_pt("DMD2 6 steps", cur_s * (6.0 / total_steps), "Use DMD2 v3 LoRA at 6 steps (fastest quality preset)"))
+        pts_nb.append(_pt("Spark / Sparse", cur_s * 0.65, "Estimate: sparse attention reduces large-video cost"))
+        pts_nb.append(_pt("Balanced Reuse", cur_s * 0.55, "Estimate: Expert Reuse skips redundant MoE work"))
+        head, rest = pts_nb[:1], sorted(pts_nb[1:], key=lambda p: -p.step_s)
+        return head + rest
 
     pts: list[SimulationPoint] = [_pt("Current (live)", cur_s, f"Disk={ssd_s:.1f}s · RAM→GPU={h2d_s:.1f}s · Unpack={dec_s:.1f}s")]
 

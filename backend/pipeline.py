@@ -1234,6 +1234,7 @@ def sample_latents(
                 _est_b = sum(f.stat().st_size for f in mp.glob("*.safetensors"))
         except OSError:
             pass
+        _lbl = "QTIP 2-BIT" if "qtip" in str(model_path).lower() else ("W4A8" if "w4a8" in str(model_path).lower() else "MAGI-2")
         _sim_tel = EntroPackTelemetry(
             enabled=True,
             target_bpp=2.0 if "qtip" in str(model_path).lower() else 4.0,
@@ -1245,6 +1246,8 @@ def sample_latents(
             supports_int8_tc=_cc_i8,
             ping_pong_enabled=True,
             device_name=_dev_name,
+            backend_label=_lbl,
+            has_breakdown=False,
             sim_cb=sim_cb,
         )
         _sim_prev_t[0] = _time.perf_counter()

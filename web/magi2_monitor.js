@@ -130,24 +130,30 @@ function createPanel(node) {
     const simBox = document.createElement("div");
     simBox.style.cssText = `display:none;position:relative;margin-top:8px;height:${SIM_HEIGHT - 8}px;background:${C.card};border:1px solid ${C.line};border-radius:8px;padding:7px 9px;box-sizing:border-box;overflow:hidden`;
     const simHead = document.createElement("div");
-    simHead.style.cssText = "display:flex;justify-content:space-between;align-items:center;font-size:10px;color:#8ea3d8;margin-bottom:4px;white-space:nowrap";
+    simHead.style.cssText = "display:flex;justify-content:space-between;align-items:center;font-size:10px;color:#8ea3d8;margin-bottom:3px;white-space:nowrap;gap:6px";
     const simTitle = document.createElement("span");
-    simTitle.style.cssText = `color:${C.cyan};font-weight:600;letter-spacing:.04em`;
-    simTitle.textContent = "ENTROPACK · LIVE SIMULATIONS";
+    simTitle.style.cssText = `color:${C.cyan};font-weight:700;letter-spacing:.04em`;
+    simTitle.textContent = "LIVE SIMULATIONS";
     const simMeta = document.createElement("span");
     simMeta.style.cssText = "font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis";
     simHead.append(simTitle, simMeta);
+    const simSub = document.createElement("div");
+    simSub.style.cssText = "display:flex;justify-content:space-between;font-size:9.5px;color:#8ea3d8;margin-bottom:2px;font-variant-numeric:tabular-nums";
+    const simSubL = document.createElement("span");
+    const simSubR = document.createElement("span");
+    simSubR.textContent = "Estimated speed (hover dots for tips)";
+    simSub.append(simSubL, simSubR);
     const simCv = document.createElement("canvas");
-    simCv.style.cssText = "display:block;width:100%;height:112px;cursor:crosshair";
+    simCv.style.cssText = "display:block;width:100%;height:96px;cursor:crosshair";
     const simBar = document.createElement("div");
-    simBar.style.cssText = `height:6px;border-radius:3px;overflow:hidden;display:flex;background:${C.track};margin:4px 0 4px`;
+    simBar.style.cssText = `height:5px;border-radius:3px;overflow:hidden;display:flex;background:${C.track};margin:3px 0 4px`;
     const simTip = document.createElement("div");
-    simTip.style.cssText = `font-size:10px;color:${C.soft};line-height:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis`;
+    simTip.style.cssText = `font-size:10px;color:${C.soft};line-height:13px;max-height:26px;overflow:hidden;white-space:normal`;
     const simHover = document.createElement("div");
-    simHover.style.cssText = `display:none;position:absolute;pointer-events:none;z-index:20;max-width:240px;padding:5px 8px;border-radius:6px;background:rgba(11,16,32,.96);border:1px solid ${C.cyan};color:${C.text};font-size:10px;line-height:13px;box-shadow:0 8px 20px rgba(0,0,0,.45)`;
+    simHover.style.cssText = `display:none;position:absolute;pointer-events:none;z-index:20;max-width:250px;padding:6px 8px;border-radius:6px;background:rgba(11,16,32,.97);border:1px solid ${C.cyan};color:${C.text};font-size:10px;line-height:13px;box-shadow:0 8px 20px rgba(0,0,0,.5)`;
     let simPoints = [];
     let simTotalSteps = 8;
-    simBox.append(simHead, simCv, simBar, simTip, simHover);
+    simBox.append(simHead, simSub, simCv, simBar, simTip, simHover);
 
     simCv.addEventListener("mousemove", (ev) => {
         if (!simPoints.length) {
@@ -183,9 +189,10 @@ function createPanel(node) {
     });
 
     function drawSimPanel(data) {
-        const dpr = window.devicePixelRatio || 1;
-        const cw = Math.max(240, simCv.clientWidth || 356);
-        const ch = 112;
+        // Supersample canvas >= 3x so text stays razor-sharp even when ComfyUI zooms the node!
+        const dpr = Math.max(3, (window.devicePixelRatio || 1) * 2);
+        const cw = Math.max(260, simCv.clientWidth || 356);
+        const ch = 96;
         if (simCv.width !== Math.round(cw * dpr) || simCv.height !== Math.round(ch * dpr)) {
             simCv.width = Math.round(cw * dpr);
             simCv.height = Math.round(ch * dpr);
@@ -195,34 +202,38 @@ function createPanel(node) {
         ctx.clearRect(0, 0, cw, ch);
 
         const latest = data.latest || {};
-        simMeta.textContent = `${data.target_bpp}b · Disk ${(Number(data.ssd_mb_s || 0) / 1000).toFixed(1)} GB/s · GPU hits ${latest.vram_hits || 0} · RAM hits ${latest.ram_hits || 0}`;
+        const lbl = data.backend_label || "ENTROPACK";
+        simTitle.textContent = `${lbl} · LIVE SIMULATIONS`;
+        if (data.has_breakdown === false) {
+            simMeta.textContent = `${(latest.total_ms / 1000 || 0).toFixed(0)}s/step · Free RAM ${data.ram_avail_gb || 0}G`;
+        } else {
+            simMeta.textContent = `${data.target_bpp}b · Disk ${(Number(data.ssd_mb_s || 0) / 1000).toFixed(1)} GB/s · V:${latest.vram_hits || 0} R:${latest.ram_hits || 0}`;
+        }
 
-        // Left half: live layer latency sparkline; right half: what-if speedup curve
+        // Left half: live layer latency sparkline; right half: crisp simulation line chart
         const split = Math.floor(cw * 0.36);
         const layers = data.layers || [];
         if (layers.length > 0) {
             const vals = layers.map((x) => x.total_ms);
             const ssdV = layers.map((x) => x.ssd_ms || 0);
-            const maxL = Math.max(10, ...vals) * 1.15;
+            const maxL = Math.max(10, ...vals) * 1.18;
             const lx = (i) => 4 + (split - 12) * (layers.length === 1 ? 0.5 : i / (layers.length - 1));
-            const ly = (v) => ch - 22 - (ch - 36) * (v / maxL);
-            ctx.beginPath();
-            ctx.moveTo(lx(0), ch - 22);
-            ssdV.forEach((v, i) => ctx.lineTo(lx(i), ly(v)));
-            ctx.lineTo(lx(ssdV.length - 1), ch - 22);
-            ctx.closePath();
-            ctx.fillStyle = "rgba(255,154,107,0.25)";
-            ctx.fill();
+            const ly = (v) => ch - 8 - (ch - 18) * (v / maxL);
+            if (data.has_breakdown !== false) {
+                ctx.beginPath();
+                ctx.moveTo(lx(0), ch - 8);
+                ssdV.forEach((v, i) => ctx.lineTo(lx(i), ly(v)));
+                ctx.lineTo(lx(ssdV.length - 1), ch - 8);
+                ctx.closePath();
+                ctx.fillStyle = "rgba(255,154,107,0.28)";
+                ctx.fill();
+            }
             ctx.beginPath();
             vals.forEach((v, i) => (i === 0 ? ctx.moveTo(lx(i), ly(v)) : ctx.lineTo(lx(i), ly(v))));
             ctx.strokeStyle = C.cyan;
-            ctx.lineWidth = 1.8;
+            ctx.lineWidth = 2;
             ctx.stroke();
-            ctx.fillStyle = C.muted;
-            ctx.font = "9px system-ui";
-            ctx.fillText(`Layer ${(data.layer_idx || 0) + 1}: ${vals[vals.length - 1].toFixed(0)} ms`, 4, 10);
-            ctx.fillStyle = C.coral;
-            ctx.fillText("Shaded = Disk wait", 4, ch - 8);
+            simSubL.textContent = `Layer ${(data.layer_idx || 0) + 1}: ${vals[vals.length - 1].toFixed(0)} ms` + (data.has_breakdown !== false ? " (shade=Disk)" : "");
         }
 
         const labelMap = {
@@ -230,73 +241,80 @@ function createPanel(node) {
             "+ INT8+ConvRot v2": "+INT8",
             "Tier -> 2.3b": "2.3b",
             "Tier -> 2.0b": "2.0b",
-            "+ REAP 50% prune": "Prune50",
-            "+ 100% RAM cache": "All RAM",
+            "+ REAP 50% prune": "Prune",
+            "+ 100% RAM cache": "AllRAM",
             "+ RAM + INT8 v2": "RAM+I8",
+            "DMD2 8 steps": "8st",
+            "DMD2 6 steps": "6st",
+            "Spark / Sparse": "Sparse",
+            "Balanced Reuse": "Reuse",
         };
         const sims = data.sims || [];
         simPoints = [];
         simTotalSteps = data.total_steps || 8;
         if (sims.length > 0) {
-            const x0 = split + 10;
-            const xw = cw - x0 - 16;
-            const maxS = Math.max(1, ...sims.map((s) => s.step_s)) * 1.22;
+            const x0 = split + 14;
+            const xw = cw - x0 - 18;
+            const maxS = Math.max(1, ...sims.map((s) => s.step_s)) * 1.15;
             const sx = (i) => x0 + xw * (sims.length === 1 ? 0.5 : i / (sims.length - 1));
-            const sy = (v) => ch - 30 - (ch - 48) * (v / maxS);
+            const sy = (v) => ch - 28 - (ch - 48) * (v / maxS);
             ctx.strokeStyle = C.line;
             ctx.lineWidth = 1;
             ctx.beginPath();
-            ctx.moveTo(x0 - 4, 10);
-            ctx.lineTo(x0 - 4, ch - 26);
+            ctx.moveTo(x0 - 8, 4);
+            ctx.lineTo(x0 - 8, ch - 22);
             ctx.stroke();
             ctx.beginPath();
             sims.forEach((s, i) => (i === 0 ? ctx.moveTo(sx(i), sy(s.step_s)) : ctx.lineTo(sx(i), sy(s.step_s))));
             ctx.strokeStyle = C.sky;
-            ctx.lineWidth = 2;
+            ctx.lineWidth = 2.2;
             ctx.stroke();
             sims.forEach((s, i) => {
                 const px = sx(i), py = sy(s.step_s);
                 simPoints.push({ x: px, y: py, sim: s });
                 ctx.beginPath();
-                ctx.arc(px, py, 3.2, 0, Math.PI * 2);
+                ctx.arc(px, py, 3.5, 0, Math.PI * 2);
                 ctx.fillStyle = i === 0 ? C.coral : C.cyan;
                 ctx.fill();
                 ctx.fillStyle = C.text;
-                ctx.font = "9px system-ui";
+                ctx.font = "600 9.5px system-ui, -apple-system, sans-serif";
                 ctx.textAlign = "center";
-                ctx.fillText(`${s.speedup_vs_current.toFixed(1)}x`, px, py - 7);
+                ctx.fillText(`${s.speedup_vs_current.toFixed(1)}x`, px, py - 8);
                 ctx.fillStyle = C.muted;
-                const short = labelMap[s.name] || s.name.replace(/^\+\s*/, "").replace(/\s*\(.*\)/, "").slice(0, 7);
-                ctx.fillText(short, px, ch - 16);
+                ctx.font = "9px system-ui, -apple-system, sans-serif";
+                const short = labelMap[s.name] || s.name.replace(/^\+\s*/, "").replace(/\s*\(.*\)/, "").slice(0, 6);
+                ctx.fillText(short, px, ch - 13);
                 ctx.fillStyle = C.soft;
-                ctx.fillText(`${s.step_s < 10 ? s.step_s.toFixed(1) : Math.round(s.step_s)}s`, px, ch - 6);
+                ctx.fillText(`${s.step_s < 10 ? s.step_s.toFixed(1) : Math.round(s.step_s)}s`, px, ch - 3);
             });
             ctx.textAlign = "left";
-            ctx.fillStyle = C.muted;
-            ctx.fillText("ESTIMATED SPEED (hover dots for tips)", x0, 10);
         }
 
-        const tot = Math.max(1, latest.total_ms || 1);
-        const segs = [
-            ["Disk read", latest.ssd_ms || 0, C.coral],
-            ["RAM to GPU", latest.h2d_ms || 0, C.sky],
-            ["Unpack weights", latest.decode_ms || 0, C.indigo],
-            ["GPU math", latest.gemm_ms || 0, C.cyan],
-            ["Attention / other", latest.other_ms || 0, "#334155"],
-        ];
-        simBar.innerHTML = segs
-            .map(([n, ms, col]) => {
-                const pct = Math.max(0, Math.min(100, (ms / tot) * 100));
-                return pct > 0.5 ? `<div title="${n}: ${pct.toFixed(1)}%" style="width:${pct}%;background:${col}"></div>` : "";
-            })
-            .join("");
+        if (data.has_breakdown === false) {
+            simBar.innerHTML = `<div style="width:100%;background:${C.sky};opacity:0.45"></div>`;
+        } else {
+            const tot = Math.max(1, latest.total_ms || 1);
+            const segs = [
+                ["Disk read", latest.ssd_ms || 0, C.coral],
+                ["RAM to GPU", latest.h2d_ms || 0, C.sky],
+                ["Unpack weights", latest.decode_ms || 0, C.indigo],
+                ["GPU math", latest.gemm_ms || 0, C.cyan],
+                ["Attention / other", latest.other_ms || 0, "#334155"],
+            ];
+            simBar.innerHTML = segs
+                .map(([n, ms, col]) => {
+                    const pct = Math.max(0, Math.min(100, (ms / tot) * 100));
+                    return pct > 0.5 ? `<div title="${n}: ${pct.toFixed(1)}%" style="width:${pct}%;background:${col}"></div>` : "";
+                })
+                .join("");
+        }
         simTip.textContent = data.tip || "Collecting live samples…";
     }
 
     function drawSimIdle() {
-        const dpr = window.devicePixelRatio || 1;
-        const cw = Math.max(240, simCv.clientWidth || 356);
-        const ch = 112;
+        const dpr = Math.max(3, (window.devicePixelRatio || 1) * 2);
+        const cw = Math.max(260, simCv.clientWidth || 356);
+        const ch = 96;
         if (simCv.width !== Math.round(cw * dpr) || simCv.height !== Math.round(ch * dpr)) {
             simCv.width = Math.round(cw * dpr);
             simCv.height = Math.round(ch * dpr);
@@ -305,16 +323,17 @@ function createPanel(node) {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.clearRect(0, 0, cw, ch);
         ctx.fillStyle = C.soft;
-        ctx.font = "11px system-ui";
+        ctx.font = "600 11px system-ui, -apple-system, sans-serif";
         ctx.textAlign = "center";
         ctx.fillText("Live simulations armed", cw / 2, ch / 2 - 6);
         ctx.fillStyle = C.muted;
-        ctx.font = "10px system-ui";
+        ctx.font = "10px system-ui, -apple-system, sans-serif";
         ctx.fillText("Click Queue Prompt — charts appear from Layer 1", cw / 2, ch / 2 + 12);
         ctx.textAlign = "left";
-        simMeta.textContent = "Waiting for run…";
+        simSubL.textContent = "Waiting for Layer 1…";
+        simMeta.textContent = "Ready";
         simBar.innerHTML = "";
-        simTip.textContent = "Shows real Disk / RAM / GPU speed and hoverable speedup tips during sampling.";
+        simTip.textContent = "Shows live step speed and hoverable speedup tips during sampling.";
         simPoints = [];
     }
 
