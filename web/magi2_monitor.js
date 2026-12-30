@@ -293,6 +293,31 @@ function createPanel(node) {
         simTip.textContent = data.tip || "Collecting live samples…";
     }
 
+    function drawSimIdle() {
+        const dpr = window.devicePixelRatio || 1;
+        const cw = Math.max(240, simCv.clientWidth || 356);
+        const ch = 112;
+        if (simCv.width !== Math.round(cw * dpr) || simCv.height !== Math.round(ch * dpr)) {
+            simCv.width = Math.round(cw * dpr);
+            simCv.height = Math.round(ch * dpr);
+        }
+        const ctx = simCv.getContext("2d");
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, cw, ch);
+        ctx.fillStyle = C.soft;
+        ctx.font = "11px system-ui";
+        ctx.textAlign = "center";
+        ctx.fillText("Live simulations armed", cw / 2, ch / 2 - 6);
+        ctx.fillStyle = C.muted;
+        ctx.font = "10px system-ui";
+        ctx.fillText("Click Queue Prompt — charts appear from Layer 1", cw / 2, ch / 2 + 12);
+        ctx.textAlign = "left";
+        simMeta.textContent = "Waiting for run…";
+        simBar.innerHTML = "";
+        simTip.textContent = "Shows real Disk / RAM / GPU speed and hoverable speedup tips during sampling.";
+        simPoints = [];
+    }
+
     host.append(head, track, headline, subnote, canvas, foot, filmBox, simBox);
 
     let guess = null;
@@ -518,6 +543,17 @@ function createPanel(node) {
         },
         filmHeight: () => (filmBox.style.display === "none" ? 0 : FILM_HEIGHT),
         simHeight: () => (simBox.style.display === "none" ? 0 : SIM_HEIGHT),
+        showSim(on) {
+            if (!on) {
+                simBox.style.display = "none";
+                simHover.style.display = "none";
+                return;
+            }
+            if (simBox.style.display === "none") {
+                simBox.style.display = "";
+                if (!simPoints.length) drawSimIdle();
+            }
+        },
         receive(detail) {
             let resized = false;
             if (detail.film) {
@@ -542,7 +578,9 @@ function createPanel(node) {
         },
         reset() {
             asked = "";
-            simBox.style.display = "none";
+            const simOn = Boolean(widgetValue(node, "show_simulations", false));
+            if (!simOn) simBox.style.display = "none";
+            else drawSimIdle();
             state = { ...state, phase: "idle", cur: 0, step: 0, layer: 0, eta_s: null };
             wake();
         },
@@ -568,6 +606,7 @@ app.registerExtension({
         type.prototype.onNodeCreated = function () {
             const res = origCreated ? origCreated.apply(this, arguments) : undefined;
             const toggle = this.widgets?.find((w) => w.name === "live_metrics");
+            const simToggle = this.widgets?.find((w) => w.name === "show_simulations");
             if (!toggle) return res;
 
             const panel = createPanel(this);
@@ -582,6 +621,7 @@ app.registerExtension({
 
             const sync = () => {
                 panel.show(Boolean(toggle.value));
+                panel.showSim(Boolean(toggle.value && simToggle?.value));
                 domWidget.hidden = !toggle.value;
                 const size = this.computeSize();
                 this.setSize([Math.max(this.size?.[0] || 0, size[0], toggle.value ? 390 : 0), size[1]]);
@@ -592,7 +632,7 @@ app.registerExtension({
                 const prev = w.callback;
                 w.callback = function (...args) {
                     const v = prev ? prev.apply(this, args) : undefined;
-                    queueMicrotask(w.name === "live_metrics" ? sync : panel.wake);
+                    queueMicrotask(w.name === "live_metrics" || w.name === "show_simulations" ? sync : panel.wake);
                     return v;
                 };
             }
