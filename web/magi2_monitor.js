@@ -278,11 +278,11 @@ function createPanel(node) {
 
         const tot = Math.max(1, latest.total_ms || 1);
         const segs = [
-            ["SSD", latest.ssd_ms || 0, C.coral],
-            ["H2D", latest.h2d_ms || 0, C.sky],
-            ["rANS", latest.decode_ms || 0, C.indigo],
-            ["GEMM", latest.gemm_ms || 0, C.cyan],
-            ["Other", latest.other_ms || 0, "#334155"],
+            ["Disk read", latest.ssd_ms || 0, C.coral],
+            ["RAM to GPU", latest.h2d_ms || 0, C.sky],
+            ["Unpack weights", latest.decode_ms || 0, C.indigo],
+            ["GPU math", latest.gemm_ms || 0, C.cyan],
+            ["Attention / other", latest.other_ms || 0, "#334155"],
         ];
         simBar.innerHTML = segs
             .map(([n, ms, col]) => {

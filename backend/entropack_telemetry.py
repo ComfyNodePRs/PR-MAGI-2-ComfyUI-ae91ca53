@@ -300,11 +300,11 @@ def simulate_speedups(
             note=note,
         )
 
-    pts: list[SimulationPoint] = [_pt("Current (live)", cur_s, f"SSD={ssd_s:.1f}s H2D={h2d_s:.1f}s dec={dec_s:.1f}s")]
+    pts: list[SimulationPoint] = [_pt("Current (live)", cur_s, f"Disk={ssd_s:.1f}s · RAM→GPU={h2d_s:.1f}s · Unpack={dec_s:.1f}s")]
 
     if not ping_pong_enabled and (h2d_s > 0.0 and dec_s > 0.0):
         pp_io = max(h2d_s, dec_s)
-        pts.append(_pt("+ Ping-Pong H2D||dec", ssd_s + pp_io + gemm_s + other_s, "Overlap PCIe copy and GPU decode on two CUDA streams"))
+        pts.append(_pt("+ Overlap copy & unpack", ssd_s + pp_io + gemm_s + other_s, "Copy weights to GPU while unpacking the previous batch"))
         base_io = pp_io
     else:
         base_io = max(h2d_s, dec_s) if ping_pong_enabled else (h2d_s + dec_s)
@@ -340,10 +340,10 @@ def simulate_speedups(
 
     if target_bpp > 2.4:
         ratio = 2.3 / target_bpp
-        pts.append(_pt("Tier -> 2.3b", (ssd_s + base_io) * ratio + gemm_s + other_s, f"Switch to entropack_2.3b (~{(1-ratio)*100:.0f}% less Disk/PCIe traffic)"))
+        pts.append(_pt("Tier -> 2.3b", (ssd_s + base_io) * ratio + gemm_s + other_s, f"Switch to entropack_2.3b (~{(1-ratio)*100:.0f}% less Disk & transfer)"))
     elif target_bpp > 2.05:
         ratio = 2.0 / target_bpp
-        pts.append(_pt("Tier -> 2.0b", (ssd_s + base_io) * ratio + gemm_s + other_s, f"Switch to entropack_2b (~{(1-ratio)*100:.0f}% less Disk/PCIe traffic)"))
+        pts.append(_pt("Tier -> 2.0b", (ssd_s + base_io) * ratio + gemm_s + other_s, f"Switch to entropack_2b (~{(1-ratio)*100:.0f}% less Disk & transfer)"))
 
     reap_s = (ssd_s + base_io + gemm_s) * 0.5 + other_s
     pts.append(_pt("+ REAP 50% prune", reap_s, "Prune ~50% rarely used experts so the model fits in much less RAM"))
