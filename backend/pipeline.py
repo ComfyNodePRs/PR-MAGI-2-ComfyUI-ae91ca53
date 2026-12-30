@@ -1097,13 +1097,15 @@ def sample_latents(
     film_cb: Callable | None = None,
     plan_cb: Callable | None = None,
     window: tuple[float, float] | None = None,
+    local_seconds: tuple[float, float] | None = None,
 ) -> dict:
     """Run joint video + stereo audio denoising with layer-streamed W4A8 MAGI-2.
 
     ``guide_audio``: result of ``encode_guide_audio``; its latents stay clean, so the video follows that sound.
     ``film_cb(step, video_x0)``: called after every step with the clip as it looks so far, [C, T, H, W].
     ``plan_cb(dict)``: called once before the first step with the memory settings of this run.
-    ``window``: (seconds, overlap) to make one long video of overlapping windows, see ``windows``."""
+    ``window``: (seconds, overlap) to make one long video of overlapping windows, see ``windows``.
+    ``local_seconds``: (window, start of the video) for a long video in one piece, see ``local_attention``."""
     code_dir: Path = model_bundle["code_dir"]
     ensure_magi2_imports(code_dir)
     from .native.config import load_config
@@ -1244,6 +1246,7 @@ def sample_latents(
     step_counter = [0]
     step_t0 = [time.time()]
     run_model = [model.forward]
+    normal_forward = run_model[0]
 
     rescues = [0]
     run_clips = [None]  # JoinedClips, once the memory plan is known
@@ -1324,6 +1327,17 @@ def sample_latents(
     tok_desc = str(seq_lens[0]) if len(set(seq_lens)) == 1 else f"{min(seq_lens)}-{max(seq_lens)} (var)"
     print(f"[MAGI2-W4A8] Denoising {tok_desc} tokens (batch={batch_n}, prompts={len(seqs_unique)}) ...", flush=True)
     auto = swap.vram_preset != "Manual"
+    local = None
+    if local_seconds is not None:
+        if batch_n > 1 or cache_mode != "Off (Exact)" or device.type != "cuda":
+            raise ValueError("Long Video needs an NVIDIA card, speed_mode Exact, one prompt and batch_size 1.")
+        from . import local_attention
+
+        near, start = (max(1, round(s * float(fps) / ec.vae_stride[0])) if s > 0 else 0 for s in local_seconds)
+        seq = clip_seqs[0]
+        local = local_attention.plan(T, seq.V // T, seq.A, seq.valid, near, start)
+        print("[MAGI2-W4A8] Long video: " + (f"every part looks at {local_seconds[0]:g} s around it and the first {local_seconds[1]:g} s"
+              if local else f"{seconds:g} s fit in one attention window"), flush=True)
     if device.type == "cuda":
         free_gb = card_memory.free_gb(device)
         card_memory.set_limit(device, free_gb - 0.7)
@@ -1345,7 +1359,7 @@ def sample_latents(
     elif auto and device.type == "cuda":
         tokens = max(seq_lens)
         fitting = cache_that_fits(vram_cache_gb, free_gb, tokens, batch_n)
-        in_ram = batch_n == 1 and cache_mode == "Off (Exact)" and memory_needed(tokens) > free_gb
+        in_ram = batch_n == 1 and cache_mode == "Off (Exact)" and (memory_needed(tokens) > free_gb or local is not None)
         if in_ram:
             state_gb = tokens * 24576 * 2 / 2**30
             on_card = long_video.needed_gb(tokens) + state_gb + 2.0 <= free_gb
@@ -1370,10 +1384,13 @@ def sample_latents(
             epb, tchunk = 16, min(tchunk, 512)  # a tight fit: smaller parts at a time, the same result
             wrapper.set_part_sizes(epb, tchunk)
             print(f"[MAGI2-W4A8] Tight fit: {epb} experts at a time", flush=True)
+    if local is not None and run_model[0] is normal_forward:
+        run_model[0] = long_video.enable(model, device)
     if plan_cb is not None:
         plan_cb({"auto": auto, "vram_cache_gb": round(float(vram_cache_gb), 1), "ram_cache_gb": round(wrapper.ram_cache_bytes / 2**30, 1),
                  "experts_per_batch": int(epb), "token_chunk": int(tchunk)})
-    from .attention import backend, layout, spark_keep
+    from .attention import backend, layout, local_parts, spark_keep
+    local_token = local_parts.set(local)
     attention_token = backend.set(attention_backend)
     spark_token = spark_keep.set(float(spark_keep_percent) / 100)
     attention_label = f"Spark (keep {float(spark_keep_percent):g}%)" if attention_backend == "Spark" else attention_backend
@@ -1716,6 +1733,7 @@ def sample_latents(
             del videos, audios, ropes_u, ctxs_u, trows_u, ropes, ctxs, text_rows_list
     finally:
         backend.reset(attention_token)
+        local_parts.reset(local_token)
         layout.reset(layout_token)
         spark_keep.reset(spark_token)
         wrapper.close()

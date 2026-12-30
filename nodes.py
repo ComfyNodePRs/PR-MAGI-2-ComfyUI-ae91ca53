@@ -1325,6 +1325,7 @@ class MAGI2Sampler:
                 save_resume_checkpoint=bool(save_resume_checkpoint),
                 preview_step=int(preview_step),
                 spark_keep_percent=float(spark_keep_percent), window=latent_image.get("window"),
+                local_seconds=latent_image.get("local_seconds"),
             )
         except torch.cuda.OutOfMemoryError as exc:
             from .backend.pipeline import longest_seconds
@@ -1342,7 +1343,7 @@ class MAGI2Sampler:
             ) from exc
         elapsed = time.time() - t0
         clips = int(out.get("batch_size", batch_size))
-        if sampler is None and sigmas is None and ref_latents is None and not save_resume_checkpoint and not latent_image.get("window"):
+        if sampler is None and sigmas is None and ref_latents is None and not save_resume_checkpoint and not latent_image.get("window") and not latent_image.get("local_seconds"):
             times.record(
                 os.path.basename(str(model["model_path"])), str(speed_mode),
                 times.tokens(width, height, seconds, fps), clips, int(steps), elapsed, str(attention_backend),
@@ -1457,8 +1458,8 @@ class MAGI2LongVideo:
     RETURN_NAMES = ("latent",)
     FUNCTION = "apply"
     DESCRIPTION = (
-        "Experimental. Makes a long video as overlapping windows. Every layer is loaded once and works on all of them, "
-        "so the card only needs room for one window. Put it between Empty Latent and Sampler."
+        "Experimental. Faster long videos: every part looks only at the seconds around it, at the start of the video and "
+        "at the prompt, not at the whole video. Put it between Empty Latent and Sampler."
     )
 
     @classmethod
@@ -1466,18 +1467,22 @@ class MAGI2LongVideo:
         return {
             "required": {
                 "latent": ("MAGI2_LATENT",),
-                "seconds": ("FLOAT", {"default": 30.0, "min": 5.0, "max": 120.0, "step": 0.5, "tooltip": "Length of the whole video. Replaces the seconds of Empty Latent."}),
-                "window_seconds": ("FLOAT", {"default": 10.0, "min": 1.0, "max": 20.0, "step": 0.5, "tooltip": "Length of one window. Longer windows keep people and places more alike, and need more memory."}),
-                "overlap_seconds": ("FLOAT", {"default": 2.5, "min": 0.3, "max": 10.0, "step": 0.1, "tooltip": "How much of a window is shared with the next one. More overlap hides the joins and takes longer."}),
+                "seconds": ("FLOAT", {"default": 20.0, "min": 5.0, "max": 120.0, "step": 0.5, "tooltip": "Length of the whole video. Replaces the seconds of Empty Latent. The model was made for up to 30."}),
+                "window_seconds": ("FLOAT", {"default": 10.0, "min": 1.0, "max": 30.0, "step": 0.5, "tooltip": "How many seconds every part looks at. Less is faster, more keeps people and places more alike."}),
+                "start_seconds": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 5.0, "step": 0.1, "tooltip": "Every part also looks at this much from the start of the video, so that people and places stay the same. 0 = off."}),
             },
             "optional": {
-                "anchor_seconds": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 5.0, "step": 0.1, "tooltip": "Every window also sees this much from the start of the video, so that people and places stay the same. 0 = off."}),
+                "overlap_seconds": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 10.0, "step": 0.1, "tooltip": "Test only: above 0 the video is made of overlapping clips."}),
             },
         }
 
-    def apply(self, latent, seconds, window_seconds, overlap_seconds, anchor_seconds=1.0):
-        window = (float(window_seconds), float(overlap_seconds), float(anchor_seconds))
-        return ({**latent, "seconds": float(seconds), "window": window},)
+    def apply(self, latent, seconds, window_seconds, start_seconds, overlap_seconds=0.0):
+        out = {**latent, "seconds": float(seconds)}
+        if overlap_seconds > 0:
+            out["window"] = (float(window_seconds), float(overlap_seconds), float(start_seconds))
+        else:
+            out["local_seconds"] = (float(window_seconds), float(start_seconds))
+        return (out,)
 
 
 class MAGI2HardwareAdvisor:

@@ -29,7 +29,7 @@ def segments(sizes, part: int = PART):
 
 def attention_forward(self, x: Tensor, rope: Tensor, ctx) -> Tensor:
     """``Attention.forward`` without full-length FP32 copies. ``x`` is written over: nobody needs it afterwards."""
-    from .attention import over_queries
+    from .attention import backend, local_parts, over_queries
     from .native import transformer as T
 
     rows, H, G, D = x.shape[0], self.num_heads_q, self.num_heads_kv, self.head_dim
@@ -47,7 +47,12 @@ def attention_forward(self, x: Tensor, rope: Tensor, ctx) -> Tensor:
     token = over_queries.set(True)
     try:
         clips = getattr(ctx, "clips", None)
-        if clips is None:
+        parts = local_parts.get()
+        if parts is not None:
+            from . import local_attention
+
+            out = local_attention.attention(q, k, v, self.sinks, ctx.valid, parts, backend.get())
+        elif clips is None:
             out = T.attention_with_sinks(q, k, v, self.sinks, ctx.valid)
         else:  # several clips in one state: each one sees only itself
             out = q

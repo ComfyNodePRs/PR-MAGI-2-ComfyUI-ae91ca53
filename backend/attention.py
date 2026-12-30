@@ -16,6 +16,8 @@ spark_keep = ContextVar("magi2_spark_keep", default=0.2)
 over_queries = ContextVar("magi2_over_queries", default=False)
 # whether the running layer is the last one, where Spark's error is highest
 last_layer = ContextVar("magi2_last_layer", default=False)
+# long videos: the parts of ``local_attention.plan``, when tokens only look at the seconds nearby
+local_parts = ContextVar("magi2_local_parts", default=None)
 
 
 def dispatch(original):
@@ -68,9 +70,10 @@ def _efficient(x, keys, values, bias):
     columns, 1 in every query and a share of the sink logit in that key, give exactly this logit."""
     from torch.nn.attention import SDPBackend, sdpa_kernel
 
-    heads, rows, dim = x.shape
+    heads, queries, dim = x.shape
+    rows = keys.shape[1]
     extra, scale = 8, dim**-0.5
-    q = x.new_ones(1, heads, rows, dim + extra)
+    q = x.new_ones(1, heads, queries, dim + extra)
     q[0, ..., :dim] = x
     k = x.new_zeros(1, heads, rows + 1, dim + extra)
     k[0, :, :rows, :dim] = keys
@@ -98,15 +101,16 @@ def _by_hand(x, keys, values, bias, rows_at_once=512):
     return out
 
 
-def without_flash(q, k, v, sinks, valid):
+def without_flash(q, k, v, sinks, valid, rows=None):
     """Exact attention for a PyTorch without FlashAttention, 8 heads at a time, so that it needs little memory."""
     heads = q.shape[1]
     repeat = heads // k.shape[1]
+    rows = valid if rows is None else rows
     out = torch.zeros_like(q)
     for lo in range(0, heads, 8):
         hi = min(lo + 8, heads)
         owner = torch.arange(lo, hi, device=q.device) // repeat
-        part = (q[:valid, lo:hi].transpose(0, 1), k[:valid, owner].transpose(0, 1), v[:valid, owner].transpose(0, 1), sinks[lo:hi])
+        part = (q[:rows, lo:hi].transpose(0, 1), k[:valid, owner].transpose(0, 1), v[:valid, owner].transpose(0, 1), sinks[lo:hi])
         y = None
         if q.is_cuda and "by hand" not in _TOLD:
             try:
@@ -115,18 +119,19 @@ def without_flash(q, k, v, sinks, valid):
                 raise
             except RuntimeError:
                 _TOLD.add("by hand")
-        out[:valid, lo:hi] = (_by_hand(*part) if y is None else y).transpose(0, 1)
+        out[:rows, lo:hi] = (_by_hand(*part) if y is None else y).transpose(0, 1)
     if q.is_cuda:
         _tell_once("This PyTorch has no FlashAttention, which is normal on Windows. Using "
                    + ("plain" if "by hand" in _TOLD else "memory-efficient") + " attention: the same result, but slower")
     return out
 
 
-def grouped(q, k, v, sinks, valid, mode, tau=-4.0):
-    """Expand only a small group of KV heads at once. Padding never enters attention."""
+def grouped(q, k, v, sinks, valid, mode, tau=-4.0, rows=None):
+    """Expand only a small group of KV heads at once. Padding never enters attention. ``rows``: the number of queries,
+    if they are not the ``valid`` rows of the keys (exact and Sage attention only)."""
     _, heads, dim = q.shape
     repeat = heads // k.shape[1]
-    if heads % k.shape[1] or not 0 < valid <= len(q):
+    if heads % k.shape[1] or not 0 < valid <= len(k) or (rows is None and valid > len(q)):
         raise ValueError("Invalid MAGI-2 GQA dimensions or valid length")
     if not q.is_cuda:
         raise RuntimeError(f"attention_backend='{mode}' requires CUDA; switch back to Default on CPU.")
@@ -151,11 +156,12 @@ def grouped(q, k, v, sinks, valid, mode, tau=-4.0):
                 "SageAttention requires the 'sageattention' package; switch attention_backend back to Default or Flash H8."
             ) from exc
 
+    rows = valid if rows is None else rows
     out = q if over_queries.get() else torch.empty_like(q)
-    out[valid:].zero_()
+    out[rows:].zero_()
     for lo in range(0, heads, 8):
         hi = min(lo + 8, heads)
-        x = q[:valid, lo:hi].transpose(0, 1).contiguous()  # a copy: its place in q is free for the result
+        x = q[:rows, lo:hi].transpose(0, 1).contiguous()  # a copy: its place in q is free for the result
         def expand(t):
             if repeat == 8:
                 head = t[:valid, lo // 8].unsqueeze(0)
@@ -196,10 +202,10 @@ def grouped(q, k, v, sinks, valid, mode, tau=-4.0):
                 except torch.cuda.OutOfMemoryError:
                     raise
                 except RuntimeError:
-                    return without_flash(q, k, v, sinks, valid)
+                    return without_flash(q, k, v, sinks, valid, rows)
             else:
                 raise ValueError(f"Unknown attention mode {mode}")
             weight = torch.sigmoid(lse[0].float() - bias[:, None])
             y = y[0].float() * weight[..., None]
-        out[:valid, lo:hi].copy_(y.transpose(0, 1))
+        out[:rows, lo:hi].copy_(y.transpose(0, 1))
     return out
