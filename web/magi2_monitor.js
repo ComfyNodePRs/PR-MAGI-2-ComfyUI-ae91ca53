@@ -135,8 +135,61 @@ function createPanel(node) {
     simTitle.style.cssText = `color:${C.cyan};font-weight:700;letter-spacing:.04em`;
     simTitle.textContent = "LIVE SIMULATIONS";
     const simMeta = document.createElement("span");
-    simMeta.style.cssText = "font-variant-numeric:tabular-nums;white-space:nowrap";
-    simHead.append(simTitle, simMeta);
+    simMeta.style.cssText = "font-variant-numeric:tabular-nums;white-space:nowrap;margin-left:auto";
+    const simCopy = document.createElement("button");
+    simCopy.type = "button";
+    simCopy.title = "Copy live metrics & speedup simulations (Markdown)";
+    simCopy.textContent = "Copy";
+    simCopy.style.cssText = `background:${C.track};border:1px solid ${C.line};color:${C.text};border-radius:4px;padding:1px 6px;font:600 9.5px system-ui;cursor:pointer;margin-left:4px`;
+    simHead.append(simTitle, simMeta, simCopy);
+
+    async function copySimReport() {
+        const d = lastSimData;
+        if (!d) return;
+        const plan = readPlan(node);
+        const latest = d.latest || {};
+        const lines = [
+            `MAGI-2 Live Metrics (${d.backend_label || "MAGI-2"}) — ${d.device_name || "GPU"}`,
+            `Run: ${plan.width}x${plan.height}, ${plan.seconds}s @ ${plan.fps}fps, ${d.total_steps || plan.steps} steps, ${d.target_bpp}b`,
+            `Current: ${(latest.total_ms / 1000 || 0).toFixed(1)}s/step (${((latest.total_ms / 1000 || 0) * (d.total_steps || plan.steps) / 60).toFixed(1)} min total)`,
+        ];
+        if (d.has_breakdown !== false) {
+            lines.push(`Cache: Disk ${(Number(d.ssd_mb_s || 0) / 1000).toFixed(1)} GB/s | GPU hits: ${latest.vram_hits || 0} | RAM hits: ${latest.ram_hits || 0} | Cold reads: ${latest.ssd_reads || 0}`);
+        }
+        if ((d.sims || []).length) {
+            lines.push("Speedup estimates:");
+            for (const s of d.sims) {
+                lines.push(`- ${s.name}: ${s.step_s}s/step (${s.speedup_vs_current.toFixed(1)}x)${s.note ? ` — ${s.note}` : ""}`);
+            }
+        }
+        if (d.tip) lines.push(`Tip: ${d.tip}`);
+        const text = lines.join("\n");
+        try {
+            await navigator.clipboard.writeText(text);
+        } catch {
+            const ta = document.createElement("textarea");
+            ta.value = text;
+            ta.style.position = "fixed";
+            ta.style.opacity = "0";
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand("copy");
+            ta.remove();
+        }
+        const prev = simCopy.textContent;
+        simCopy.textContent = "Copied!";
+        simCopy.style.color = C.cyan;
+        simCopy.style.borderColor = C.cyan;
+        setTimeout(() => {
+            simCopy.textContent = prev;
+            simCopy.style.color = C.text;
+            simCopy.style.borderColor = C.line;
+        }, 1500);
+    }
+    simCopy.addEventListener("click", (e) => {
+        e.stopPropagation();
+        copySimReport();
+    });
     const simSub = document.createElement("div");
     simSub.style.cssText = "display:flex;justify-content:space-between;font-size:9.5px;color:#8ea3d8;margin-bottom:2px;font-variant-numeric:tabular-nums";
     const simSubL = document.createElement("span");
