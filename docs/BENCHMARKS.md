@@ -62,7 +62,7 @@ Two models of the same size (128 GiB) on the same machine, with the RAM that a h
 
 **Picture**, judged by eye from three still frames per video: EntroPack was better than QTIP in three scenes (cyclist, face, neon sign) and equal in one (hands on a guitar). In the face scene the difference is small. QTIP wrote the text of the sign twice. Four videos are too few for a final verdict.
 
-Side by side, with these numbers below the picture: [neon sign](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/compare_qtip2bit_entropack128_sign.mp4) · [face](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/compare_qtip2bit_entropack128_face.mp4)
+Side by side, with these numbers below the picture: [neon sign (128 GB)](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/compare_qtip2bit_entropack128_sign.mp4) · [face (128 GB)](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/compare_qtip2bit_entropack128_face.mp4) · [neon sign (actual 64 GB PC)](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/compare_pc64_ep128_vs_qtip_sign.mp4) · [face (actual 64 GB PC)](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/compare_pc64_ep128_vs_qtip_face.mp4)
 
 ### EntroPack on RTX 3090 / 4090 / 5090 (`74b43f5`)
 
@@ -102,6 +102,10 @@ Key fixes & discoveries:
 | **RTX 5090 (32G)** | **`33.3 s`** | **`34.8–34.9 s`** | `27.0 s` | **`10.09 GiB`** | `26.3 GiB` |
 | **RTX 4090 (24G)** | **`42.8–42.9 s`** | **`37.2–37.4 s`** | `23.6 s` | `10.60 GiB` | `25.2 GiB` |
 | **RTX 3090 (24G)** | `90.7–91.1 s` | `64.2–64.4 s` | `20.2 s` | **`10.09 GiB`** | `25.3 GiB` |
+
+Side-by-side comparison videos (metric cards below each clip):
+- **3-way `1088p` (`3090 QTIP-1.5` vs `4090 EP 2b 96G PC Grow+WanVAE` vs `5090 EP 2.3b`):** [dialogue cafe](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/compare_3way_refined_3090_4090_5090_dialogue_cafe.mp4) · [action rally](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/compare_3way_refined_3090_4090_5090_action_rally.mp4)
+- **Base vs Refiner (`1088p`):** [4090 96G PC Grow+WanVAE (dialogue)](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/compare_4090_2b_96gPC_grow_wanvae_base_vs_refined_dialogue_cafe.mp4) · [3090 QTIP-1.5-Mix (action, 11.3G VRAM)](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/compare_3090_qtip15mix_base_vs_refined_action_rally.mp4)
 
 ### Grow Pixel-Path Overhead (`small_start.enlarge_picture` + `Wan2.2_VAE.pth`, RTX 3090 24 GB)
 
