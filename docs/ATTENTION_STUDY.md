@@ -116,9 +116,49 @@ Then we ran it in the INT8 kernel, with 3 directions, and counted sorting, summa
 
 [C2S](https://arxiv.org/abs/2612.10446) also lowers the resolution in time. We made steps 2 to 4 of 8 with half of the latent frames, for a 30 s video at 720×512. The total fell from 339 to 313 s, but the moving background became blurred and the palm trees doubled. Rejected. One video, one seed.
 
+## Asking the model's own gates (work in progress)
+
+MAGI-2 multiplies the output of each of its 64 attention heads by a gate, one number per token and head. The gates come from the input, so they are known **before** the attention runs. We measured them in a real clip:
+
+- In most of the layers we looked at, 16 of the 64 heads hold 55 to 84% of the energy of the attention output.
+- In several layers (3, 6, 18, 22) a quarter of all rows and heads could be dropped with an error of 0 to 6%.
+
+So the heads now share one budget. The need of a head is its mean squared gate times the energy that its values have after the output projection. The part of the blocks that it reads grows with that need, and the average stays the same.
+
+Error of the **layer's output** (after gates and projection), all 64 heads in the INT8 kernel, RTX 5090, sorting and budgets included:
+
+| Layer, 138,272 tokens | Same budget, reads 20% | Gates, reads 20% | Same budget, reads 40% |
+|---|---:|---:|---:|
+| 3 | 3.0% / 335 ms | **1.6% / 361 ms** | 1.5% / 585 ms |
+| 12 | 3.9% / 337 ms | 3.8% / 351 ms | 1.7% / 590 ms |
+| 22 | 6.0% / 336 ms | **3.5% / 356 ms** | 2.5% / 580 ms |
+| 33 | 4.0% / 335 ms | 3.6% / 353 ms | 2.1% / 585 ms |
+
+It was never less exact at this size, and it costs 4 to 8% more time. The gain depends on the layer: large where the gates are unequal, almost none in layer 12.
+
+This version gives every block of 64 queries its own number of key blocks, which needs a small change in the kernel. Giving one budget to each **head** works with the normal Comfy Kitchen kernel: heads with a similar need go into one call of 8. With 78,992 tokens, reading 20%:
+
+| Layer | Same budget | Budget per head, normal kernel |
+|---|---:|---:|
+| 3 | 3.4% / 147 ms | 2.1% / 149 ms |
+| 33 | 5.5% / 147 ms | 4.9% / 148 ms |
+
+Budgets per head are not new. [HEART](https://arxiv.org/abs/2605.14513) and [Astra-Attn](https://arxiv.org/abs/2612.40216) also give each head its own, from a calibration or from a dense step. What we did not find in a first search is a method that takes the budget from the model's own output gates, which need neither. The data are from one prompt, and the comparison of whole videos is still running.
+
+## Ideas that failed on the way
+
+| Idea | Result |
+|---|---|
+| Fewer experts for easy tokens | 4 of 8 experts: 41 to 79% error in the routed output, and 26 to 53% on the easiest half of the tokens |
+| Reuse the output of the experts from the last step | With 8 steps the output changes by 51 to 118% from one step to the next. Reusing only the easiest 30% of the tokens: 19 to 52% error |
+| Reuse the attention plan (order and blocks) of the last step | Layer 33, reading 20%: 13.9% error, against 5.5% with a fresh plan |
+| Take the plan from the small draft | 13 to 33% error, reading 20% |
+| Summaries in several sizes (64, 16 and 4 tokens) | About the same error for the same cost as one size |
+
 ## Next
 
-- Find what makes some heads hard, and give them more blocks.
+- Compare whole videos with the shared budget.
+- See whether the layers can share a budget in the same way.
 - Try three levels: important blocks in INT8, blocks of little weight in 4 bits, the rest as summaries.
 - Lower the fixed cost of the kernel, which is about 4 ms at 79,000 tokens before most blocks are read.
 - Compare whole videos. A low error in one layer does not prove a good video.
