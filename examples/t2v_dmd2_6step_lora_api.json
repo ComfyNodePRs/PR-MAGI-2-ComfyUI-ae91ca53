@@ -63,7 +63,8 @@
       "spark_keep_percent": 30.0,
       "spark_warmup": "Flash H8",
       "preview_step": 0,
-      "save_resume_checkpoint": false
+      "save_resume_checkpoint": false,
+      "grow": "Off"
     }
   },
   "5": {
@@ -119,7 +120,9 @@
       "lora": "magi2_dmd2_v3_4-6step_WIP_g0042.safetensors",
       "strength": 1.0,
       "lora_path_override": "",
-      "skip_layers": "auto"
+      "skip_layers": "auto",
+      "first_step": 1,
+      "last_step": 0
     }
   }
 }

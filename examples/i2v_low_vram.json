@@ -12,7 +12,7 @@
       ],
       "size": [
         400,
-        620
+        900
       ],
       "flags": {},
       "order": 0,
@@ -56,6 +56,10 @@
       "widgets_values": [
         "Balanced (Recommended)",
         "Auto (Recommend Best)",
+        0.0,
+        0.0,
+        0,
+        0,
         0.0,
         0.0
       ]
@@ -292,7 +296,8 @@
         30.0,
         0,
         false,
-        "Flash H8"
+        "Flash H8",
+        "Off"
       ]
     },
     {

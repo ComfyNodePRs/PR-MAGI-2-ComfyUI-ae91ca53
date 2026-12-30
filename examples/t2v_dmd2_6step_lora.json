@@ -12,7 +12,7 @@
       ],
       "size": [
         400,
-        620
+        900
       ],
       "flags": {},
       "order": 0,
@@ -56,6 +56,10 @@
       "widgets_values": [
         "Fast 6 Steps (DMD2 LoRA)",
         "Auto (Recommend Best)",
+        0.0,
+        0.0,
+        0,
+        0,
         0.0,
         0.0
       ]
@@ -143,7 +147,9 @@
         "magi2_dmd2_v3_4-6step_WIP_g0042.safetensors",
         1.0,
         "",
-        "auto"
+        "auto",
+        1,
+        0
       ]
     },
     {
@@ -334,7 +340,8 @@
         30.0,
         0,
         false,
-        "Flash H8"
+        "Flash H8",
+        "Off"
       ]
     },
     {

@@ -25,7 +25,7 @@ These presets were measured with W4A8 at `640×352`. Leave a few GiB of VRAM fre
 ### Single Images and Clips up to 30 s
 
 - **Single image:** set `seconds` to `0` in `MAGI-2 · Sampler`, then connect the decoded images to `Save Image`. Sizes up to `2048×2048` look good. At 4K the scene repeats side by side.
-- **Long clips:** `seconds` goes up to `30`. Write the prompt as timed shots, for example `Shot 1, 0 to 4 seconds: ...`. Clips above 15 s were tested less.
+- **Long clips:** `seconds` goes up to `30`. Write the prompt as timed shots, for example `Shot 1, 0 to 4 seconds: ...`. The longest tested clip at `1280×720` is 20 s, see [Your PC](YOUR_PC.md).
 
 Measured with QTIP 2-bit on an RTX 5090 (32 GB) with 80 GB RAM, 16 steps, `Off (Exact)`, `SageAttention`, `ram_cache_gb=44`:
 

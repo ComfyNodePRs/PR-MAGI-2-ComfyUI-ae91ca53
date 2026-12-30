@@ -11,9 +11,11 @@ from typing import Callable
 import torch
 from torch import Tensor
 
+from . import expert_kernels
 from .attention import _tell_once, last_layer, without_flash
 from .card_memory import tidy
 from .head_stream import HeadStream
+from .kitchen import function as kitchen
 from .pread_safetensors import _DTYPE_MAP, AlignedPinnedBuffer, PreadSafetensors, alloc_exact_pinned
 
 try:
@@ -985,10 +987,9 @@ def dequant_w4a8(
     total_rows = q_flat.shape[0]
 
     if bits == 4 and q_flat.is_cuda:
-        import comfy_kitchen as ck
 
         cb = codebook.to(device=q_flat.device, dtype=torch.float32) if codebook is not None else None
-        out = ck.dequantize_w4a8_int8_weight(
+        out = kitchen("dequantize_w4a8_int8_weight", q_flat.device)(
             q_flat, sr_flat, sc_flat, codebook=cb,
             group_size=group_size, convrot_groupsize=convrot_groupsize, output_dtype=out_dtype,
         )
@@ -1244,7 +1245,7 @@ class StreamingMagi2Wrapper:
         self._capture_moe_this_step = False
         self._moe_out_cache: dict[int, Tensor] = {}
         self._moe_out_cache_batch: dict[int, list[Tensor]] = {}
-        self._lora_map: dict[str, list[tuple[Tensor, Tensor, float]]] = {}
+        self._lora_map: dict[str, list[tuple[Tensor, Tensor, float, int, int]]] = {}
         if loras:
             from .lora import load_lora_entries
 
@@ -1897,7 +1898,6 @@ class StreamingMagi2Wrapper:
         self._next_head0_fut = self._io_pool.submit(_job)
 
     def _load_layer(self, layer_idx: int) -> None:
-        import comfy_kitchen as ck
 
         layer = self.model.block.layers[layer_idx]
         last_layer.set(layer_idx == len(self.model.block.layers) - 1)
@@ -1912,14 +1912,17 @@ class StreamingMagi2Wrapper:
         def _attach_lora(prefix_: str, local_prefix_: str) -> None:
             if not self._lora_map or prefix_ not in self._lora_map or prefix_ in lora_attached:
                 return
-            from .lora import apply_lora_delta
+            from .lora import active, apply_lora_delta
 
+            now_ = active(self._lora_map[prefix_], self._step_idx)
+            if not now_:
+                return
             mod_ = layer.get_submodule(local_prefix_)
             key_fwd_ = (layer_idx, local_prefix_)
             if key_fwd_ not in self._orig_linear_forwards:
                 self._orig_linear_forwards[key_fwd_] = mod_.forward
             base_fn_ = mod_.forward
-            adapters_dev_ = [(a.to(dev), b.to(dev), sc_l) for a, b, sc_l in self._lora_map[prefix_]]
+            adapters_dev_ = [(a.to(dev), b.to(dev), sc_l) for a, b, sc_l in now_]
 
             def _make_lora_linear(m, fn, adps):
                 def _lora_fwd(x: Tensor, sizes: list[int] | None = None) -> Tensor:
@@ -1965,7 +1968,7 @@ class StreamingMagi2Wrapper:
 
                 def _w4a8_linear(rows: Tensor, q_: Tensor, sr_: Tensor, sc_: Tensor, cb_: Tensor | None, gs_: int, rot_: int) -> Tensor:
                     if rows.shape[0] <= LARGE_VIDEO:
-                        return ck.w4a8_int8_linear(rows, q_, sr_, sc_, codebook=cb_, group_size=gs_, convrot_groupsize=rot_, out_dtype=rows.dtype)
+                        return kitchen("w4a8_int8_linear", rows.device)(rows, q_, sr_, sc_, codebook=cb_, group_size=gs_, convrot_groupsize=rot_, out_dtype=rows.dtype)
                     res = rows.new_empty(rows.shape[0], q_.shape[0])  # its INT32 copy of a long video would take GBs
                     for lo in range(0, rows.shape[0], LARGE_VIDEO):
                         res[lo : lo + LARGE_VIDEO] = _w4a8_linear(rows[lo : lo + LARGE_VIDEO], q_, sr_, sc_, cb_, gs_, rot_)
@@ -2148,8 +2151,10 @@ class StreamingMagi2Wrapper:
             def _batched_experts(x: Tensor, probs: Tensor, ids: Tensor) -> Tensor:
                 S, lH, d = x.shape
                 E = moe.num_experts
-                out = torch.zeros(S, lH, d, dtype=x.dtype, device=x.device)
                 active_heads = [h for h in range(lH) if moe.head_start + h < moe.num_heads]
+                # A long video has no room for a second tensor of this size. Every head reads only its own part of x and
+                # is written when it is finished, so the result can take the place of the input.
+                out = x if S > LARGE_VIDEO and len(active_heads) == lH else torch.zeros(S, lH, d, dtype=x.dtype, device=x.device)
                 if not active_heads:
                     return out
 
@@ -2163,12 +2168,8 @@ class StreamingMagi2Wrapper:
                 tasks: list[tuple[int, int, int]] = []
                 for h in active_heads:
                     base = h * E
-                    if is_vram_pack:
-                        for lo in range(0, E, epb):
-                            tasks.append((h, base + lo, base + min(lo + epb, E)))
-                    else:
-                        # Read 1 full head per I/O op (contiguous ~183 MB sequential read on NVMe!)
-                        tasks.append((h, base, base + E))
+                    # Read 1 full head per I/O op (contiguous ~183 MB sequential read on NVMe!)
+                    tasks.append((h, base, base + E))
 
                 def _fetch_task_cpu(t_idx: int, slot: int) -> dict[str, Tensor]:
                     # Wait until any prior CUDA DMA reading this slot's pinned buffer has finished!
@@ -2219,10 +2220,13 @@ class StreamingMagi2Wrapper:
                 shifted = (ids[:lH] + torch.arange(lH, device=ids.device, dtype=ids.dtype).view(-1, 1, 1) * E).flatten()
                 all_head_counts = torch.bincount(shifted, minlength=lH * E).view(lH, E).tolist()
 
+                orders: list[Tensor | None] = [None]
+
                 def _head_routing(h: int) -> tuple[Tensor, Tensor, Tensor, Tensor | None, list[int]]:
                     flat = ids[h].flatten()
                     order = torch.argsort(flat, stable=True)
                     tokens = order // moe.top_k
+                    orders[0] = order
                     weights = probs[h].flatten()[order]
                     counts = all_head_counts[h]
                     head_x = x[:, h]
@@ -2242,9 +2246,10 @@ class StreamingMagi2Wrapper:
                     if h != head_now:
                         if head_out is not None:
                             out[:, head_now] = head_out
-                        tokens = weights = head_x = head_x_rot = head_out = None  # free the last head first
+                        tokens = weights = head_x = head_x_rot = None  # free the last head first
+                        head_out = None
                         tokens, weights, head_x, head_x_rot, all_counts = _head_routing(h)
-                        head_now, head_out = h, torch.zeros(S, d, dtype=torch.float32, device=x.device)
+                        head_now = h
                     tok_offset = sum(all_counts[:local_e0])
                     sub_counts = all_counts[local_e0:local_e1]
                     sub_tokens_n = sum(sub_counts)
@@ -2336,17 +2341,15 @@ class StreamingMagi2Wrapper:
                                             cursor += n
                                     else:
                                         s_counts = active_counts
-                                    tile_table, bm = _build_tile_table(s_counts, dev)
-                                    rows_rot = head_x_rot.index_select(0, sub_toks[rel_tok + s_off : rel_tok + s_end]).contiguous()
-                                    gu_out = _grouped_mm_triton(rows_rot, w_gu_rot, tile_table, bm)
-                                    del rows_rot
-                                    hidden = _swiglu7_fast(gu_out)
-                                    del gu_out
+                                    bm = 32 if s_end - s_off <= len(s_counts) * 32 else 64
+                                    tile_table = expert_kernels.tiles(s_counts, bm, dev)
+                                    picked = sub_toks[rel_tok + s_off : rel_tok + s_end]
+                                    hidden = expert_kernels.gate_up(head_x_rot.index_select(0, picked), w_gu_rot, s_counts)
                                     hidden_rot = rotate_groups(hidden, dn_rot).contiguous()
                                     del hidden
                                     sub_outputs[rel_tok + s_off : rel_tok + s_end] = _grouped_mm_triton(hidden_rot, w_dn_rot, tile_table, bm)
                                     del hidden_rot, tile_table
-                                del w_gu_rot, w_dn_rot
+                                w_gu_rot = w_dn_rot = None
                                 rel_tok += n_tok
                         except torch.cuda.OutOfMemoryError:
                             raise
@@ -2356,7 +2359,7 @@ class StreamingMagi2Wrapper:
                             sub_outputs = None
                             if not self._triton_warned:
                                 self._triton_warned = True
-                                print(f"[MAGI2-W4A8] Triton grouped MoE failed ({exc}); falling back to ck.w4a8_int8_linear.", flush=True)
+                                print(f"[MAGI2-W4A8] Triton grouped MoE failed ({exc}); falling back to comfy-kitchen.", flush=True)
 
                     if sub_outputs is None:
                         sub_inputs = head_x.index_select(0, sub_toks)
@@ -2381,12 +2384,12 @@ class StreamingMagi2Wrapper:
                             for e, n in enumerate(sub_counts):
                                 if n:
                                     rows = sub_inputs[start : start + n]
-                                    gu_out = ck.w4a8_int8_linear(
+                                    gu_out = kitchen("w4a8_int8_linear", dev)(
                                         rows, gu_q[e], gu_sr[e], gu_sc[e], codebook=gu_cb,
                                         group_size=gu_gs, convrot_groupsize=gu_rot, out_dtype=x.dtype,
                                     )
                                     hidden = swiglu7(gu_out).to(x.dtype)
-                                    sub_outputs[start : start + n] = ck.w4a8_int8_linear(
+                                    sub_outputs[start : start + n] = kitchen("w4a8_int8_linear", dev)(
                                         hidden, dn_q[e], dn_sr[e], dn_sc[e], codebook=dn_cb,
                                         group_size=dn_gs, convrot_groupsize=dn_rot, out_dtype=x.dtype,
                                     )
@@ -2408,6 +2411,11 @@ class StreamingMagi2Wrapper:
                                     start += n
                             del w_gu, w_dn
 
+                    if use_triton_now:  # one kernel, straight into the result
+                        expert_kernels.weighted_sum(sub_outputs, orders[0], probs[h], out[:, h])
+                        del sub_outputs
+                        continue
+                    head_out = torch.zeros(S, d, dtype=torch.float32, device=x.device)
                     for lo in range(0, sub_tokens_n, 1 << 19):  # FP32 copies of a long video would take GBs
                         part = slice(lo, lo + (1 << 19))
                         head_out.index_add_(0, sub_toks[part], sub_outputs[part].float() * sub_wts[part, None])
@@ -2999,7 +3007,6 @@ class StreamingMagi2Wrapper:
         clip_ids: list[Tensor],
     ) -> None:
         """Stream each MoE head ONCE from SSD/cache and apply to all B clips (in-place into contiguous ``[lH, S, d]`` ``clip_heads``)."""
-        import comfy_kitchen as ck
         from .native.transformer import swiglu7, swiglu7_pair
 
         B = len(clip_heads)
@@ -3290,9 +3297,9 @@ class StreamingMagi2Wrapper:
                                 hidden_rot = rotate_groups(hidden, dn_rot)
                                 sub_out[cur_o : cur_o + n] = hidden_rot @ w_dn[e].t()
                             elif use_ck_w4:
-                                gu_out = ck.w4a8_int8_linear(rows, gu_q[lo + e], gu_sr[lo + e], gu_sc[lo + e], codebook=gu_cb, group_size=gu_gs, convrot_groupsize=gu_rot, out_dtype=dtype)
+                                gu_out = kitchen("w4a8_int8_linear", rows.device)(rows, gu_q[lo + e], gu_sr[lo + e], gu_sc[lo + e], codebook=gu_cb, group_size=gu_gs, convrot_groupsize=gu_rot, out_dtype=dtype)
                                 hidden = swiglu7(gu_out).to(dtype)
-                                sub_out[cur_o : cur_o + n] = ck.w4a8_int8_linear(hidden, dn_q[lo + e], dn_sr[lo + e], dn_sc[lo + e], codebook=dn_cb, group_size=dn_gs, convrot_groupsize=dn_rot, out_dtype=dtype)
+                                sub_out[cur_o : cur_o + n] = kitchen("w4a8_int8_linear", hidden.device)(hidden, dn_q[lo + e], dn_sr[lo + e], dn_sc[lo + e], codebook=dn_cb, group_size=dn_gs, convrot_groupsize=dn_rot, out_dtype=dtype)
                             else:
                                 hidden = swiglu7_pair(rows @ w_gu[e, :f_dim].t(), rows @ w_gu[e, f_dim:].t()).to(dtype)
                                 sub_out[cur_o : cur_o + n] = hidden @ w_dn[e].t()

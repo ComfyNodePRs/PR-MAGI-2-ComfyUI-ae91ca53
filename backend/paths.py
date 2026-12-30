@@ -193,6 +193,7 @@ def _is_asset(kind: str, child: Path) -> bool:
             ok = True
     elif kind == "video_decoder":
         ok = child.is_dir() and (child / "config.json").is_file() and (child / "model.safetensors").is_file()
+        ok = ok or (child.is_file() and child.suffix.lower() == ".pth" and "wan2.2" in child.name.lower())  # the full decoder
     elif kind == "audio_decoder":
         ok = (child.is_file() and child.suffix.lower() == ".pyt") or (
             child.is_dir() and (child / "pretrained_weight" / "ear_vae_44k.pyt").is_file()
