@@ -831,10 +831,6 @@ class EntroPackMagi2Wrapper:
             (lambda dt_ms, nb: self._add_layer_ssd(dt_ms, nb)) if self.show_simulations else None
         )
 
-    def _add_layer_ssd(self, dt_ms: float, nbytes: int) -> None:
-        self._layer_ssd_ms += dt_ms
-        self._layer_ssd_bytes += nbytes
-
         # Group logical keys per layer (strip `.ep_slab_XXX` suffixes)
         self._layer_logical: dict[int, list[str]] = {}
         seen_logical: set[str] = set()
@@ -863,6 +859,10 @@ class EntroPackMagi2Wrapper:
 
         self._orig_linear_forwards: dict[tuple[int, str], Any] = {}
         self._install_wrappers()
+
+    def _add_layer_ssd(self, dt_ms: float, nbytes: int) -> None:
+        self._layer_ssd_ms += dt_ms
+        self._layer_ssd_bytes += nbytes
 
     @staticmethod
     def _set_param(root: torch.nn.Module, dotted: str, tensor: Tensor) -> None:
