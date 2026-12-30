@@ -69,9 +69,27 @@ An INT8 CUDA kernel with these summaries and 3 or 7 directions, plus a choice of
 
 A mistake worth knowing about: our first runs with the new ranking showed very low errors. The kernel was reading up to 65% of the blocks when we asked for 10%, because Comfy Kitchen compiles the use of outside scores only for older cards. We now count the blocks that are really read in every test.
 
+## Sol-Attn2: attention in 4 bits
+
+[Sol-Attn2](https://nvlabs.github.io/Sana/Sol-Attn2/) (NVIDIA, [paper](https://arxiv.org/abs/2612.45446), Apache 2.0) does the whole attention with 4-bit numbers on RTX 50 cards. We ran the RTX 5090 kernel of [pull request 650](https://github.com/NVlabs/Sana/pull/650) at commit `7e3a4df` on our saved tokens. Eight heads, error of the video queries only, sorting included where it is used:
+
+| Layer, tokens | Sorted, INT8, reads 20% | Sorted, INT8, reads 40% | Sol-Attn2, reads all | Sol-Attn2, sorted |
+|---|---:|---:|---:|---:|
+| 3, 34,913 | 5.9% / 4.5 ms | 3.4% / 5.9 ms | 24.0% / 4.1 ms | 20.0% / 4.6 ms, reads 46% |
+| 12, 34,913 | 3.6% / 4.4 ms | 1.8% / 5.9 ms | 36.0% / 4.1 ms | 24.1% / 4.7 ms, reads 48% |
+| 3, 78,993 | 5.1% / 14.4 ms | 2.8% / 23.7 ms | 26.0% / 20.9 ms | 24.0% / 12.3 ms, reads 28% |
+| 33, 78,993 | 5.7% / 14.4 ms | 2.5% / 23.7 ms | 18.6% / 21.1 ms | 27.9% / 10.4 ms, reads 22% |
+
+- It is very fast: it reads **all** keys in about the time our kernel needs for 40%.
+- On MAGI-2 the error is high even when it reads everything, so the loss comes from the 4-bit numbers and not from skipping. The paper tests other models, mainly MiniMax H3.
+- We have not made a video with it. A 19 to 36% error in a layer is too much for us to use it as it is.
+
+What we want to take from it: choosing, summarizing and reading in one pass (its preparation takes 0.5 ms), and 4 bits only for blocks of little weight, with INT8 for the important ones.
+
 ## Next
 
 - Prepare the summaries in CUDA, and see whether the whole is still faster.
 - Find what makes some heads hard, and give them more blocks.
+- Try three levels: important blocks in INT8, blocks of little weight in 4 bits, the rest as summaries.
 - Lower the fixed cost of the kernel, which is about 4 ms at 79,000 tokens before most blocks are read.
 - Compare whole videos. A low error in one layer does not prove a good video.
