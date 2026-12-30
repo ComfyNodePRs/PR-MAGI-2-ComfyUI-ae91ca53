@@ -232,6 +232,14 @@ class EntroPackSlabReader:
         self.ram_cache_bytes = max(0, int(ram_cache_bytes))
         self.vram_cache_bytes = max(0, int(vram_cache_bytes))
         self.pin_memory = bool(pin_memory) and self.device.type == "cuda"
+        self._alloc_exact_pinned = None
+        if self.pin_memory:
+            try:
+                from .pread_safetensors import alloc_exact_pinned
+
+                self._alloc_exact_pinned = alloc_exact_pinned
+            except Exception:
+                pass
         self.io_threads = max(1, int(io_threads))
         self.prefetch_ahead = max(0, int(prefetch_ahead))
         self.enable_ping_pong = bool(enable_ping_pong) and self.device.type == "cuda"
@@ -507,7 +515,14 @@ class EntroPackSlabReader:
         # (benchmarked +43% faster cold SSD reads when ram_cache_bytes == 0).
         if will_cache and self.pin_memory and not blob.is_pinned():
             try:
-                blob = blob.pin_memory()
+                if self._alloc_exact_pinned is not None:
+                    # Exact-size cudaHostRegister avoids torch's power-of-2 pinned bucket waste
+                    # (38.8 MB -> 64 MB caused +65% RAM blowup = 229 GiB for a 139 GiB model!).
+                    pinned = self._alloc_exact_pinned(tuple(blob.shape), blob.dtype, pin_memory=True)
+                    pinned.copy_(blob)
+                    blob = pinned
+                else:
+                    blob = blob.pin_memory()
             except RuntimeError:
                 pass
         if will_cache:
