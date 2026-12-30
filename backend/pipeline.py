@@ -1337,7 +1337,7 @@ def sample_latents(
         run_clips[0] = JoinedClips(model, device, device if on_card else None)
         if not on_card:
             wrapper.keep_ram_free(tokens * 24576 * 2)
-        fitting = min(vram_cache_gb, max(0.0, free_gb - needed - 1.0)) if on_card else 0.0
+        fitting = min(vram_cache_gb, max(0.0, free_gb - needed - 3.0)) if on_card else 0.0
         if auto and device.type == "cuda" and fitting < vram_cache_gb:
             wrapper.set_vram_cache_gb(fitting)
             vram_cache_gb = fitting

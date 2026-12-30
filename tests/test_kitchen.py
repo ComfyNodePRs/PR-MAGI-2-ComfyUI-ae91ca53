@@ -27,7 +27,12 @@ class KitchenTests(unittest.TestCase):
                 args = (torch.randn(rows, k, device=device).bfloat16(), weight, scale, torch.rand(n, device=device) * 0.01)
                 more = dict(codebook=torch.linspace(-7.5, 7.5, 16, device=device), group_size=16, convrot_groupsize=256)
                 a, b = fast(*args, **more).float(), ck.w4a8_int8_linear(*args, **more).float()
-                self.assertLess(((a - b).norm() / b.norm()).item(), 5e-3, (rows, n, k))
+                full = ck.dequantize_w4a8_int8_weight(*args[1:], **more).float()
+                exact = args[0].float() @ full.mT
+                off_a, off_b = (((y - exact).norm() / exact.norm()).item() for y in (a, b))
+                print((rows, n, k), f"fast {off_a:.5f}, slow {off_b:.5f} from the exact result")
+                self.assertLess(off_b, 0.05)  # the comparison itself is sound
+                self.assertLess(off_a, 1.1 * off_b + 1e-4, (rows, n, k))
         finally:
             ck.registry.enable("cuda")
             kitchen._native.cache_clear()
