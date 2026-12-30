@@ -379,6 +379,6 @@ def test_direct_reads_give_the_same_slabs(tmp_path: Path, monkeypatch) -> None:
         assert r._ram_used == sum(t.numel() for t in r._ram_cache.values()) <= 10 << 20
         assert len(r._ram_cache) == 3 and r.ssd_reads == 6 + 3  # nothing is read twice in a step
         if direct:
-            print("direct reads:", r._direct_io, len(r._direct_fds))
+            print("direct reads:", r._direct_io, len(r._direct_files))
         r.close()
-        assert not r._direct_fds
+        assert not r._direct_files

@@ -422,18 +422,19 @@ def _installed_model(folder: str) -> Path | None:
     return next(iter(found.values()), None)
 
 
-def with_estimate(hw: dict[str, Any], rec: dict[str, Any], width: int = 0, height: int = 0, seconds: float = 0.0, fps: float = 0.0) -> dict[str, Any]:
+def with_estimate(hw: dict[str, Any], rec: dict[str, Any], width: int = 0, height: int = 0, seconds: float = 0.0, fps: float = 0.0, steps: int = 0) -> dict[str, Any]:
     """``rec`` for the video that was asked for, with the time it takes on this PC. 0 keeps the recommended value."""
     from . import speed
 
     width, height = int(width) // 16 * 16 or rec["width"], int(height) // 16 * 16 or rec["height"]
     seconds, fps = float(seconds) or 5.0, float(fps) or 12.5
+    steps = int(steps) or rec["steps"]
     measured = speed.saved()
     vram_free = max(0.0, float(hw.get("vram_gb", 0.0)) - 1.5)  # the desktop and other programs
     can_run = speed.attentions()
     kept = [a for a in dict.fromkeys(["Default", *can_run]) if a in speed.SQUARE]
     options = [
-        speed.estimate(width, height, seconds, fps, rec["steps"], a, rec["quant_folder"], rec["quant_size_gb"], vram_free, rec["ram_gb"], measured)
+        speed.estimate(width, height, seconds, fps, steps, a, rec["quant_folder"], rec["quant_size_gb"], vram_free, rec["ram_gb"], measured)
         for a in kept
     ]
     best = options[0]
@@ -454,7 +455,7 @@ def with_estimate(hw: dict[str, Any], rec: dict[str, Any], width: int = 0, heigh
         if line.startswith("Sampler:") else line for line in rec["summary_text"].split("\n")
     ]
     where = "measured on this PC" if best["from_runs"] else "estimate" if best["measured"] else "rough estimate, press Measure Speed"
-    lines.insert(2, f"Video: {width}x{height}, {seconds:g} s at {fps:g} fps -> about {speed.words(best['seconds'])} ({where})")
+    lines.insert(2, f"Video: {width}x{height}, {seconds:g} s at {fps:g} fps, {steps} steps -> about {speed.words(best['seconds'])} ({where})")
     if disk:
         lines.insert(2, f"Speed: disk {disk:g} GB/s, card {float(measured.get('card_tflops') or 0):g} TFLOPS")
     rec["summary_text"] = "\n".join(lines)
@@ -521,7 +522,7 @@ def register_routes() -> None:
                 except ValueError:
                     return 0.0
 
-            rec = with_estimate(hw, rec, int(number("width")), int(number("height")), number("seconds"), number("fps"))
+            rec = with_estimate(hw, rec, int(number("width")), int(number("height")), number("seconds"), number("fps"), int(number("steps")))
             return web.json_response({"hardware": hw, "recommendation": rec})
 
         _ROUTES_REGISTERED = True

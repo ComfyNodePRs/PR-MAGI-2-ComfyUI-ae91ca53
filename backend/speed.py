@@ -6,6 +6,7 @@ constants were measured on an RTX 5090 and are scaled by the speed of the card. 
 from __future__ import annotations
 
 import json
+import os
 import random
 import threading
 import time
@@ -16,6 +17,7 @@ from . import times
 # Seconds per step on an RTX 5090: experts and norms grow with the tokens (in thousands), attention with their square.
 LINEAR = 0.46
 SQUARE = {"Default": 0.006, "Flash H8": 0.006, "SageAttention": 0.00225, "Spark": 0.00078}
+ENTROPACK = 1.15  # its weights are unpacked on the card in every step
 RAM_TRIPS = 0.28  # per 1,000 tokens, when the state of a long video goes to RAM
 REFERENCE_TFLOPS = 239.0  # what card_tflops gives on an RTX 5090
 PCIE_GB_S = 20.0
@@ -164,13 +166,19 @@ def estimate(width: int, height: int, seconds: float, fps: float, steps: int, at
     on_card = 0.0 if in_parts else cache_that_fits(78.0, vram_gb, size)
     in_ram = max(0.0, ram_gb - (state_gb if trips else 0.0))
     compute, read = step_seconds(size, attention, model_gb, on_card + in_ram, disk or 4.0, card, trips)
+    packed = model.startswith("entropack")
+    compute *= ENTROPACK if packed else 1.0
+    step = compute + read
+    if packed and os.name != "nt":
+        # The disk reads while the card computes: measured on Linux with 33, 63 and 87 GB of RAM for a 128 GB model.
+        step = max(compute, read) + 0.05 * read
     first = compute + model_gb / (disk or 4.0)
-    total = first + (steps - 1) * (compute + read)
+    total = first + (steps - 1) * step
     fix = _correction(model, attention, size, steps, total)
     other = 25 + 0.15 * size / 1000 / card  # text, loading, decoding
     return {
         "tokens": size, "attention": attention, "steps": steps,
-        "seconds": round(total * fix + other, 0), "first_step": round(first * fix, 1), "step": round((compute + read) * fix, 1),
+        "seconds": round(total * fix + other, 0), "first_step": round(first * fix, 1), "step": round(step * fix, 1),
         "compute": round(compute * fix, 1), "reading": round(read * fix, 1), "vram_needed_gb": round(needed, 1),
         "fits": needed <= vram_gb, "longest_seconds": longest_seconds(vram_gb, width, height, fps),
         "from_runs": fix != 1.0, "measured": disk > 0 and tflops > 0,

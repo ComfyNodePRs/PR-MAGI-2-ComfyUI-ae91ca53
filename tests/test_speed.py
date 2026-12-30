@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import struct
 import sys
 import tempfile
@@ -83,6 +84,15 @@ class Speed(unittest.TestCase):
             self.assertEqual((short["width"], short["height"], short["video_seconds"], short["attention_backend"]), (896, 512, 5.0, "Default"))
             slow = advisor.with_estimate({**HW, "vram_gb": 8.0}, advisor.recommend_config({**HW, "vram_gb": 8.0}), 1280, 720, 30.0, 25.0)
             self.assertTrue(any("fit" in w for w in slow["warnings"]))
+            six, sixteen = (advisor.with_estimate(HW, advisor.recommend_config(HW), steps=n) for n in (0, 16))
+            self.assertIn("16 steps", sixteen["summary_text"])
+            self.assertGreater(sixteen["estimate"]["seconds"], 1.5 * six["estimate"]["seconds"])
+
+    @unittest.skipIf(os.name == "nt", "measured on Linux")
+    def test_entropack_reads_while_it_computes(self):
+        for ram, took in ((87.0, 23.1), (63.0, 23.3), (33.0, 23.6)):  # GB of RAM for the model, 896x512, 5 s
+            got = speed.estimate(896, 512, 5, 12.5, 8, "Default", "entropack_mix_128", 128.0, 30.0, ram, {"disk_gb_s": 4.8, "card_tflops": 239.0})["step"]
+            self.assertLess(abs(got / took - 1), 0.1, (ram, got, took))
 
 
 if __name__ == "__main__":

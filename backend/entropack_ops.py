@@ -237,8 +237,8 @@ class EntroPackSlabReader:
         direct_io: bool = True,
     ) -> None:
         self.model_dir = Path(model_dir)
-        self._direct_io = bool(direct_io) and hasattr(os, "O_DIRECT") and hasattr(os, "preadv")
-        self._direct_fds: dict[str, int] = {}
+        self._direct_io = bool(direct_io)
+        self._direct_files: dict[str, Any] = {}
         self._order: list[str] | None = None  # slabs in reading order, made on first use
         self._place: dict[str, int] = {}
         self._first_of: dict[int, str] = {}  # layer -> its first slab
@@ -429,9 +429,9 @@ class EntroPackSlabReader:
                     os.close(fd)
                 except OSError:
                     pass
-            for fd in self._direct_fds.values():
-                os.close(fd)
-            self._direct_fds.clear()
+            for file in self._direct_files.values():
+                file.close()
+            self._direct_files.clear()
             self._fds.clear()
             self._fd_locks.clear()
             self._fd_order.clear()
@@ -629,16 +629,19 @@ class EntroPackSlabReader:
                 else:
                     self._leaving.append((event, raw))
 
-    def _direct_fd(self, shard_name: str) -> int | None:
+    def _direct_file(self, shard_name: str) -> Any:
         """The shard opened without the page cache, or ``None`` where the file system does not allow it."""
         with self._lock:
-            fd = self._direct_fds.get(shard_name)
-            if fd is None and self._direct_io:
+            file = self._direct_files.get(shard_name)
+            if file is None and self._direct_io:
+                from .pread_safetensors import DirectFile
+
                 try:
-                    fd = self._direct_fds[shard_name] = os.open(str(self._base_dir / shard_name), os.O_RDONLY | os.O_DIRECT)
-                except OSError:
+                    file = self._direct_files[shard_name] = DirectFile(self._base_dir / shard_name)
+                except OSError as exc:
                     self._direct_io = False
-            return fd
+                    print(f"[MAGI2-EntroPack] Slower reads through the system cache: {exc}", flush=True)
+            return file
 
     def _read_direct(self, key: str, keep: bool) -> Tensor | None:
         """Read a slab from the disk straight into the memory where it stays, or into a buffer to pass it to the card.
@@ -650,8 +653,8 @@ class EntroPackSlabReader:
         nbytes = end - start
         if info["dtype"] != "U8" or len(info["shape"]) != 1 or nbytes < 1 << 20:
             return None
-        fd = self._direct_fd(shard_name)
-        if fd is None:
+        file = self._direct_file(shard_name)
+        if file is None:
             return None
         page = 4096
         skip = (data_start + start) % page  # the file is read from the page before
@@ -672,7 +675,7 @@ class EntroPackSlabReader:
         done = 0
         while done < skip + nbytes:
             try:
-                got = os.preadv(fd, [view[done : done + (8 << 20)]], data_start + start - skip + done)
+                got = file.read_into(view[done : done + (8 << 20)], data_start + start - skip + done)
             except OSError:
                 self._direct_io = False
                 return None

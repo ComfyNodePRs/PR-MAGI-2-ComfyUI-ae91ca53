@@ -279,7 +279,7 @@ app.registerExtension({
           const others = (rec.estimates || []).filter((o) => o.attention !== est.attention);
           elTime.innerHTML =
             `<span class="big">≈ ${duration(est.seconds)}</span> ${kind}` +
-            row("Video", `${rec.width}×${rec.height}, ${rec.video_seconds} s at ${rec.fps} fps`) +
+            row("Video", `${rec.width}×${rec.height}, ${rec.video_seconds} s at ${rec.fps} fps, ${est.steps} steps`) +
             row("One step", duration(est.step)) +
             row("Reading the model, per step", duration(est.reading)) +
             row("Memory on the card", `${est.vram_needed_gb} GB${est.fits ? "" : ", does not fit"}`) +
@@ -320,6 +320,7 @@ app.registerExtension({
           height: String(getVal("height", 0)),
           seconds: String(getVal("seconds", 0) || widgetValue("MAGI2EmptyLatent", "seconds") || 0),
           fps: String(getVal("fps", 0) || widgetValue("MAGI2EmptyLatent", "fps") || 0),
+          steps: String(widgetValue("MAGI2Sampler", "steps") || widgetValue("MAGI2W4A8Sampler", "steps") || 0),
         });
         try {
           const resp = await api.fetchApi(`/magi2/hardware_advisor?${qs.toString()}`);

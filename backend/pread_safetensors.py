@@ -443,6 +443,60 @@ class AlignedPinnedBuffer:
         self.capacity = 0
 
 
+class DirectFile:
+    """A file read without the page cache of the system, by several threads at once. Offsets, sizes and the memory must
+    be aligned to 4096 bytes. ``OSError`` where the system or the disk cannot do it."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = str(path)
+        self._fd = -1
+        self._k32 = None
+        if hasattr(os, "O_DIRECT") and hasattr(os, "preadv"):
+            self._fd = os.open(self.path, os.O_RDONLY | os.O_DIRECT)
+            return
+        self._k32 = _load_win_kernel32()
+        if self._k32 is None:
+            raise OSError("no direct reads on this system")
+        # Windows runs the reads on one handle one after the other, so every thread has its own.
+        self._own = threading.local()
+        self._handles: list[int] = []
+        self._lock = threading.Lock()
+        self._handle()
+
+    def _handle(self) -> int:
+        h = getattr(self._own, "handle", None)
+        if h is None:
+            h = self._k32.CreateFileW(self.path, _WIN_GENERIC_READ, _WIN_FILE_SHARE_READ | _WIN_FILE_SHARE_WRITE, None,
+                                      _WIN_OPEN_EXISTING, _WIN_FILE_FLAG_NO_BUFFERING | _WIN_FILE_FLAG_RANDOM_ACCESS, None)
+            if not h or h == _WIN_INVALID_HANDLE:
+                raise OSError(f"CreateFileW(FILE_FLAG_NO_BUFFERING) failed for {self.path}")
+            self._own.handle = h
+            with self._lock:
+                self._handles.append(h)
+        return h
+
+    def read_into(self, view: memoryview, offset: int) -> int:
+        """Fill ``view`` from ``offset``. Returns the bytes read, fewer only at the end of the file."""
+        if self._k32 is None:
+            return os.preadv(self._fd, [view], offset)
+        h, got = ctypes.c_void_p(self._handle()), ctypes.c_uint32(0)
+        into = ctypes.addressof(ctypes.c_char.from_buffer(view))
+        if not self._k32.SetFilePointerEx(h, ctypes.c_int64(offset), None, 0) or not self._k32.ReadFile(
+                h, ctypes.c_void_p(into), ctypes.c_uint32(len(view)), ctypes.byref(got), None):
+            raise OSError(f"ReadFile failed in {self.path} at {offset}: error {ctypes.get_last_error()}")
+        return got.value
+
+    def close(self) -> None:
+        if self._fd >= 0:
+            os.close(self._fd)
+            self._fd = -1
+        if self._k32 is not None:
+            with self._lock:
+                for h in self._handles:
+                    self._k32.CloseHandle(ctypes.c_void_p(h))
+                self._handles.clear()
+
+
 class _SingleSafetensors:
     def __init__(self, path: Path, direct_io: bool = True, *, direct_read: DirectRead | None = None) -> None:
         self.path = path
