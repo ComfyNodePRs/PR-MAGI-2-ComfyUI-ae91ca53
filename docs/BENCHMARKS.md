@@ -42,21 +42,31 @@ Measured with QTIP 2-bit on an RTX 5090 (32 GB) with 80 GB RAM, 16 steps, `Off (
 
 ## EntroPack and QTIP on the same scenes
 
-RTX 5090, 896×512, 65 frames at 12.5 fps (30,849 tokens), 8 steps, v3 LoRA, exact attention, no refiner. Four scenes, one seed each.
+Two models of the same size (128 GiB) on the same machine, with the RAM that a home PC has left for the model. RTX 5090, 896×512, 65 frames at 12.5 fps (30,849 tokens), 8 steps, v3 LoRA, exact attention, `keep_in_ram` on, no refiner, SSD 4.8 GB/s.
 
-| Model | First video (reads the disk) | Next videos, `keep_in_ram` | Step | Peak RAM |
-| --- | ---: | ---: | ---: | ---: |
-| EntroPack mix, 128 GiB | 357 s | 196–199 s | ~23 s | 145 GB |
-| EntroPack 2.3b, 139 GiB | 386 s | 197–200 s | ~23 s | 158 GB |
-| EntroPack mix, 160 GB | 398 s | 225 s, with an older version whose steps took ~26 s | 23–26 s | 176 GB |
+| PC | `ram_gb` | Model | First video | Second video | Step | Peak RAM | SSD read, second video | Energy |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 128 GB | 87 | QTIP 2-bit | 214 s | **172 s** | **18.9 s** | 102 GB | 266 GB | ~21 Wh |
+| 128 GB | 87 | EntroPack mix | 235 s | 201 s | 23.1 s | 101 GB | 230 GB | ~28 Wh |
+| 96 GB | 63 | QTIP 2-bit | 203 s | **177 s** | **19.6 s** | 78 GB | 462 GB | ~21 Wh |
+| 96 GB | 63 | EntroPack mix | 226 s | 203 s | 23.3 s | 78 GB | 436 GB | ~28 Wh |
+| 64 GB | 33 | QTIP 2-bit | 213 s | **194 s** | **21.9 s** | 43 GB | 714 GB | ~21 Wh |
+| 64 GB | 33 | EntroPack mix | 221 s | 205 s | 23.6 s | 50 GB | 694 GB | ~28 Wh |
 
-QTIP 2-bit took 199–223 s for a video, about 19.6 s per step and about 108 GB of RAM, without `keep_in_ram` and on another RTX 5090 PC.
+"Step" is the mean of steps 2 to 8 of the second video. The first and the second video are different scenes, one run each. The EntroPack mix uses 2.3 bits in layers 2–7 and 32–37 and 2 bits in layers 8–31. It is a test build and not one of the downloads.
 
-**Picture**, judged by eye from three still frames per video: each EntroPack version was better than QTIP in three scenes (cyclist, face, neon sign) and equal in one (hands on a guitar). In the face scene the difference is small. QTIP wrote the text of the sign twice. Four videos are too few for a final verdict.
+- **QTIP is faster:** about 15% per video with 128 and 96 GB of RAM, 5% with 64 GB.
+- **EntroPack loses almost nothing with less RAM:** 23.1 s per step with 87 GB for the model, 23.6 s with 33 GB. With the whole model in RAM it took 22.9 s.
+- **The SSD matters.** With 64 GB of RAM, EntroPack reads 79 GB in every step, about 3.4 GB/s without a pause. On a slower SSD the steps take longer.
+- **The PCs are simulated.** The machine had more RAM, and `ram_gb` limited what the model used. The reads bypass the page cache of the system, so the spare RAM did not help.
+
+**Picture**, judged by eye from three still frames per video: EntroPack was better than QTIP in three scenes (cyclist, face, neon sign) and equal in one (hands on a guitar). In the face scene the difference is small. QTIP wrote the text of the sign twice. Four videos are too few for a final verdict.
+
+Side by side, with these numbers below the picture: [neon sign](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/compare_qtip2bit_entropack128_sign.mp4) · [face](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/resolve/main/samples/compare_qtip2bit_entropack128_face.mp4)
 
 ### EntroPack on RTX 3090 / 4090 / 5090 (`74b43f5`)
 
-Measured with DMD2 v3 LoRA (`6–8` steps, `12.5 fps`, `keep_in_ram=True`). Starting with **`74b43f5`**, Linux slab reads use **`O_DIRECT` + `backend/slab_plan.py`** directly into pinned memory (zero OS page cache, no VRAM/RAM duplication, cold Step 1 cut from `172–212 s` down to `38–63 s`). Windows still uses buffered reads (untested on `74b43f5`).
+Measured with DMD2 v3 LoRA (`6–8` steps, `12.5 fps`, `keep_in_ram=True`). Starting with **`74b43f5`**, Linux slab reads use **`O_DIRECT` + `backend/slab_plan.py`** directly into pinned memory (zero OS page cache, no VRAM/RAM duplication, cold Step 1 cut from `172–212 s` down to `38–63 s`). Since `b607833`, Windows reads directly from the SSD too. That reader was tested on Windows alone, not yet with a whole video.
 
 **Real `64 GB` / `96 GB` PC simulation (`O_DIRECT`, zero page cache, `NVMe 4.2 GB/s`, `entropack_2b_unified`, RTX 4090, `896×512 × 5s`, `8 steps`, `Grow "3 sizes"`, `Spark 20%`):**
 

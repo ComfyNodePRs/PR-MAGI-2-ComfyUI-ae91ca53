@@ -157,7 +157,7 @@ Exact per-phase profiling (`640×352`, `4s @ 12.5 fps`, `DMD2 v3 g0042`, RTX 509
 
 ### Cross-GPU Consumer Benchmarks (`74b43f5`, Linux `O_DIRECT` + `slab_plan.py`)
 
-> **Windows vs Linux:** On Linux, **`74b43f5`** reads slabs via **`O_DIRECT`** straight into pinned memory (zero OS page cache, no VRAM/RAM duplication, cold Step 1 cut from `172–212 s` down to **`38–63 s`**). Windows still uses buffered reads (untested on `74b43f5`).
+> **Windows vs Linux:** On Linux, **`74b43f5`** reads slabs via **`O_DIRECT`** straight into pinned memory (zero OS page cache, no VRAM/RAM duplication, cold Step 1 cut from `172–212 s` down to **`38–63 s`**). Since `b607833`, Windows reads directly from the SSD too. That reader was tested on Windows alone, not yet with a whole video.
 >
 > **Real-PC RAM tiers (`RAM - ~20 GiB` OS overhead, verified `O_DIRECT` on RTX 4090 `2b`, `NVMe 4.2 GB/s`, `896×512 × 5s`, `8 steps`, `Grow 3` + `Spark 20%`):**
 > - **`64 GB` PC (`ram=44G`, `vram=8G`):** reads `69 GB`/step from NVMe → **`55.2 GiB` RAM, `16.72 GiB` VRAM, `3.62 min`/video**!
@@ -181,6 +181,25 @@ Measured end-to-end with **DMD2 v3 `g0042` LoRA (`6–8` steps, `12.5 fps`)**, r
 > **Key takeaways for home PCs:**
 > - **VRAM:** With `32c2f66` chunked dense/shared MLPs, `entropack_2b` peaks at **`10.25–10.74 GiB`** at `640×352` (with `vram_cache=4G`, so **~`6.3 GiB`** working VRAM with `vram_cache=0G`) and fits **`1280×720 × 10s`** inside **`23.48 GiB`** on `24 GB` GPUs!
 > - **RAM:** Always enable `keep_in_ram` when generating multiple videos in one session; `e818b27`'s static-pin RAM cache eliminates the `13.5×` LRU thrash penalty when a model slightly exceeds `ram_cache_gb`.
+
+### Models Larger Than the RAM (`backend/slab_plan.py`)
+
+When a model does not fit in the RAM, the reader gives every slab one fixed place before the first step:
+
+1. **On the card:** as many slabs as `vram_cache_gb` allows. They do not take RAM as well.
+2. **In RAM:** up to `ram_gb`, and they stay there.
+3. **On the SSD:** the rest, spread evenly over the step, so the disk reads while the card computes.
+
+Measured on an RTX 5090 with the 128 GiB mix, 896×512, 65 frames, SSD 4.8 GB/s:
+
+| `ram_gb` | Read in every step | Step |
+|---:|---:|---:|
+| whole model | 0 GB | 22.9 s |
+| 87 | 25 GB | 23.1 s |
+| 63 | 49 GB | 23.3 s |
+| 33 | 79 GB | 23.6 s |
+
+The direct reader also cut the first step from 172 s to 63 s when the whole model goes to RAM. The full comparison with QTIP is in [BENCHMARKS.md](BENCHMARKS.md#entropack-and-qtip-on-the-same-scenes).
 
 ### Final Verified Full-Model Sizes on `Alissonerdx/MAGI-2-ComfyUI` (`main`, `5,392` tensors each)
 
