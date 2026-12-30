@@ -127,7 +127,7 @@ def test_telemetry_simulations_and_svg(tmp_path: Path) -> None:
     tel.end_step(52000)
     svg = tmp_path / "sim.svg"
     rep = tel.format_report(save_svg_path=svg)
-    assert "Current (measured)" in rep
+    assert "Current (live)" in rep
     assert "INT8+ConvRot v2" in rep
     assert "REAP 50% prune" in rep
     assert svg.is_file() and "<polyline" in svg.read_text(encoding="utf-8")

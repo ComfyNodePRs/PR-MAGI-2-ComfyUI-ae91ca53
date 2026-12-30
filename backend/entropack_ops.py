@@ -251,6 +251,7 @@ class EntroPackSlabReader:
         self.vram_hits: int = 0
         self.ram_hits: int = 0
         self.ssd_reads: int = 0
+        self._telemetry_cb = None
 
         # Background parallel pread pool & bounded in-flight prefetch futures
         self._io_pool: ThreadPoolExecutor | None = (
@@ -408,11 +409,20 @@ class EntroPackSlabReader:
                 return cached
             fut = self._inflight.pop(key, None)
         self.ssd_reads += 1
+        _t_ssd = None
+        if self._telemetry_cb is not None:
+            import time
+
+            _t_ssd = time.perf_counter()
         if fut is not None:
             blob = fut.result()
         else:
             blob = self._pread_tensor_raw(key)
         nbytes = blob.numel() * blob.element_size()
+        if _t_ssd is not None and self._telemetry_cb is not None:
+            import time
+
+            self._telemetry_cb((time.perf_counter() - _t_ssd) * 1000.0, nbytes)
         will_cache = self.ram_cache_bytes > 0 and nbytes <= self.ram_cache_bytes
         # Only pay cudaHostAlloc/pin_memory copy when the slab will actually stay cached in RAM
         # (benchmarked +43% faster cold SSD reads when ram_cache_bytes == 0).
@@ -719,13 +729,25 @@ class EntroPackMagi2Wrapper:
             enabled=self.show_simulations,
             target_bpp=self.reader.target_bpp,
             total_steps=self.total_steps,
+            total_layers=len(self.model.block.layers),
             moe_total_bytes=est_moe_bytes,
             ram_available_bytes=self.hw.ram_available_bytes,
             vram_free_bytes=self.hw.vram_free_bytes,
             supports_int8_tc=self.hw.supports_int8_tc,
+            supports_fp8_tc=self.hw.supports_fp8_tc,
             ping_pong_enabled=self.reader.enable_ping_pong,
+            device_name=self.hw.device_name,
         )
         self._step_t0: float = 0.0
+        self._layer_ssd_ms: float = 0.0
+        self._layer_ssd_bytes: int = 0
+        self.reader._telemetry_cb = (
+            (lambda dt_ms, nb: self._add_layer_ssd(dt_ms, nb)) if self.show_simulations else None
+        )
+
+    def _add_layer_ssd(self, dt_ms: float, nbytes: int) -> None:
+        self._layer_ssd_ms += dt_ms
+        self._layer_ssd_bytes += nbytes
 
         # Group logical keys per layer (strip `.ep_slab_XXX` suffixes)
         self._layer_logical: dict[int, list[str]] = {}
@@ -873,11 +895,29 @@ class EntroPackMagi2Wrapper:
                     if self.telemetry.enabled and idx == 0:
                         self._step_t0 = time.perf_counter()
                         self.telemetry.begin_step(self._step_idx + 1)
+                    _tl0 = time.perf_counter() if self.telemetry.enabled else 0.0
+                    if self.telemetry.enabled:
+                        self._layer_ssd_ms = 0.0
+                        self._layer_ssd_bytes = 0
                     self._load_layer(idx)
                     try:
                         res = fn(*args, **kwargs)
                     finally:
                         self._unload_layer(idx)
+                    if self.telemetry.enabled:
+                        _lt_ms = (time.perf_counter() - _tl0) * 1000.0
+                        st = self.reader.stats()
+                        self.telemetry.add(ssd_ms=self._layer_ssd_ms, ssd_bytes=self._layer_ssd_bytes)
+                        self.telemetry.record_layer(
+                            step_idx=self._step_idx + 1,
+                            layer_idx=idx,
+                            total_ms=_lt_ms,
+                            ssd_ms=self._layer_ssd_ms,
+                            ssd_bytes=self._layer_ssd_bytes,
+                            vram_hits=st["vram_hits"],
+                            ram_hits=st["ram_hits"],
+                            ssd_reads=st["ssd_reads"],
+                        )
                     if self.telemetry.enabled and idx == total - 1 and self._step_t0 > 0.0:
                         st = self.reader.stats()
                         self.telemetry.add(

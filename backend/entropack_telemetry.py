@@ -1,17 +1,43 @@
-"""Zero-overhead optional telemetry & what-if speedup simulator for EntroPack.
+"""Zero-overhead optional realtime telemetry & what-if simulator for EntroPack.
 
-When ``show_simulations=False`` (default), no timers or reports run. When enabled,
-records lightweight per-layer/per-step splits from the REAL current inference run
-and projects concrete speedups (ping-pong H2D||decode, full RAM cache, compressed
-VRAM cache, INT8+ConvRot-256 v2, lower bpp tier, REAP 50% pruning) as both an
-ASCII console chart and a dependency-free SVG line chart.
+When ``show_simulations=False`` (default), no timers, events, or reports run.
+When enabled:
+- Tracks lightweight CPU-side layer/step splits (zero CUDA syncs!).
+- Emits throttled realtime JSON events over ComfyUI's ``PromptServer`` channel
+  ``magi2.entropack.telemetry`` so ``web/magi2_entropack_hud.js`` can render a
+  live dual-chart HUD (layer sparkline + interactive what-if speedup curves).
+- Also exports an ASCII console report and dependency-free SVG line chart.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
+import time
 from typing import Any
+
+
+def _emit_comfy_event(event: str, payload: dict[str, Any]) -> None:
+    try:
+        from server import PromptServer  # type: ignore
+
+        inst = getattr(PromptServer, "instance", None)
+        if inst is not None:
+            inst.send_sync(event, payload)
+    except Exception:
+        pass
+
+
+@dataclass
+class LayerSample:
+    step_idx: int
+    layer_idx: int
+    total_ms: float
+    ssd_ms: float = 0.0
+    ssd_bytes: int = 0
+    vram_hits: int = 0
+    ram_hits: int = 0
+    ssd_reads: int = 0
 
 
 @dataclass
@@ -41,18 +67,24 @@ class SimulationPoint:
 
 @dataclass
 class EntroPackTelemetry:
-    """Collects per-step timing splits when ``enabled=True``."""
+    """Collects per-layer/per-step timing splits & pushes live UI events."""
 
     enabled: bool = False
     target_bpp: float = 2.3
     total_steps: int = 8
+    total_layers: int = 40
     moe_total_bytes: int = 0
     ram_available_bytes: int = 0
     vram_free_bytes: int = 0
     supports_int8_tc: bool = False
+    supports_fp8_tc: bool = False
     ping_pong_enabled: bool = True
+    device_name: str = "GPU"
+    min_emit_interval_s: float = 0.1
     steps: list[StepSnapshot] = field(default_factory=list)
+    layers: list[LayerSample] = field(default_factory=list)
     _cur: StepSnapshot | None = None
+    _last_emit_t: float = 0.0
 
     def begin_step(self, step_idx: int) -> None:
         if not self.enabled:
@@ -85,6 +117,38 @@ class EntroPackTelemetry:
         c.ram_hits += ram_hits
         c.ssd_reads += ssd_reads
 
+    def record_layer(
+        self,
+        *,
+        step_idx: int,
+        layer_idx: int,
+        total_ms: float,
+        ssd_ms: float = 0.0,
+        ssd_bytes: int = 0,
+        vram_hits: int = 0,
+        ram_hits: int = 0,
+        ssd_reads: int = 0,
+    ) -> None:
+        if not self.enabled:
+            return
+        sample = LayerSample(
+            step_idx=step_idx,
+            layer_idx=layer_idx,
+            total_ms=round(total_ms, 2),
+            ssd_ms=round(ssd_ms, 2),
+            ssd_bytes=int(ssd_bytes),
+            vram_hits=int(vram_hits),
+            ram_hits=int(ram_hits),
+            ssd_reads=int(ssd_reads),
+        )
+        self.layers.append(sample)
+        if len(self.layers) > 80:
+            self.layers = self.layers[-80:]
+        now = time.monotonic()
+        if (now - self._last_emit_t) >= self.min_emit_interval_s or layer_idx == self.total_layers - 1:
+            self._last_emit_t = now
+            self.emit_live(phase="layer", layer_idx=layer_idx, step_idx=step_idx)
+
     def end_step(self, total_ms: float) -> StepSnapshot | None:
         if not self.enabled or self._cur is None:
             return None
@@ -94,10 +158,35 @@ class EntroPackTelemetry:
         c.other_ms = max(0.0, c.total_ms - known)
         self.steps.append(c)
         self._cur = None
+        self.emit_live(phase="step", layer_idx=self.total_layers - 1, step_idx=c.step_idx)
         return c
 
     def latest(self) -> StepSnapshot | None:
-        return self.steps[-1] if self.steps else None
+        if self.steps:
+            return self.steps[-1]
+        # Build live mid-step projection from observed layers so HUD updates from Layer 1!
+        if self._cur is not None and self.layers:
+            recent = [x for x in self.layers if x.step_idx == self._cur.step_idx]
+            if recent:
+                n = len(recent)
+                scale = max(1.0, self.total_layers / n)
+                tot_ms = sum(x.total_ms for x in recent) * scale
+                ssd_ms = sum(x.ssd_ms for x in recent) * scale
+                ssd_b = int(sum(x.ssd_bytes for x in recent) * scale)
+                return StepSnapshot(
+                    step_idx=self._cur.step_idx,
+                    total_ms=max(0.1, tot_ms),
+                    ssd_ms=ssd_ms,
+                    h2d_ms=self._cur.h2d_ms * scale,
+                    decode_ms=self._cur.decode_ms * scale,
+                    gemm_ms=self._cur.gemm_ms * scale,
+                    other_ms=max(0.0, tot_ms - ssd_ms),
+                    vram_hits=recent[-1].vram_hits,
+                    ram_hits=recent[-1].ram_hits,
+                    ssd_reads=recent[-1].ssd_reads,
+                    ssd_bytes=ssd_b,
+                )
+        return None
 
     def simulate(self) -> list[SimulationPoint]:
         snap = self.latest()
@@ -112,6 +201,52 @@ class EntroPackTelemetry:
             vram_free_bytes=self.vram_free_bytes,
             supports_int8_tc=self.supports_int8_tc,
             ping_pong_enabled=self.ping_pong_enabled,
+        )
+
+    def build_live_payload(self, *, phase: str, layer_idx: int, step_idx: int) -> dict[str, Any]:
+        snap = self.latest()
+        sims = self.simulate()
+        ssd_mb_s = 0.0
+        if snap is not None and snap.ssd_ms > 1.0 and snap.ssd_bytes > 0:
+            ssd_mb_s = (snap.ssd_bytes / 1e6) / (snap.ssd_ms / 1000.0)
+        best = max(sims[1:], key=lambda p: p.speedup_vs_current, default=None) if len(sims) > 1 else None
+        tip = ""
+        if snap is not None and snap.total_ms > 0:
+            ssd_pct = snap.ssd_ms / snap.total_ms * 100.0
+            if ssd_pct >= 45.0:
+                tip = f"SSD-bound ({ssd_pct:.0f}%): RAM cache or REAP 50% unlocks the biggest jump ({best.speedup_vs_current:.1f}x)." if best else f"SSD-bound ({ssd_pct:.0f}%)"
+            elif self.supports_int8_tc:
+                tip = "GPU/decode-bound: INT8+ConvRot-256 v2 (sm_80+ Tensor Cores) is the top next speedup."
+            else:
+                tip = "Balanced run: keep VRAM compressed cache enabled to maximize hits."
+        return {
+            "phase": phase,
+            "step_idx": step_idx,
+            "total_steps": self.total_steps,
+            "layer_idx": layer_idx,
+            "total_layers": self.total_layers,
+            "device_name": self.device_name,
+            "target_bpp": self.target_bpp,
+            "ping_pong": self.ping_pong_enabled,
+            "supports_int8_tc": self.supports_int8_tc,
+            "supports_fp8_tc": self.supports_fp8_tc,
+            "ssd_mb_s": round(ssd_mb_s, 1),
+            "moe_total_gb": round(self.moe_total_bytes / (1024**3), 1),
+            "ram_avail_gb": round(self.ram_available_bytes / (1024**3), 1),
+            "vram_free_gb": round(self.vram_free_bytes / (1024**3), 1),
+            "tip": tip,
+            "latest": asdict(snap) if snap is not None else None,
+            "layers": [asdict(x) for x in self.layers[-40:]],
+            "steps": [asdict(s) for s in self.steps[-16:]],
+            "sims": [asdict(p) for p in sims],
+        }
+
+    def emit_live(self, *, phase: str, layer_idx: int, step_idx: int) -> None:
+        if not self.enabled:
+            return
+        _emit_comfy_event(
+            "magi2.entropack.telemetry",
+            self.build_live_payload(phase=phase, layer_idx=layer_idx, step_idx=step_idx),
         )
 
     def format_report(self, save_svg_path: str | Path | None = None) -> str:
@@ -156,9 +291,8 @@ def simulate_speedups(
             note=note,
         )
 
-    pts: list[SimulationPoint] = [_pt("Current (measured)", cur_s, f"SSD={ssd_s:.1f}s H2D={h2d_s:.1f}s dec={dec_s:.1f}s")]
+    pts: list[SimulationPoint] = [_pt("Current (live)", cur_s, f"SSD={ssd_s:.1f}s H2D={h2d_s:.1f}s dec={dec_s:.1f}s")]
 
-    # 1. Ping-pong overlap (H2D || decode)
     if not ping_pong_enabled and (h2d_s > 0.0 and dec_s > 0.0):
         pp_io = max(h2d_s, dec_s)
         pts.append(_pt("+ Ping-Pong H2D||dec", ssd_s + pp_io + gemm_s + other_s, "copy_stream overlap"))
@@ -166,14 +300,12 @@ def simulate_speedups(
     else:
         base_io = max(h2d_s, dec_s) if ping_pong_enabled else (h2d_s + dec_s)
 
-    # 2. Faster parallel SSD / NVMe (if currently < 3.5 GB/s)
     if ssd_s > 0.2 and snap.ssd_bytes > 0:
         cur_mb_s = (snap.ssd_bytes / 1e6) / max(1e-6, ssd_s)
         if cur_mb_s < 3500.0:
             ssd_fast = ssd_s * (cur_mb_s / 4600.0)
             pts.append(_pt("+ Parallel SSD (~4.6GB/s)", ssd_fast + base_io + gemm_s + other_s, f"from {cur_mb_s:.0f} MB/s"))
 
-    # 3. Compressed VRAM cache (free VRAM minus 6 GiB activation headroom)
     if moe_total_bytes > 0 and vram_free_bytes > 8 * 1024**3:
         usable_v = max(0, vram_free_bytes - 6 * 1024**3)
         frac_v = min(0.95, usable_v / float(moe_total_bytes))
@@ -185,20 +317,18 @@ def simulate_speedups(
             )
         )
 
-    # 4. Full RAM cache (zero SSD reads)
     if ssd_s > 0.2:
         need_gb = moe_total_bytes / (1024**3) if moe_total_bytes > 0 else 0.0
         note = f"needs ~{need_gb:.0f}G RAM" if need_gb > 0 else "0ms SSD"
         pts.append(_pt("+ 100% RAM cache", base_io + gemm_s + other_s, note))
 
-    # 5. INT8+ConvRot-256 v2 (measured ~2.39x on decode+GEMM on sm_80+)
-    if supports_int8_tc and (dec_s + gemm_s) > 0.1:
-        i8_dg = (dec_s + gemm_s) / 2.2
-        pts.append(_pt("+ INT8+ConvRot v2", ssd_s + max(h2d_s, i8_dg) + other_s, "sm_80+ Tensor Cores"))
+    if supports_int8_tc and (dec_s + gemm_s + other_s) > 0.1:
+        est_dg = dec_s + gemm_s if (dec_s + gemm_s) > 0.05 else other_s * 0.6
+        i8_gain = est_dg - est_dg / 2.2
+        pts.append(_pt("+ INT8+ConvRot v2", max(0.05, cur_s - i8_gain), "sm_80+ Tensor Cores"))
         if ssd_s > 0.2:
-            pts.append(_pt("+ RAM + INT8 v2", max(h2d_s, i8_dg) + other_s, "best non-pruned"))
+            pts.append(_pt("+ RAM + INT8 v2", max(0.05, base_io + gemm_s + other_s - i8_gain), "best non-pruned"))
 
-    # 6. Lower bpp tier (e.g. -> 2.3b or -> 2.0b)
     if target_bpp > 2.4:
         ratio = 2.3 / target_bpp
         pts.append(_pt("Tier -> 2.3b", (ssd_s + base_io) * ratio + gemm_s + other_s, f"size x{ratio:.2f}"))
@@ -206,7 +336,6 @@ def simulate_speedups(
         ratio = 2.0 / target_bpp
         pts.append(_pt("Tier -> 2.0b", (ssd_s + base_io) * ratio + gemm_s + other_s, f"size x{ratio:.2f}"))
 
-    # 7. REAP 50% pruning (halves MoE bytes + routed work)
     reap_s = (ssd_s + base_io + gemm_s) * 0.5 + other_s
     pts.append(_pt("+ REAP 50% prune", reap_s, "fits smaller RAM"))
 
