@@ -1200,27 +1200,45 @@ def sample_latents(
         if progress_cb is not None:
             progress_cb(ticks[0], eff_steps * total_layers)
 
-    wrapper = StreamingMagi2Wrapper(
-        model,
-        model_path,
-        device=device,
-        ram_cache_gb=swap.ram_cache_gb,
-        vram_cache_gb=vram_cache_gb,
-        top_k_override=int(top_k),
-        experts_per_batch=epb,
-        token_chunk=tchunk,
-        prefetch=swap.prefetch,
-        fast_grouped_mm=swap.fast_grouped_mm,
-        interrupt_cb=check_interrupted,
-        layer_progress_cb=_on_layer,
-        direct_io=swap.direct_io,
-        cache_mode=cache_mode,
-        total_steps=eff_steps,
-        batch_size=batch_n,
-        loras=loras,
-        progressive_experts_dir=model_bundle.get("progressive_experts_dir"),
-        progressive_bpw=model_bundle.get("progressive_bpw", "Off"),
-    )
+    from .entropack_ops import EntroPackMagi2Wrapper, is_entropack_dir
+
+    if is_entropack_dir(model_path):
+        wrapper = EntroPackMagi2Wrapper(
+            model,
+            model_path,
+            device=device,
+            ram_cache_gb=swap.ram_cache_gb,
+            vram_cache_gb=vram_cache_gb,
+            top_k_override=int(top_k),
+            experts_per_batch=epb,
+            token_chunk=tchunk,
+            interrupt_cb=check_interrupted,
+            layer_progress_cb=_on_layer,
+            total_steps=eff_steps,
+            loras=loras,
+        )
+    else:
+        wrapper = StreamingMagi2Wrapper(
+            model,
+            model_path,
+            device=device,
+            ram_cache_gb=swap.ram_cache_gb,
+            vram_cache_gb=vram_cache_gb,
+            top_k_override=int(top_k),
+            experts_per_batch=epb,
+            token_chunk=tchunk,
+            prefetch=swap.prefetch,
+            fast_grouped_mm=swap.fast_grouped_mm,
+            interrupt_cb=check_interrupted,
+            layer_progress_cb=_on_layer,
+            direct_io=swap.direct_io,
+            cache_mode=cache_mode,
+            total_steps=eff_steps,
+            batch_size=batch_n,
+            loras=loras,
+            progressive_experts_dir=model_bundle.get("progressive_experts_dir"),
+            progressive_bpw=model_bundle.get("progressive_bpw", "Off"),
+        )
 
     step_counter = [0]
     step_t0 = [time.time()]

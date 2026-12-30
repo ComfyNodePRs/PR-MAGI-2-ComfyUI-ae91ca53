@@ -229,3 +229,223 @@ class EntroPackSlabReader:
                 del w_gu, w_dn, slab_in, slab_out
 
         return out
+
+
+class EntroPackMagi2Wrapper:
+    """Drop-in ``StreamingMagi2Wrapper`` replacement for ``magi2_entropack_v1`` folders.
+
+    Leaves ``w4a8_ops.py`` completely untouched so QTIP/W4A8/Ternary paths stay unchanged.
+    """
+
+    def __init__(
+        self,
+        model: torch.nn.Module,
+        model_dir: str | Path,
+        device: torch.device,
+        ram_cache_gb: float = 0.0,
+        vram_cache_gb: float = 0.0,
+        top_k_override: int | None = None,
+        experts_per_batch: int = 64,
+        token_chunk: int = 1024,
+        interrupt_cb=None,
+        layer_progress_cb=None,
+        total_steps: int = 16,
+        loras: list[dict] | None = None,
+        **_ignored,
+    ) -> None:
+        self.model = model
+        self.device = torch.device(device)
+        self.ram_cache_bytes = int(max(0.0, ram_cache_gb) * (1024**3))
+        self.vram_cache_bytes = int(max(0.0, vram_cache_gb) * (1024**3))
+        self.top_k_override = top_k_override
+        self.experts_per_batch = max(8, int(experts_per_batch))
+        self.token_chunk = max(256, int(token_chunk))
+        self.interrupt_cb = interrupt_cb
+        self.layer_progress_cb = layer_progress_cb
+        self.total_steps = max(1, int(total_steps))
+        self._step_idx = 0
+        self._ram_reserve_bytes = int(8.0 * (1024**3))
+
+        self.reader = EntroPackSlabReader(
+            model_dir=model_dir,
+            device=self.device,
+            ram_cache_bytes=self.ram_cache_bytes,
+            pin_memory=(self.device.type == "cuda"),
+        )
+        print(
+            f"[MAGI2-EntroPack] Loaded index: target_bpp={self.reader.target_bpp}, "
+            f"non_moe_bpp={self.reader.non_moe_bpp}, chunk_experts={self.reader.chunk_experts}, "
+            f"ram_cache={self.ram_cache_bytes / (1024**3):.1f} GiB",
+            flush=True,
+        )
+
+        # Group logical keys per layer (strip `.ep_slab_XXX` suffixes)
+        self._layer_logical: dict[int, list[str]] = {}
+        seen_logical: set[str] = set()
+        self._adapters: list[str] = []
+        for raw_key in self.reader.weight_map:
+            logical = raw_key.split(".ep_slab_", 1)[0]
+            if logical in seen_logical:
+                continue
+            seen_logical.add(logical)
+            if logical.startswith("block.layers."):
+                li = int(logical.split(".")[2])
+                self._layer_logical.setdefault(li, []).append(logical)
+            elif logical.startswith(("pre_adapter.", "post_adapter.")):
+                self._adapters.append(logical)
+
+        self._lora_map: dict[str, list[tuple[Tensor, Tensor, float]]] = {}
+        if loras:
+            from .lora import load_lora_entries
+
+            self._lora_map = load_lora_entries(loras)
+
+        for key in self._adapters:
+            self._set_param(self.model, key, self.reader.load_param(key, self.device))
+        self.model.pre_adapter.rope.to_empty(device=self.device)
+        self.model.reset_buffers()
+
+        self._orig_linear_forwards: dict[tuple[int, str], Any] = {}
+        self._install_wrappers()
+
+    @staticmethod
+    def _set_param(root: torch.nn.Module, dotted: str, tensor: Tensor) -> None:
+        parts = dotted.split(".")
+        mod = root
+        for p in parts[:-1]:
+            mod = getattr(mod, p)
+        attr = parts[-1]
+        if attr in mod._buffers:
+            mod._buffers[attr] = tensor
+        else:
+            mod._parameters[attr] = torch.nn.Parameter(tensor, requires_grad=False)
+
+    @staticmethod
+    def _meta_param(root: torch.nn.Module, dotted: str) -> None:
+        parts = dotted.split(".")
+        mod = root
+        for p in parts[:-1]:
+            mod = getattr(mod, p)
+        attr = parts[-1]
+        cur = mod._buffers.get(attr) if attr in mod._buffers else mod._parameters.get(attr)
+        if cur is None or cur.device.type == "meta":
+            return
+        empty = torch.empty(cur.shape, dtype=cur.dtype, device="meta")
+        if attr in mod._buffers:
+            mod._buffers[attr] = empty
+        else:
+            mod._parameters[attr] = torch.nn.Parameter(empty, requires_grad=False)
+
+    def _load_layer(self, li: int) -> None:
+        layer = self.model.block.layers[li]
+        from .lora import apply_lora_delta
+        from .native.transformer import swiglu7
+
+        for logical in self._layer_logical.get(li, ()):
+            if logical.endswith((".moe_mlp.W_gate_up", ".moe_mlp.W_down")):
+                continue
+            local_key = logical.split(f"block.layers.{li}.", 1)[1]
+            t = self.reader.load_param(logical, self.device)
+            self._set_param(layer, local_key, t)
+
+            if self._lora_map and logical.endswith(".weight"):
+                prefix = logical.removesuffix(".weight")
+                if prefix in self._lora_map:
+                    lprefix = local_key.removesuffix(".weight")
+                    mod = layer.get_submodule(lprefix)
+                    fk = (li, lprefix)
+                    if fk not in self._orig_linear_forwards:
+                        self._orig_linear_forwards[fk] = mod.forward
+                    base_fn = self._orig_linear_forwards[fk]
+                    adps = [(a.to(self.device), b.to(self.device), sc) for a, b, sc in self._lora_map[prefix]]
+
+                    def _make_lora(m, fn, ad):
+                        def _fwd(x: Tensor, sizes: list[int] | None = None) -> Tensor:
+                            out = fn(x, sizes) if m.num_modality > 1 else fn(x)
+                            return apply_lora_delta(out, x, sizes, m.num_modality, ad)
+
+                        return _fwd
+
+                    mod.forward = _make_lora(mod, base_fn, adps)
+
+        if hasattr(layer.mlp, "moe_mlp"):
+            moe = layer.mlp.moe_mlp
+            if self.top_k_override is not None:
+                moe.top_k = max(1, min(int(self.top_k_override), moe.num_experts))
+            reader = self.reader
+
+            def _ep_experts(x: Tensor, probs: Tensor, ids: Tensor) -> Tensor:
+                lH = x.shape[1]
+                active_heads = [h for h in range(lH) if moe.head_start + h < moe.num_heads]
+                if not active_heads:
+                    return torch.zeros_like(x)
+                x_heads = [x[:, h].contiguous() for h in active_heads]
+                return reader.run_layer_experts(
+                    li=li,
+                    x_heads=x_heads,
+                    probs=probs,
+                    ids=ids,
+                    active_heads=active_heads,
+                    head_start=moe.head_start,
+                    num_experts=moe.num_experts,
+                    top_k=moe.top_k,
+                    swiglu_fn=swiglu7,
+                    d_expert=moe.d_expert,
+                ).to(x.dtype)
+
+            moe._experts = _ep_experts
+
+    def _unload_layer(self, li: int) -> None:
+        layer = self.model.block.layers[li]
+        for logical in self._layer_logical.get(li, ()):
+            if logical.endswith((".moe_mlp.W_gate_up", ".moe_mlp.W_down")):
+                continue
+            local_key = logical.split(f"block.layers.{li}.", 1)[1]
+            self._meta_param(layer, local_key)
+        for (idx, lprefix), fn in list(self._orig_linear_forwards.items()):
+            if idx == li:
+                layer.get_submodule(lprefix).forward = fn
+                del self._orig_linear_forwards[(idx, lprefix)]
+
+    def _install_wrappers(self) -> None:
+        total = len(self.model.block.layers)
+        for i, layer in enumerate(self.model.block.layers):
+            orig_fwd = layer.forward
+
+            def _make(idx: int, fn):
+                def _wrapped(*args, **kwargs):
+                    if self.interrupt_cb is not None:
+                        self.interrupt_cb()
+                    self._load_layer(idx)
+                    try:
+                        res = fn(*args, **kwargs)
+                    finally:
+                        self._unload_layer(idx)
+                    if self.layer_progress_cb is not None:
+                        self.layer_progress_cb(idx + 1, total)
+                    return res
+
+                return _wrapped
+
+            layer.forward = _make(i, orig_fwd)
+
+    def set_vram_cache_gb(self, gb: float) -> None:
+        self.vram_cache_bytes = int(max(0.0, gb) * (1024**3))
+
+    def free_card(self) -> None:
+        self.vram_cache_bytes = 0
+        if self.device.type == "cuda":
+            torch.cuda.empty_cache()
+
+    def keep_ram_free(self, extra_bytes: int) -> None:
+        self._ram_reserve_bytes += int(extra_bytes)
+        self.ram_cache_bytes = max(0, self.ram_cache_bytes - int(extra_bytes))
+        self.reader.ram_cache_bytes = self.ram_cache_bytes
+
+    def set_part_sizes(self, experts: int, tokens: int) -> None:
+        self.experts_per_batch = max(8, int(experts))
+        self.token_chunk = max(256, int(tokens))
+
+    def close(self) -> None:
+        self._lora_map.clear()
+        self.reader.close()
