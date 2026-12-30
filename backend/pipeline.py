@@ -1097,13 +1097,15 @@ def sample_latents(
     film_cb: Callable | None = None,
     plan_cb: Callable | None = None,
     local_seconds: tuple[float, float, int] | None = None,
+    small_steps: tuple[int, float] | None = None,
 ) -> dict:
     """Run joint video + stereo audio denoising with layer-streamed W4A8 MAGI-2.
 
     ``guide_audio``: result of ``encode_guide_audio``; its latents stay clean, so the video follows that sound.
     ``film_cb(step, video_x0)``: called after every step with the clip as it looks so far, [C, T, H, W].
     ``plan_cb(dict)``: called once before the first step with the memory settings of this run.
-    ``local_seconds``: (window, start of the video, steps with full attention first), see ``local_attention``."""
+    ``local_seconds``: (window, start of the video, steps with full attention first), see ``local_attention``.
+    ``small_steps``: (number of first steps, scale) to begin at a smaller size, see ``small_start``."""
     code_dir: Path = model_bundle["code_dir"]
     ensure_magi2_imports(code_dir)
     from .native.config import load_config
@@ -1227,7 +1229,7 @@ def sample_latents(
 
     from .attention import local_parts
 
-    local = None
+    local, small_count = None, 0
     step_counter = [0]
     step_t0 = [time.time()]
     run_model = [model.forward]
@@ -1258,7 +1260,7 @@ def sample_latents(
         check_interrupted()
         t_s = time.time()
         if local is not None:  # the first steps decide what is in the picture: there the whole video has to agree
-            local_parts.set(None if step_counter[0] < local_seconds[2] else local)
+            local_parts.set(None if step_counter[0] < max(local_seconds[2], small_count) else local)
         out = None
         while out is None:
             try:
@@ -1308,6 +1310,17 @@ def sample_latents(
         for t in prompt_texts
     ]
     clip_seqs = [seqs_unique[u] for u in clip_prompt_idx]
+    small_seq = None
+    if small_steps is not None and small_steps[0] > 0 and small_steps[1] < 1:
+        if not use_official_euler or batch_n > 1:
+            raise ValueError("Small Start works with sampler_name euler, scheduler magi2_shifted, the default shifts, one prompt and batch_size 1.")
+        from . import small_start
+
+        small_count, save_resume_checkpoint = min(int(small_steps[0]), eff_steps - 1), False
+        small_seq = Sequence(
+            ec.data_proxy_config, grid=small_start.small_grid(grid, float(small_steps[1])), fps=float(fps), stride=ec.vae_stride[0],
+            audio_len=A, text=prompt_texts[0].to(device), refs=refs_obj, device=device)
+        print(f"[MAGI2-W4A8] Small start: {small_count} step(s) at {small_seq.grid[2] * ec.vae_stride[2]}x{small_seq.grid[1] * ec.vae_stride[1]}", flush=True)
     seq_lens = [s.valid for s in seqs_unique]
     tok_desc = str(seq_lens[0]) if len(set(seq_lens)) == 1 else f"{min(seq_lens)}-{max(seq_lens)} (var)"
     print(f"[MAGI2-W4A8] Denoising {tok_desc} tokens (batch={batch_n}, prompts={len(seqs_unique)}) ...", flush=True)
@@ -1401,10 +1414,17 @@ def sample_latents(
             ff_dev = None if first_frame is None else first_frame.to(device)
 
             def _hold_single(x: torch.Tensor) -> torch.Tensor:
-                return x if ff_dev is None else torch.cat([ff_dev.to(x), x[:, 1:]], dim=1)
+                if ff_dev is None:
+                    return x
+                first = ff_dev if small_seq is None else small_start.resize(ff_dev, *x.shape[-2:])
+                return torch.cat([first.to(x), x[:, 1:]], dim=1)
 
             video_lat = sample_noise((1, ec.z_dim, *grid), seed=int(seed), stream="base_video", device=device)[0]
             audio_lat = sample_noise((1, A, 64), seed=int(seed), stream="base_audio", device=device)[0]
+            full_noise = None
+            if small_seq is not None:
+                full_noise = video_lat
+                video_lat = sample_noise((1, ec.z_dim, *small_seq.grid), seed=int(seed), stream="base_video", device=device)[0]
             start_step = 0
             if ckpt_path is not None:
                 loaded = _load_step_checkpoint(ckpt_path, eff_steps, 1, tuple(video_lat.shape), tuple(audio_lat.shape))
@@ -1424,7 +1444,7 @@ def sample_latents(
                 video_t = video_ts[i].repeat(T)
                 if ff_dev is not None:
                     video_t[0] = 0
-                v_video, v_audio = clip_seqs[0].forward(model, video_lat, video_t, audio_lat, audio_t=_audio_time(audio_ts[i]))
+                v_video, v_audio = (small_seq if i < small_count else clip_seqs[0]).forward(model, video_lat, video_t, audio_lat, audio_t=_audio_time(audio_ts[i]))
                 if film_cb is not None:
                     _film(i + 1, _hold_single(video_lat - v_video * video_ts[i].to(video_lat.device)))
                 if int(preview_step) > 0 and (
@@ -1438,7 +1458,13 @@ def sample_latents(
                         print(f"[MAGI2-W4A8] Preview rendered at step {i + 1:02d}/{eff_steps:02d}", flush=True)
                     except Exception as exc:
                         print(f"[MAGI2-W4A8] Preview failed at step {i + 1:02d} (non-fatal): {exc}", flush=True)
-                video_lat = _hold_single(video_lat - v_video * (video_ts[i] - video_ts[i + 1]).to(video_lat.device))
+                if i + 1 == small_count:
+                    clean = _hold_single(video_lat - v_video * video_ts[i].to(video_lat.device))
+                    video_lat = small_start.enlarge(clean, full_noise, float(video_ts[i + 1]))
+                    full_noise = clean = None
+                else:
+                    video_lat = video_lat - v_video * (video_ts[i] - video_ts[i + 1]).to(video_lat.device)
+                video_lat = _hold_single(video_lat)
                 audio_lat = _hold_audio(audio_lat - v_audio * (audio_ts[i] - audio_ts[i + 1]).to(audio_lat.device))
                 print(f"[magi2] step {i + 1}/{eff_steps}", flush=True)
                 if ckpt_path is not None:

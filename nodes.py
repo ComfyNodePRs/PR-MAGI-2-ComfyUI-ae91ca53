@@ -1326,6 +1326,7 @@ class MAGI2Sampler:
                 preview_step=int(preview_step),
                 spark_keep_percent=float(spark_keep_percent),
                 local_seconds=latent_image.get("local_seconds"),
+                small_steps=latent_image.get("small_steps"),
             )
         except torch.cuda.OutOfMemoryError as exc:
             from .backend.pipeline import longest_seconds
@@ -1343,7 +1344,7 @@ class MAGI2Sampler:
             ) from exc
         elapsed = time.time() - t0
         clips = int(out.get("batch_size", batch_size))
-        if sampler is None and sigmas is None and ref_latents is None and not save_resume_checkpoint and not latent_image.get("local_seconds"):
+        if sampler is None and sigmas is None and ref_latents is None and not save_resume_checkpoint and not latent_image.get("local_seconds") and not latent_image.get("small_steps"):
             times.record(
                 os.path.basename(str(model["model_path"])), str(speed_mode),
                 times.tokens(width, height, seconds, fps), clips, int(steps), elapsed, str(attention_backend),
@@ -1478,6 +1479,30 @@ class MAGI2LongVideo:
         return ({**latent, "seconds": float(seconds), "local_seconds": (float(window_seconds), float(start_seconds), int(whole_steps))},)
 
 
+class MAGI2SmallStart:
+    CATEGORY = "MAGI-2"
+    RETURN_TYPES = ("MAGI2_LATENT",)
+    RETURN_NAMES = ("latent",)
+    FUNCTION = "apply"
+    DESCRIPTION = (
+        "Experimental. For large videos: the first steps run at a smaller size, where the scene is decided, and the others "
+        "in full size. Faster, and fewer half-transparent doubles in long videos. Put it between Empty Latent and Sampler."
+    )
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "latent": ("MAGI2_LATENT",),
+                "small_steps": ("INT", {"default": 2, "min": 0, "max": 50, "tooltip": "How many of the first steps run at the smaller size. 0 = off."}),
+                "scale": ("FLOAT", {"default": 0.5, "min": 0.25, "max": 1.0, "step": 0.05, "tooltip": "Size of the first steps. 0.5 = half the width and height."}),
+            },
+        }
+
+    def apply(self, latent, small_steps, scale):
+        return ({**latent, "small_steps": (int(small_steps), float(scale))},)
+
+
 class MAGI2HardwareAdvisor:
     CATEGORY = "MAGI-2"
     RETURN_TYPES = ("MAGI2_SWAP", "STRING", "INT", "FLOAT", "FLOAT")
@@ -1584,6 +1609,7 @@ _REGISTRY = [
     (MAGI2W4A8DecodeBatch, "MAGI-2 · Decode Batch (All Clips)"),
     (MAGI2LoadSavedClip, "MAGI-2 · Load Saved Clip"),
     (MAGI2LongVideo, "MAGI-2 · Long Video (Experimental)"),
+    (MAGI2SmallStart, "MAGI-2 · Small Start (Experimental)"),
     # Legacy V1 nodes kept for 100% backward compatibility with saved workflows
     (MAGI2W4A8BlockSwap, "MAGI-2 · Memory & Swap (Legacy)"),
     (MAGI2W4A8ModelLoader, "MAGI-2 · Load Model (Legacy)"),
