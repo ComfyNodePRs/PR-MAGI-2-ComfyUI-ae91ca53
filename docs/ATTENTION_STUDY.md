@@ -179,6 +179,10 @@ One 30-second video (bike, 720x512), 20% with gates over the whole video: 338 s 
 | More budget for the early layers | No better than the gates, see above |
 | Summaries in several sizes (64, 16 and 4 tokens) | About the same error for the same cost as one size |
 
+## Similar with EntroPack
+
+One video at 896×512, 65 frames, 8 steps, EntroPack mix 160 GB, RTX 5090: the exact steps take 23 s and the four `Similar` steps about 19 s. At this size the weights and the experts take most of the time, so a faster attention helps less than in long videos.
+
 ## Next
 
 - 30-second videos of two more scenes.

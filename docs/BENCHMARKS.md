@@ -40,6 +40,26 @@ Measured with QTIP 2-bit on an RTX 5090 (32 GB) with 80 GB RAM, 16 steps, `Off (
 | `448×256`, 12.5 fps, 30 s | `8` | `~42 s` | `11.8 min` |
 | `640×352`, 12.5 fps, 30 s | `3` | `~70 s` | `19.5 min` |
 
+## EntroPack and QTIP on the same scenes
+
+RTX 5090, 896×512, 65 frames at 12.5 fps (30,849 tokens), 8 steps, v3 LoRA, exact attention, no refiner. Four scenes, one seed each.
+
+| Model | First video (reads the disk) | Next videos, `keep_in_ram` | Step | Peak RAM |
+| --- | ---: | ---: | ---: | ---: |
+| EntroPack mix, 128 GiB | 357 s | 196–199 s | ~23 s | 145 GB |
+| EntroPack 2.3b, 139 GiB | 386 s | 197–200 s | ~23 s | 158 GB |
+| EntroPack mix, 160 GB | 398 s | 225 s, with an older version whose steps took ~26 s | 23–26 s | 176 GB |
+
+QTIP 2-bit took 199–223 s for a video, about 19.6 s per step and about 108 GB of RAM, without `keep_in_ram` and on another RTX 5090 PC.
+
+**Picture**, judged by eye from three still frames per video: each EntroPack version was better than QTIP in three scenes (cyclist, face, neon sign) and equal in one (hands on a guitar). In the face scene the difference is small. QTIP wrote the text of the sign twice. Four videos are too few for a final verdict.
+
+### Refiner
+
+| Input | Output | Processing | Loading | Peak VRAM |
+| --- | --- | ---: | ---: | ---: |
+| 896×512, 65 frames, 12.5 fps | 1920×1088, 130 frames, 25 fps (269,280 tokens) | 33 s | 23–34 s | 10.6 GiB |
+
 ## Verified Benchmarks (`640×352 @ 12.5 fps`, `5.0s` → `65 frames / 5.20s`, `top_k=8`)
 
 | Profile / Run | Time | Peak VRAM | Host RAM (RSS / Peak) | Notes |
