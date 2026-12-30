@@ -839,7 +839,7 @@ class EntroPackSlabReader:
 
                 slab_tok_total = int(slab_toks.numel())
                 # Bound per-slab activation peak on long videos (115k-343k tokens) so gu/hid never blow up VRAM.
-                _max_slab_toks = 32768
+                _max_slab_toks = 131072  # 1 GB; smaller parts cost 10 % at 30,000 tokens
                 if self._grouped_mm is not None and self._build_tile_table is not None:
                     if slab_tok_total <= _max_slab_toks:
                         slab_in = xh.index_select(0, slab_toks)
