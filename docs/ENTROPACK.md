@@ -56,7 +56,7 @@ Each `.safetensors` shard stores:
 
 ```bash
 # PyTorch built for CUDA 12.x (e.g. cu128):
-pip install "numpy>=1.23" "dahuffman>=0.4" "cupy-cuda12x>=14"
+pip install "numpy>=1.23" "dahuffman>=0.4" "cupy-cuda12x<14"
 pip install --no-deps entropack
 
 # PyTorch built for CUDA 13.x:
@@ -65,20 +65,45 @@ pip install --no-deps entropack
 ```
 
 > Using `--no-deps` on `entropack` prevents `pip` from accidentally upgrading `torch` past your host CUDA driver version.
+> - **`cuda-bindings >= 13` compatibility:** pin `cupy-cuda12x<14` (`13.6.0`) to avoid the `cudaMemAdvise` ABI mismatch with `cupy-cuda12x 14.3.0`.
+> - **`torch < 2.10` compatibility:** handled automatically by `_patch_entropack_device_caps()` in `backend/entropack_ops.py`.
+> - **Dual CUDA 12 + 13 toolkits:** export `CUDA_PATH=/usr/local/cuda-12.8` so NVRTC picks CUDA 12 headers instead of CUDA 13's `cuda_fp8.hpp`.
 
 ---
 
-## Backend & Kernel Optimization Roadmap
+## Real RTX 5090 Measurements & Metric Scope
 
-[`backend/entropack_ops.py`](../backend/entropack_ops.py) currently implements `EntroPackSlabReader` (single-slab H2D, pinned-RAM LRU cache, skips zero-token slabs). Planned speedups after real video validation:
+Measured locally on **RTX 5090 (32 GB, PCIe Gen5)** against real uploaded shard `model-00012-of-00041.safetensors` (Layer 10, `4` slabs = `256` experts):
 
-1. **Direct `INT8` decode + `INT8` Tensor Cores** — `e8_store8` in `lattice_rans.cu` is already templated; prototype via `CompressedINT8Linear(use_convrot=True, convrot_groupsize=256)` to halve GPU decode write traffic/slab VRAM and unlock `sm_80+` `int8_gemm` (RTX 30/40/50/A6000).
-2. **Grouped slab GEMM + fused `swiglu7`** — replace the per-expert Python loop inside each 64-expert slab with 2 grouped launches.
-3. **Triple-buffered ping-pong streaming** — plug into `backend/head_stream.py` to overlap `H2D(slab s+1)` with `decode + GEMM(slab s)`.
-4. **Active-expert tile skipping** — pass an `active_mask` / per-expert tile offset table into `e8_decode_vector_packed32` to skip empty experts (`-20%` to `-40%` decode work).
-5. **Fused decode-to-shared-memory `mma.sync`** — eliminate global VRAM round-trips for decoded slabs (biggest win on 8–12 GB GPUs).
-6. **Optional `REAP` pruning + `EntroPack` (`~85–120 GB`)** — prune functionally dead video experts (calibrated separately across video, audio, and text modalities!) while keeping active experts at `2.3b–3.0b`.
-7. **Unified single-file releases & `LatentFlow` integration** — planned after real video tests pass.
+| Tier | Cold SSD (`safe_open` / `readinto 8 thr`) | Warm RAM Cache | H2D PCIe Gen5 | rANS Decode | `H2D+dec` (463.9B, 100% active) | Ping-pong `max(H2D, dec)` |
+|---|---:|---:|---:|---:|---:|---:|
+| **`2.3b`** | `722 MB/s` (`safe_open`) | `0.01 ms` | `4.62 ms` (**`50.4 GB/s`**) | `3.40 ms` (**`473 GB/s` BF16**) | **`4.62s/step`** | **`2.66s/step`** |
+| **`3.4b`** | `1055 MB/s` → **`4643 MB/s`** (`readinto 8 thr`) | `0.01 ms` | `6.62 ms` (**`52.0 GB/s`**) | `5.34 ms` (**`301 GB/s` BF16**) | **`6.89s/step`** | **`3.81s/step`** |
+
+> **Scope note (weight-bound vs token-bound):** SSD read, H2D PCIe, and rANS decode depend **only** on the size of the `463.9B` MoE weights (`O(weights)`, **not** `480p`/`720p` or `5s`/`10s`). Full end-to-end video render time also adds **Attention (`Similar`/QKV/RoPE)**, **MoE `SwiGLU+GEMM` (`tokens × top-8`)**, **Text Encoder**, and **VAEs** — those will be benchmarked on full videos after upload completes.
+
+### `CompressedINT8Linear(use_convrot=True, convrot_groupsize=256)` on RTX 5090
+- **`2.3b` `W_gate_up_64E`:** BF16 `2.28 ms` (`cos=0.96975`) → **`0.95 ms`** (`cos=0.96968`) = **`2.39×` faster** (`+0.06 bpp` for `float32` row scales!).
+- **`3.4b` `W_gate_up_64E`:** BF16 `2.18 ms` (`cos=0.99359`) → **`0.92 ms`** (`cos=0.99351`) = **`2.38×` faster**.
+- Note for future `magi2_entropack_v2`: `entropack` does **not** store `use_convrot` in checkpoints, so record it in `entropack_meta`.
+
+---
+
+## Backend & High-Token Kernel Foundation
+
+- [`backend/entropack_ops.py`](../backend/entropack_ops.py): parallel positional `os.pread` (`io_threads=8`), bounded async slab & next-layer prefetch, skips `pin_memory()` on uncached cold slabs (`+43%`), high-water-mark GPU slab buffer, and `torch<2.10` compat shim.
+- [`backend/entropack_kernels.py`](../backend/entropack_kernels.py):
+  - **`fast_convrot_256`** — exact `O(N)` radix-4 Triton butterfly (`H_4 = 0.5*(J_4 - 2*anti_I_4)`, `num_warps=1`): **`1.40×–2.28×`** faster than BF16 `matmul` (`0.017 ms` @ `8192×512`, `0.074 ms` @ `16384×2048`).
+  - **`fused_convrot256_quant_int8`** — single-pass `ConvRot-256 + per-row INT8 quantize` (`cos = 1.0000000`): **`3.35×`** @ `8192×512` (`0.062 → 0.018 ms`), **`2.28×`** @ `16384×512` (`0.046 → 0.020 ms`).
+  - **`fused_swiglu7_convrot256_quant_int8`** — fused `swiglu7 + ConvRot-256 + INT8 quantize` (`cos = 0.9999999–1.0000000`, zero BF16 intermediates): **`6.25×`** @ `8192` (`0.775 → 0.124 ms`), **`8.39×`** @ `16384` (`1.987 → 0.237 ms`).
+  - **`int8_gemm_large`** — Triton INT8×INT8 Tensor Core GEMM (`max_diff = 0.00000`, Ada/Blackwell tile configs up to `128×256×64` & `128×128×128`).
+
+### Audit Notes from `entropack 0.1.10`
+1. `convrot.py` builds a dense `256×256` matrix and runs `torch.matmul` (`O(N·G²)`).
+2. `quantize_rows` runs 2 passes with fixed `BLOCK_K=1024` (wastes 50% on `W_gate_up` `K=512`).
+3. `_int8_gemm_kernel` caps tiles at `128×128×64`.
+4. `decode_codes` (`compile_ops.py`) is tagged `cudagraph_unsafe`.
+5. No native MoE `Grouped GEMM` yet (planned next alongside `backend/head_stream.py` ping-pong + `active_mask` tile-skipping + optional `REAP` pruning for 64–96 GB RAM PCs).
 
 ---
 
