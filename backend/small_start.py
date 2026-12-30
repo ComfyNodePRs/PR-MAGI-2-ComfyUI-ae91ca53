@@ -3,9 +3,11 @@
 The first steps decide what is in the picture and where. In a large, long video there are so many tokens that few
 steps leave several half-transparent versions of the scene on top of each other. At half the size the model settles on
 one, in a quarter of the time. The estimate of the clean video is then enlarged, gets the noise of the next step in
-full size, and the other steps add the details."""
+its new size, and the other steps add the details."""
 
 from __future__ import annotations
+
+import gc
 
 import torch
 from torch import Tensor
@@ -15,8 +17,18 @@ def small_grid(grid: tuple[int, int, int], scale: float) -> tuple[int, int, int]
     return grid[0], max(1, round(grid[1] * scale)), max(1, round(grid[2] * scale))
 
 
+def grids(grid: tuple[int, int, int], stages: list[tuple[int, float]], steps: int) -> list[tuple[int, int, int]]:
+    """The latent size of every step. A stage (3, 0.5) means: up to step 3 at half the size. Where several stages hold,
+    the smallest counts. The last step always has the full size."""
+    sizes = []
+    for i in range(steps):
+        scales = [scale for count, scale in stages if i < count and scale < 1 and i < steps - 1]
+        sizes.append(small_grid(grid, min(scales)) if scales else tuple(grid))
+    return sizes
+
+
 def resize(latent: Tensor, height: int, width: int) -> Tensor:
-    """[C, T, H, W] to another height and width, every latent frame on its own."""
+    """[C, T, H, W] to another height and width, every frame on its own."""
     if latent.shape[-2:] == (height, width):
         return latent
     frames = latent.float().transpose(0, 1)
@@ -25,6 +37,27 @@ def resize(latent: Tensor, height: int, width: int) -> Tensor:
     return out.transpose(0, 1).to(latent.dtype)
 
 
-def enlarge(clean: Tensor, noise: Tensor, t: float) -> Tensor:
-    """The noisy full-size video at time ``t`` from the clean estimate of the small one."""
-    return resize(clean, *noise.shape[-2:]) * (1.0 - t) + noise * t
+@torch.no_grad()
+def enlarge_picture(clean: Tensor, height: int, width: int, vae_path, stride: int = 16) -> Tensor:
+    """The same through the pictures: decode, enlarge, encode. Values between two latent pixels mean nothing to the
+    model, and enlarging the latent itself leaves small blocks and bright edges."""
+    from .native.vae2_2 import get_vae2_2
+
+    vae = get_vae2_2(str(vae_path), clean.device, weight_dtype=torch.float32)
+    try:
+        small = vae.decode(clean[None].float())[0].cpu()
+        large = torch.empty(small.shape[0], small.shape[1], height * stride, width * stride)
+        for lo in range(0, small.shape[1], 16):
+            large[:, lo:lo + 16] = resize(small[:, lo:lo + 16].to(clean.device), height * stride, width * stride).cpu()
+        del small
+        return vae.encode(large.clamp_(-1, 1)[None].to(clean.device))[0].to(clean.dtype)
+    finally:
+        del vae
+        gc.collect()
+        if clean.is_cuda:
+            torch.cuda.empty_cache()
+
+
+def add_noise(clean: Tensor, noise: Tensor, t: float) -> Tensor:
+    """The noisy video at time ``t``."""
+    return clean * (1.0 - t) + noise * t

@@ -1164,6 +1164,15 @@ class MAGI2Sampler:
     FUNCTION = "sample"
     DESCRIPTION = "Clean MAGI-2 sampler with speed modes. Advanced knobs (shifts, attention backend, custom sampler/sigmas, R2V) stay collapsed."
 
+    @staticmethod
+    def _vae_path():
+        """The Wan 2.2 VAE for Small Start, or None."""
+        names = [n for n in choices_for("vae") if n.endswith(".pth") and "2.2" in n]
+        try:
+            return resolve_asset("vae", names[0]) if names else None
+        except (FileNotFoundError, ValueError):
+            return None
+
     @classmethod
     def INPUT_TYPES(cls):
         return {
@@ -1327,6 +1336,7 @@ class MAGI2Sampler:
                 spark_keep_percent=float(spark_keep_percent),
                 local_seconds=latent_image.get("local_seconds"),
                 small_steps=latent_image.get("small_steps"),
+                vae_path=self._vae_path() if latent_image.get("small_steps") else None,
             )
         except torch.cuda.OutOfMemoryError as exc:
             from .backend.pipeline import longest_seconds
@@ -1391,6 +1401,7 @@ class MAGI2Decode:
                 }),
                 "video_decoder": (["auto", *choices_for("video_decoder")], {
                     "default": "auto", "advanced": True,
+                    "tooltip": "auto takes the small, fast decoder. Wan2.2_VAE.pth is the full one: slower, with cleaner small faces.",
                 }),
                 "audio_decoder": (["auto", *choices_for("audio_decoder")], {
                     "default": "auto", "advanced": True,
@@ -1471,7 +1482,7 @@ class MAGI2LongVideo:
                 "seconds": ("FLOAT", {"default": 20.0, "min": 5.0, "max": 120.0, "step": 0.5, "tooltip": "Length of the whole video. Replaces the seconds of Empty Latent. The model was made for up to 30."}),
                 "window_seconds": ("FLOAT", {"default": 10.0, "min": 1.0, "max": 30.0, "step": 0.5, "tooltip": "How many seconds every part looks at. Less is faster, more keeps people and places more alike."}),
                 "start_seconds": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 5.0, "step": 0.1, "tooltip": "Every part also looks at this much from the start of the video, so that people and places stay the same. 0 = off."}),
-                "whole_steps": ("INT", {"default": 1, "min": 0, "max": 50, "tooltip": "The first steps look at the whole video, because they decide what is in the picture. More steps are safer and slower."}),
+                "whole_steps": ("INT", {"default": 1, "min": 0, "max": 50, "tooltip": "The first steps in full size look at the whole video, because they decide what is in the picture. More steps are safer and slower."}),
             },
         }
 
@@ -1486,7 +1497,8 @@ class MAGI2SmallStart:
     FUNCTION = "apply"
     DESCRIPTION = (
         "Experimental. For large videos: the first steps run at a smaller size, where the scene is decided, and the others "
-        "in full size. Faster, and fewer half-transparent doubles in long videos. Put it between Empty Latent and Sampler."
+        "in full size. Faster, and fewer half-transparent doubles in long videos. Put it between Empty Latent and Sampler. "
+        "Connect two of them for two smaller sizes. Uses Wan2.2_VAE.pth to enlarge the video."
     )
 
     @classmethod
@@ -1500,7 +1512,8 @@ class MAGI2SmallStart:
         }
 
     def apply(self, latent, small_steps, scale):
-        return ({**latent, "small_steps": (int(small_steps), float(scale))},)
+        stages = [*latent.get("small_steps", []), (int(small_steps), float(scale))]
+        return ({**latent, "small_steps": [s for s in stages if s[0] > 0 and s[1] < 1]},)
 
 
 class MAGI2HardwareAdvisor:
