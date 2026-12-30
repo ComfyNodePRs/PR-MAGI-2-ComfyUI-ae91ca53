@@ -409,8 +409,12 @@ class MAGI2W4A8Sampler:
                     "tooltip": "Render a live ComfyUI preview starting at this step (e.g. 5 or 6) and every 2 steps after, so bad seeds can be cancelled early. 0 disables.",
                 }),
                 "spark_keep_percent": ("FLOAT", {
-                    "default": 20.0, "min": 5.0, "max": 95.0, "step": 5.0,
-                    "tooltip": "Only for attention_backend Spark: percent of the video blocks read exactly. Higher is closer to full attention and slower.",
+                    "default": 30.0, "min": 5.0, "max": 95.0, "step": 5.0,
+                    "tooltip": "Percentage of video blocks Spark reads exactly after warmup. Use 30% (default) for a balance of speed and accuracy, or 40% for higher fidelity to full attention at a slower speed.",
+                }),
+                "spark_warmup": (["Flash H8", "Kitchen Attention", "SageAttention"], {
+                    "default": "Flash H8",
+                    "tooltip": "Attention for the first 20% of steps when using Spark. Kitchen Attention uses Comfy Kitchen INT8.",
                 }),
             },
         }
@@ -445,7 +449,8 @@ class MAGI2W4A8Sampler:
         attention_backend="Default",
         save_resume_checkpoint: bool = False,
         preview_step: int = 0,
-        spark_keep_percent: float = 20.0,
+        spark_keep_percent: float = 30.0,
+        spark_warmup: str = "Flash H8",
     ):
         from .backend.pipeline import sample_latents
 
@@ -478,6 +483,7 @@ class MAGI2W4A8Sampler:
                 save_resume_checkpoint=bool(save_resume_checkpoint),
                 preview_step=int(preview_step),
                 spark_keep_percent=float(spark_keep_percent),
+                spark_warmup=spark_warmup,
             ),
         )
 
@@ -1192,10 +1198,15 @@ class MAGI2Sampler:
                     "default": "Default", "advanced": True,
                 }),
                 "spark_keep_percent": ("FLOAT", {
-                    "default": 20.0, "min": 5.0, "max": 95.0, "step": 5.0, "advanced": True,
+                    "default": 30.0, "min": 5.0, "max": 95.0, "step": 5.0, "advanced": True,
+                    "tooltip": "Percentage of video blocks Spark reads exactly after warmup. Use 30% (default) for a balance of speed and accuracy, or 40% for higher fidelity to full attention at a slower speed.",
                 }),
                 "preview_step": ("INT", {"default": 0, "min": 0, "max": 64, "advanced": True}),
                 "save_resume_checkpoint": ("BOOLEAN", {"default": False, "advanced": True}),
+                "spark_warmup": (["Flash H8", "Kitchen Attention", "SageAttention"], {
+                    "default": "Flash H8", "advanced": True,
+                    "tooltip": "Attention for the first 20% of steps when using Spark. Kitchen Attention uses Comfy Kitchen INT8.",
+                }),
                 "sampler": ("SAMPLER", {"advanced": True}),
                 "sigmas": ("SIGMAS", {"advanced": True}),
                 "ref_latents": ("MAGI2_REF_LATENTS", {"advanced": True}),
@@ -1220,13 +1231,14 @@ class MAGI2Sampler:
         video_shift: float = 7.0,
         audio_shift: float = 3.0,
         attention_backend: str = "Default",
-        spark_keep_percent: float = 20.0,
+        spark_keep_percent: float = 30.0,
         preview_step: int = 0,
         save_resume_checkpoint: bool = False,
         sampler=None,
         sigmas=None,
         ref_latents=None,
         unique_id=None,
+        spark_warmup: str = "Flash H8",
     ):
         import time
 
@@ -1325,6 +1337,7 @@ class MAGI2Sampler:
                 save_resume_checkpoint=bool(save_resume_checkpoint),
                 preview_step=int(preview_step),
                 spark_keep_percent=float(spark_keep_percent),
+                spark_warmup=spark_warmup,
             )
         except torch.cuda.OutOfMemoryError as exc:
             from .backend.pipeline import longest_seconds

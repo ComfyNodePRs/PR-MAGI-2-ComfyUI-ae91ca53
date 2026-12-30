@@ -16,7 +16,7 @@ All of them need about 2 GB for this step at that size. Default needed 8.5 GB be
 
 Measured on an RTX 5090 with QTIP-1.5-Mix, on real data of the model: layers 1, 8, 20, 32 and 39 at steps 1 and 3. Spark had up to 25% in the last layer, so the node uses SageAttention or Flash H8 there. At 640×352 with 5 s a layer takes only 13 to 42 ms, so the choice hardly changes the total time.
 
-These numbers compare the attention only. We have not yet compared whole videos side by side in every mode.
+The Spark measurements here used 20% keep without denoising warmup. These numbers compare the attention only. We have not yet compared whole videos side by side in every mode.
 
 SageAttention is not on PyPI in the version you need. Install it from [its repository](https://github.com/thu-ml/SageAttention). It is compiled on your computer.
 
@@ -27,7 +27,11 @@ Restart ComfyUI after you install a package. Default preserves the existing Flas
 - **Flash H8** uses PyTorch CUDA FlashAttention with per-head log-sum-exp correction. It has the accuracy of Default.
 - **SageAttention** uses SageAttention 2 with native grouped queries and log-sum-exp correction.
 - **Sol Sparse** uses Comfy Kitchen Sol with a conservative routing threshold of −4. Each head receives a zero-value key with the learned sink logit. Its block always participates in the exact branch.
-- **Spark** (experimental) uses Comfy Kitchen's [Spark-Attn](https://github.com/zechengtang/Spark-H3) kernels, the ones behind ComfyUI's Model Sparse Attention node. It groups similar video tokens, reads `spark_keep_percent` of the blocks exactly (default 20) and summarizes the rest. Audio and text rows stay exact. The last layer, where Spark's error is highest, runs SageAttention, or Flash H8 if that package is missing. It needs `comfy-kitchen` 0.2.44 or later.
+- **Spark** (experimental) uses Comfy Kitchen's [Spark-Attn](https://github.com/zechengtang/Spark-H3) kernels, the ones behind ComfyUI's Model Sparse Attention node. It groups similar video tokens, reads `spark_keep_percent` of the blocks exactly (default 30%) and summarizes the rest. Audio and text rows stay exact. The last layer, where Spark's error is highest, runs SageAttention, or Flash H8 if that package is missing. It needs `comfy-kitchen` 0.2.44 or later.
+
+For Spark, keep `spark_keep_percent` at **30%** (the default) for a balance of speed and accuracy. Choose **40%** for higher fidelity to full attention if you can afford a slower render.
+
+For the first 20% of steps (rounded up, e.g. 4 of 16), `spark_warmup` runs **Flash H8** by default. You can also choose **Kitchen Attention** (Comfy Kitchen INT8 with the same zero key and value as Spark) or **SageAttention**. All three attend to every key during warmup.
 
 The approximate modes may affect motion and audio. Missing GPU kernels raise an error. Switch back to Default if your installation lacks the requested kernel.
 
