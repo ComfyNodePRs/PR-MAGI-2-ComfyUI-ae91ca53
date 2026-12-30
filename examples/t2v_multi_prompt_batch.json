@@ -5,7 +5,7 @@
     {
       "id": 8,
       "type": "MAGI2HardwareAdvisor",
-      "title": "MAGI-2 · Hardware Advisor",
+      "title": "MAGI-2 \u00b7 Hardware Advisor",
       "pos": [
         40,
         60
@@ -85,7 +85,7 @@
           ]
         }
       ],
-      "title": "MAGI-2 · Load Model",
+      "title": "MAGI-2 \u00b7 Load Model",
       "properties": {
         "Node name for S&R": "MAGI2LoadModel"
       },
@@ -142,7 +142,7 @@
           ]
         }
       ],
-      "title": "MAGI-2 · Prompt Batch (1 SSD pass!)",
+      "title": "MAGI-2 \u00b7 Prompt Batch (1 SSD pass!)",
       "properties": {
         "Node name for S&R": "MAGI2W4A8PromptBatch"
       },
@@ -198,7 +198,7 @@
           ]
         }
       ],
-      "title": "MAGI-2 · Empty Latent",
+      "title": "MAGI-2 \u00b7 Empty Latent",
       "properties": {
         "Node name for S&R": "MAGI2EmptyLatent"
       },
@@ -276,7 +276,7 @@
           "links": []
         }
       ],
-      "title": "MAGI-2 · Sampler",
+      "title": "MAGI-2 \u00b7 Sampler",
       "properties": {
         "Node name for S&R": "MAGI2Sampler"
       },
@@ -288,6 +288,7 @@
         "magi2_shifted",
         "Turbo (1.9x)",
         true,
+        false,
         8,
         7.0,
         3.0,
@@ -345,7 +346,7 @@
           ]
         }
       ],
-      "title": "MAGI-2 · Decode Batch (All Clips)",
+      "title": "MAGI-2 \u00b7 Decode Batch (All Clips)",
       "properties": {
         "Node name for S&R": "MAGI2W4A8DecodeBatch"
       },

@@ -71,7 +71,8 @@
       "ref_latents": [
         "22",
         0
-      ]
+      ],
+      "show_simulations": false
     }
   },
   "5": {
