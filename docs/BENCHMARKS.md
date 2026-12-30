@@ -54,24 +54,35 @@ QTIP 2-bit took 199–223 s for a video, about 19.6 s per step and about 108 GB 
 
 **Picture**, judged by eye from three still frames per video: each EntroPack version was better than QTIP in three scenes (cyclist, face, neon sign) and equal in one (hands on a guitar). In the face scene the difference is small. QTIP wrote the text of the sign twice. Four videos are too few for a final verdict.
 
-### EntroPack on RTX 3090 / 4090 / 5090 (`e818b27`)
+### EntroPack on RTX 3090 / 4090 / 5090 (`74b43f5`)
 
-Measured with DMD2 v3 LoRA (`6` steps, `12.5 fps`, `keep_in_ram=True`).
+Measured with DMD2 v3 LoRA (`6–8` steps, `12.5 fps`, `keep_in_ram=True`). Starting with **`74b43f5`**, Linux slab reads use **`O_DIRECT` + `backend/slab_plan.py`** directly into pinned memory (zero OS page cache, no VRAM/RAM duplication, cold Step 1 cut from `172–212 s` down to `38–63 s`). Windows still uses buffered reads (untested on `74b43f5`).
 
-> **Real-PC caveat (OS page cache):** These pod runs set `ram_cache=116 GiB` on Linux hosts with `168–220 GiB` total RAM. **`entropack_1.7b` (`106.1 GiB`)** truly fits inside `116 GiB` with zero overflow. **`entropack_2b` (`122.3 GiB`)** had a **`6 GiB` overflow** that stayed warm in the Linux host's OS page cache — on a real `128 GB` Windows PC (where OS + browser + ComfyUI leave `~108–112 GiB`), that overflow reads from NVMe every step instead. True `O_DIRECT` (page-cache-bypassed) `64 / 96 / 128 GB` measurements are planned next.
+**Real `64 GB` / `96 GB` PC simulation (`O_DIRECT`, zero page cache, `NVMe 4.2 GB/s`, `entropack_2b_unified`, RTX 4090, `896×512 × 5s`, `8 steps`, `Grow "3 sizes"`, `Spark 20%`):**
 
-| GPU | Model | Size / Length | Attention | Cold Step 1 | Warm step | `keep_in_ram` Step 1 | Peak VRAM | RAM RSS |
+| Real PC Target | `ram / vram` | Disk Read / Step | Peak RAM | Peak VRAM | Cold Step 1 | `672×384` (st 2–6) | `896×512` (st 7–8) | 8-step Video |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **96 GB PC** | `76G / 8G` | **`37 GB`** | **`87.2 GiB`** | **`16.72 GiB`** | **`41.9 s`** | **`16.3–17.0 s`** | **`24.9–25.1 s`** | **`2.96 min`** |
+| **64 GB PC** | `44G / 8G` | **`69 GB`** | **`55.2 GiB`** | **`16.72 GiB`** | **`38.2 s`** | **`23.5–23.9 s`** | **`28.9 s`** | **`3.62 min`** |
+
+**Cross-GPU EntroPack & QTIP-1.5-Mix comparisons (same 3 prompts, `seed=42`):**
+
+| GPU | Model | Size / Length | Attention / Mode | Cold Step 1 | Warm step | `keep_in_ram` Step 1 | Peak VRAM | RAM RSS |
 | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| **RTX 3090 (24G)** | `1.7b_unified` | `640×352`, 4 s | `Default` (`ram=116G`, `vram=4G`) | `274.7 s` | **`23.3–23.5 s`** | **`22.8 s`** (`0 SSD`) | `12.85–13.35 GiB` | `115.1 GiB` |
-| **RTX 4090 (24G)** | `2b_unified` | `640×352`, 4 s | `Default` (`ram=116G`, `vram=4G`) *(pre-fix LRU)* | `225.5 s` | `219.0–231.9 s` | — | `12.87 GiB` | `120.2 GiB` |
-| **RTX 4090 (24G)** | `2b_unified` | `640×352`, 4 s | `Default` (`ram=116G`, `vram=4G`) *(`e818b27`, 6G host cache)* | `212.1 s` | **`17.17–18.08 s`** (`13.5×`) | **`17.5 s`** (`0 SSD`) | **`10.25–10.74 GiB`** | `119.9 GiB` |
-| **RTX 4090 (24G)** | `2b_unified` | `1280×720`, 5 s | `Spark 30%` (`Kitchen` w., `ram=116G`, `vram=0G`) | `220.4 s` | `51.8–53.4 s` | `57.0 s` (`0 SSD`) | **`14.05–14.59 GiB`** | `121.1 GiB` |
-| **RTX 5090 (32G)** | `2.3b_unified` | `1280×720`, 10 s | `Spark 30%` (`Kitchen` w., `ram=155G`, `vram=0G`) *(`e818b27`)* | `414.3 s` | **`67.0 s`** (`1.91×` vs `128.4 s`) | — | **`23.48 GiB`** | `142.5 GiB` |
+| **RTX 3090 (24G)** | `1.7b_unified` | `640×352`, 4 s (6 st) | `Default` (`ram=116G`, `vram=4G`) | `274.7 s` | **`23.3–23.5 s`** | **`22.8 s`** (`0 SSD`) | `12.85–13.35 GiB` | `115.1 GiB` |
+| **RTX 3090 (24G)** | `qtip_15_mix` | `640×352`, 4 s (6 st) | `Default` (`ram=116G`, `vram=4G`) | `163.8 s` | `26.9–29.1 s` | `50–55 s` | **`8.85 GiB`** | **`99.5–100.7 GiB`** |
+| **RTX 4090 (24G)** | `2b_unified` | `640×352`, 4 s (6 st) | `Default` (`e818b27`, static-pin) | `212.1 s` | **`17.17–18.08 s`** (`13.5×` vs LRU) | **`17.5 s`** (`0 SSD`) | **`10.25–10.74 GiB`** | `119.9 GiB` |
+| **RTX 4090 (24G)** | `2b_unified` | `1280×720`, 5 s (6 st) | `Spark 30%` (`Kitchen` w., `vram=0G`) | `220.4 s` | **`53.0–53.4 s`** | `57.0 s` (`0 SSD`) | **`14.05–14.59 GiB`** | `121.0 GiB` |
+| **RTX 4090 (24G)** | `2b_unified` | `896×512 → 1920×1088` (8 st + Ref.) | `Grow 3` + `Wan2.2_VAE` (`ram=76G/vram=8G`) | `40.9 s` | **`16.5–25.4 s`** | **`15.5 s`** | **`16.72 GiB`** | **`87.7 GiB`** |
+| **RTX 5090 (32G)** | `2.3b_unified` | `896×512`, 5 s (8 st) | `Grow Off`, `Spark 20–30%` (`74b43f5`) | — | **`18.7–19.5 s`** (`2.53 m`/vid) | **`19.5 s`** (`0 SSD`) | **`16.73 GiB`** | `143.1 GiB` |
+| **RTX 5090 (32G)** | `2.3b_unified` | `1280×720`, 10 s (6 st) | `Spark 30%` (`Kitchen` w., `vram=0G`) | `414.3 s` | **`67.0 s`** (`1.91×` vs `128.4 s`) | `81.1 s` w. / `66.9 s` | **`23.48 GiB`** | `142.5 GiB` |
+| **RTX 5090 (32G)** | `2.3b_unified` | `1280×720`, 30 s (`chain3x10`) | `Spark 30%` (`Kitchen` w., `vram=0G`) | `12.76 m` c1 | **`7.18 m`/chunk** (c2/c3) | **`28.61 m` total** | **`23.48 GiB`** | `144.7 GiB` |
 
 Key fixes & discoveries:
-- **Static-pin RAM cache (`e818b27`):** cyclic LRU evicted Layer 2 right before the next step whenever `model > ram_cache` (`2b` `122.3 GiB` on `116 GiB` cap = `231.9 s/step`). Pinning the first N GiB permanently cut RTX 4090 steps to **`17.17–18.08 s/step` (`13.5×`)**.
-- **Chunked dense & shared MLPs (`32c2f66` + `4b4230c`):** dropped `640×352` peak VRAM to **`10.25–10.74 GiB`** (`~6.3 GiB` working without `vram_cache=4G`), `1280×720 × 5s` to **`14.05 GiB`**, and nearly doubled `1280×720 × 10s` speed (**`128.4 s → 67.0 s/step`**, **`23.48 GiB`** peak VRAM — fits `24 GB` GPUs!).
-- **Container cgroup page-cache note:** on memory-capped Linux containers (`241.7 GiB`), `142.5 GiB` pinned slabs + `139 GiB` OS file cache from `pread` can push `memory.current` into OOM during video encode; `posix_fadvise(POSIX_FADV_DONTNEED)` after sampling + frame-by-frame `ffmpeg` pipe avoids double buffers.
+- **`O_DIRECT` + `slab_plan.py` (`74b43f5`):** eliminates Linux OS page-cache doubling, prevents VRAM/RAM cache duplication, and spreads disk reads evenly — **`896×512 5s` runs in `3.62 min` inside `55.2 GiB` RAM** on a normal `4.2 GB/s` NVMe SSD!
+- **Static-pin RAM cache (`e818b27`):** cyclic LRU evicted Layer 2 right before the next step whenever `model > ram_cache` (`231.9 s/step` on RTX 4090 `2b`). Static pinning cut steps to **`17.17–18.08 s/step` (`13.5×`)**.
+- **`Grow` requires `Wan2.2_VAE.pth`:** without it, latent bicubic resizing causes double-exposure ghosting (amplified by the Refiner). With `Wan2.2_VAE.pth`, ghosting is completely eliminated (`+6.8 s` resize, **`3.08 min`** total on a `96 GB` PC).
+- **Audio tip:** quoted dialogue + `8 steps` raised `dialogue_cafe` speech volume from `-31.8 / -15.2 dB` (ambient only) to **`-20.9 / -3.0 dB`** (clear spoken English!).
 
 ### Refiner
 

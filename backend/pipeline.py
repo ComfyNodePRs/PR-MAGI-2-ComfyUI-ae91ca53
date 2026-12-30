@@ -1459,7 +1459,8 @@ def sample_latents(
         print("[MAGI2-W4A8] Small start: " + ", ".join(
             f"{step_grids.count(g)} step(s) at {g[2] * ec.vae_stride[2]}x{g[1] * ec.vae_stride[1]}" for g in step_seqs), flush=True)
         if vae_path is None:
-            print("[MAGI2-W4A8] Small start: Wan2.2_VAE.pth is not in models/vae. Without it the enlarged video is less clean. "
+            print("[MAGI2-W4A8] Small start: Wan2.2_VAE.pth is not in models/vae. Without it, latent bicubic resizing "
+                  "can cause double-exposure ghosting (amplified by the Refiner). "
                   "Download: hf download Wan-AI/Wan2.2-TI2V-5B Wan2.2_VAE.pth --local-dir models/vae", flush=True)
 
     def _enlarged(clean: torch.Tensor, frames: int, height: int, width: int, t: float) -> torch.Tensor:

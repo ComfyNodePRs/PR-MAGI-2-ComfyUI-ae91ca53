@@ -155,15 +155,19 @@ Exact per-phase profiling (`640×352`, `4s @ 12.5 fps`, `DMD2 v3 g0042`, RTX 509
 | **6-step warm video** | `~1.94 min` | **`~1.20 min`** | **`-44s` saved** |
 | **Peak VRAM / RAM** | `24.87 / 141.90 GiB` | `24.87 / 142.91 GiB` | same VRAM |
 
-### Cross-GPU Consumer Benchmarks (`e818b27`, Linux Host Caveat)
+### Cross-GPU Consumer Benchmarks (`74b43f5`, Linux `O_DIRECT` + `slab_plan.py`)
 
-> **Real-PC caveat (OS page cache):** On the `3090`/`4090` pod runs below, `ram_cache` was capped at `116 GiB`, but the Linux hosts have `168–220 GiB` total RAM. **`1.7b` (`106.1 GiB`)** truly fits inside `116 GiB` with zero overflow. **`2b` (`122.3 GiB`)** spilled `6 GiB` into the host's Linux OS page cache instead of hitting NVMe every step — on a real `64 / 96 / 128 GB` home PC (where OS + browser + ComfyUI leave `~44 / 76 / 108 GiB`), overflow comes directly from the SSD. Always plan **tier sizing** against usable RAM (`RAM - ~20 GiB`):
-> - **`64 GB` PC (`~44–48 GiB` usable):** streams heavily from SSD — prefer `1.7b` (`~60 GiB`/step) or `QTIP-1.5-Mix` (`105 GiB`).
-> - **`96 GB` PC (`~76–80 GiB` usable):** `1.7b` streams `~28 GiB`/step from SSD; `2b` streams `~44 GiB`/step.
-> - **`128 GB` PC (`~108–112 GiB` usable):** **`1.7b` (`106.1 GiB`)** fits nearly `100%` in RAM+VRAM; `2b` spills `~12 GiB`/step (`e818b27` static-pin prevents LRU thrash!).
+> **Windows vs Linux:** On Linux, **`74b43f5`** reads slabs via **`O_DIRECT`** straight into pinned memory (zero OS page cache, no VRAM/RAM duplication, cold Step 1 cut from `172–212 s` down to **`38–63 s`**). Windows still uses buffered reads (untested on `74b43f5`).
+>
+> **Real-PC RAM tiers (`RAM - ~20 GiB` OS overhead, verified `O_DIRECT` on RTX 4090 `2b`, `NVMe 4.2 GB/s`, `896×512 × 5s`, `8 steps`, `Grow 3` + `Spark 20%`):**
+> - **`64 GB` PC (`ram=44G`, `vram=8G`):** reads `69 GB`/step from NVMe → **`55.2 GiB` RAM, `16.72 GiB` VRAM, `3.62 min`/video**!
+> - **`96 GB` PC (`ram=76G`, `vram=8G`):** reads `37 GB`/step from NVMe → **`87.2 GiB` RAM, `16.72 GiB` VRAM, `2.96 min`/video**!
+> - **`128 GB` PC (`~108 GiB` usable):** **`1.7b` (`106.1 GiB`)** fits nearly `100%` in RAM+VRAM (`23.3–23.5 s/step` on 3090); `2b` spills `~12 GiB`/step cleanly without LRU thrash (`e818b27`).
 > - **`3b` (`176.8 GiB`) / `3.4b` (`198.4 GiB`):** workstation / `256 GB+` RAM tiers.
+>
+> **Grow & Audio note:** `Grow` requires **`Wan2.2_VAE.pth`** (`models/vae/`) — without it, bicubic latent resizing causes double-exposure ghosting (amplified by the Refiner). With quoted dialogue + `8 steps`, spoken voice jumps from `-31.8 dB` ambient to **`-20.9 / -3.0 dB`**.
 
-Measured end-to-end with **DMD2 v3 `g0042` LoRA (`6` steps, `12.5 fps`)**, real video + stereo audio decode (`tile_size=512`), across consumer `24 GB` and `32 GB` GPUs:
+Measured end-to-end with **DMD2 v3 `g0042` LoRA (`6–8` steps, `12.5 fps`)**, real video + stereo audio decode (`tile_size=512`), across consumer `24 GB` and `32 GB` GPUs:
 
 | GPU | Model | Res / Length (tokens) | Attention | Cold Step 1 | Warm Step | `keep_in_ram` Step 1 | Denoise (vid 2+) | Peak VRAM | RAM RSS |
 |---|---|---|---|---:|---:|---:|---:|---:|---:|
