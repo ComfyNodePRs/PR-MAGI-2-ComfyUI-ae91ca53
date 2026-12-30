@@ -109,7 +109,31 @@ Measured locally on **RTX 5090 (32 GB, PCIe Gen5)** against real uploaded shard 
   - **`fused_swiglu7_convrot256_quant_int8`** — fused `swiglu7 + ConvRot-256 + INT8 quantize` (`cos = 0.9999999–1.0000000`, zero BF16 intermediates): **`6.25×`** @ `8192` (`0.775 → 0.124 ms`), **`8.39×`** @ `16384` (`1.987 → 0.237 ms`).
   - **`int8_gemm_large`** — Triton INT8×INT8 Tensor Core GEMM (`max_diff = 0.00000`, Ada/Blackwell tile configs up to `128×256×64` & `128×128×128`).
 
-### Audit Notes from `entropack 0.1.10`
+### Real End-to-End Video Validation (`entropack_2.3b_sharded` on RTX 5090)
+
+First-ever real joint video + stereo audio generations (`640×352`, `4s @ 12.5 fps`, `6` steps with **DMD2 v3 `g0042` LoRA**, `144` modules, `vram_cache=6G`, `ram_cache=150G` via `alloc_exact_pinned`):
+
+| Prompt | Step 1 (cold + pin) | **Steps 2–6 (warm RAM)** | **6-step warm time** | Peak VRAM | RAM RSS | Decode | Finite | Visual Check |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| **`portrait`** *(barista)* | `284.9s` | **`19.3–19.5s/step`** | **`1.93 min`** | `14.88 GiB` | `141.47 GiB` | `5.03s` | V+A ✓ | Photorealistic, crisp skin/teeth/hair, consistent steam & bokeh |
+| **`anime`** *(samurai)* | `318.0s` | **`19.2–19.4s/step`** | **`1.93 min`** | `14.88 GiB` | `141.47 GiB` | `4.48s` | V+A ✓ | Crisp line art, glowing blade draw, consistent sunset & cape |
+| **`action`** *(rally car)* | `317.4s` | **`19.2–19.6s/step`** | **`1.93 min`** | `14.88 GiB` | `142.59 GiB` | `4.48s` | V+A ✓ | Clean 180° drift, god-rays, consistent livery across all angles |
+
+> **Critical memory fix discovered live (`91bac8f`):** `torch`'s default `blob.pin_memory()` rounded `38.8 MB` slabs up to `64 MB` buckets (`+65%` overhead = `229 GiB` for a `139 GiB` model!). Switching to `alloc_exact_pinned` (`cudaHostRegister`) cut RAM RSS by **`-95 GiB`** down to **`141.47 GiB` exact**.
+
+### Final Verified Full-Model Sizes on `Alissonerdx/MAGI-2-ComfyUI@entropack` (`205/205` shards, `5,392` tensors each)
+
+| Tier | Shards | Exact Size | GiB |
+|---|---:|---:|---:|
+| **`entropack_1.7b_sharded`** | `41/41` | **`113.92 GB`** | `106.09 GiB` |
+| **`entropack_2b_sharded`** | `41/41` | **`131.29 GB`** | `122.28 GiB` |
+| **`entropack_2.3b_sharded`** | `41/41` | **`149.18 GB`** | `138.93 GiB` |
+| **`entropack_3b_sharded`** | `41/41` | **`189.78 GB`** | `176.75 GiB` |
+| **`entropack_3.4b_sharded`** | `41/41` | **`212.97 GB`** | `198.35 GiB` |
+
+---
+
+## Audit Notes from `entropack 0.1.10`
 1. `convrot.py` builds a dense `256×256` matrix and runs `torch.matmul` (`O(N·G²)`).
 2. `quantize_rows` runs 2 passes with fixed `BLOCK_K=1024` (wastes 50% on `W_gate_up` `K=512`).
 3. `_int8_gemm_kernel` caps tiles at `128×128×64`.
