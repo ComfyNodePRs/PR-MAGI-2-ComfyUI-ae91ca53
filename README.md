@@ -81,6 +81,7 @@ Still stuck? [Open an issue](https://github.com/alisson-anjos/MAGI-2-ComfyUI/iss
 - [How to write prompts](docs/PROMPTS.md)
 - [Every node](docs/NODES.md) and [attention options](ATTENTION.md)
 - [Samples](SAMPLES.md) and [benchmarks](docs/BENCHMARKS.md)
+- Experiments: [attention](docs/ATTENTION_STUDY.md) and [quantization](docs/QUANTIZATION_STUDY.md)
 - [Model files on Hugging Face](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI)
 
 ## License
