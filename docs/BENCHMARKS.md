@@ -56,15 +56,17 @@ QTIP 2-bit took 199–223 s for a video, about 19.6 s per step and about 108 GB 
 
 ### EntroPack on RTX 3090 / 4090 / 5090 (`e818b27`)
 
-Measured with DMD2 v3 LoRA (`6` steps, `12.5 fps`, `keep_in_ram=True`, `ram_cache=116 GiB` for 128 GB PC cap on 3090/4090):
+Measured with DMD2 v3 LoRA (`6` steps, `12.5 fps`, `keep_in_ram=True`).
+
+> **Real-PC caveat (OS page cache):** These pod runs set `ram_cache=116 GiB` on Linux hosts with `168–220 GiB` total RAM. **`entropack_1.7b` (`106.1 GiB`)** truly fits inside `116 GiB` with zero overflow. **`entropack_2b` (`122.3 GiB`)** had a **`6 GiB` overflow** that stayed warm in the Linux host's OS page cache — on a real `128 GB` Windows PC (where OS + browser + ComfyUI leave `~108–112 GiB`), that overflow reads from NVMe every step instead. True `O_DIRECT` (page-cache-bypassed) `64 / 96 / 128 GB` measurements are planned next.
 
 | GPU | Model | Size / Length | Attention | Cold Step 1 | Warm step | `keep_in_ram` Step 1 | Peak VRAM | RAM RSS |
 | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| **RTX 3090 (24G)** | `1.7b_unified` | `640×352`, 4 s | `Default` (`vram=4G`) | `274.7 s` | **`23.3–23.5 s`** | **`22.8 s`** (`0 SSD`) | `12.85–13.35 GiB` | `115.1 GiB` |
-| **RTX 4090 (24G)** | `2b_unified` | `640×352`, 4 s | `Default` (`vram=4G`) *(pre-fix LRU)* | `225.5 s` | `219.0–231.9 s` | — | `12.87 GiB` | `120.2 GiB` |
-| **RTX 4090 (24G)** | `2b_unified` | `640×352`, 4 s | `Default` (`vram=4G`) *(`e818b27`)* | `212.1 s` | **`17.17–18.08 s`** (`13.5×`) | **`17.5 s`** (`0 SSD`) | **`10.25–10.74 GiB`** | `119.9 GiB` |
-| **RTX 4090 (24G)** | `2b_unified` | `1280×720`, 5 s | `Spark 30%` (`Kitchen` w., `vram=0G`) | `220.4 s` | `58.1 s` (`Kitchen` w.) | *in progress* | **`14.05 GiB`** | `120.1 GiB` |
-| **RTX 5090 (32G)** | `2.3b_unified` | `1280×720`, 10 s | `Spark 30%` (`Kitchen` w., `vram=0G`) *(`e818b27`)* | `414.3 s` | **`67.0 s`** (`1.91×` vs `128.4 s`) | — | **`23.48 GiB`** | `142.5 GiB` |
+| **RTX 3090 (24G)** | `1.7b_unified` | `640×352`, 4 s | `Default` (`ram=116G`, `vram=4G`) | `274.7 s` | **`23.3–23.5 s`** | **`22.8 s`** (`0 SSD`) | `12.85–13.35 GiB` | `115.1 GiB` |
+| **RTX 4090 (24G)** | `2b_unified` | `640×352`, 4 s | `Default` (`ram=116G`, `vram=4G`) *(pre-fix LRU)* | `225.5 s` | `219.0–231.9 s` | — | `12.87 GiB` | `120.2 GiB` |
+| **RTX 4090 (24G)** | `2b_unified` | `640×352`, 4 s | `Default` (`ram=116G`, `vram=4G`) *(`e818b27`, 6G host cache)* | `212.1 s` | **`17.17–18.08 s`** (`13.5×`) | **`17.5 s`** (`0 SSD`) | **`10.25–10.74 GiB`** | `119.9 GiB` |
+| **RTX 4090 (24G)** | `2b_unified` | `1280×720`, 5 s | `Spark 30%` (`Kitchen` w., `ram=116G`, `vram=0G`) | `220.4 s` | `51.8–53.4 s` | `57.0 s` (`0 SSD`) | **`14.05–14.59 GiB`** | `121.1 GiB` |
+| **RTX 5090 (32G)** | `2.3b_unified` | `1280×720`, 10 s | `Spark 30%` (`Kitchen` w., `ram=155G`, `vram=0G`) *(`e818b27`)* | `414.3 s` | **`67.0 s`** (`1.91×` vs `128.4 s`) | — | **`23.48 GiB`** | `142.5 GiB` |
 
 Key fixes & discoveries:
 - **Static-pin RAM cache (`e818b27`):** cyclic LRU evicted Layer 2 right before the next step whenever `model > ram_cache` (`2b` `122.3 GiB` on `116 GiB` cap = `231.9 s/step`). Pinning the first N GiB permanently cut RTX 4090 steps to **`17.17–18.08 s/step` (`13.5×`)**.
