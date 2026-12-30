@@ -70,6 +70,22 @@ Measured directly on real `sand-ai/MAGI-2` BF16 experts (`E=64` per layer) using
   - Serializes to **one single `uint8` tensor** (`entropack_quant_state`, `38.86 MB` per 64 experts; per-expert overhead is only `+0.0028 bpp`).
   - `BF16` H2D: **`35.12 ms`** · `W4A8` H2D only: **`8.18 ms`** · **`EntroPack 2.3b` H2D + decode: `5.07 ms`** (**`6.93×` faster than BF16**, **`1.61×` faster than W4A8 H2D alone**).
 
+### `EntroPack + Block-LDLQ` & Full End-to-End Speed (`H2D + Decompress + BF16 GEMM`, `64E × 64 tok/E`)
+
+| Config | True Disk Bits | Total GB | `no_ldlq l2 / cos` | **`+LDLQ l2 / cos`** | E2E Latency | vs BF16 / W4A8-lb |
+|---|---:|---:|---:|---:|---:|---:|
+| `BF16` | `16.000 b` | `936.8 GB` | `0 / 1.0000` | — | `33.65 ms` | `1.00× / —` |
+| `TARGET_W4A8_gs64` | `4.250 b` | `255.5 GB` | `0.1134 / 0.99364` | — | `8.84 ms` *(no dq!)* | `3.81× / 1.00×` |
+| **`EntroPack 3.6b`** | `3.619 b` | **`218.9 GB`** | `0.1003 / 0.99504` | — | **`8.82 ms`** | `3.82× / 1.00×` |
+| **`EntroPack 3.4b`** | **`3.417 b`** | **`207.2 GB`** | `0.1154 / 0.99346` | **`0.1062 / 0.99447`** (`-8.0%`) | **`8.39 ms`** | **`4.01× / 1.05×`** |
+| **`EntroPack 3.2b`** | `3.217 b` | **`195.6 GB`** | `0.1332 / 0.99134` | **`0.1232 / 0.99258`** (`-7.5%`) | — | — |
+| **`EntroPack 3.0b`** | `3.017 b` | **`184.1 GB`** | `0.1538 / 0.98849` | **`0.1427 / 0.99010`** (`-7.2%`) | **`7.53 ms`** | **`4.47× / 1.17×`** |
+| **`EntroPack 2.6b`** | `2.618 b` | **`160.9 GB`** | `0.2065 / 0.97968` | **`0.1941 / 0.98195`** (`-6.0%`) | — | — |
+| **`EntroPack 2.3b`** | **`2.317 b`** | **`143.5 GB`** | `0.2593 / 0.96860` | **`0.2475 / 0.97102`** (`-4.6%`) | **`6.07 ms`** | **`5.55× / 1.46×`** |
+| **`EntroPack 2.0b`** | **`2.009 b`** | **`125.6 GB`** | `0.3242 / 0.95204` | **`0.3155 / 0.95342`** (`-2.7%`) | **`5.34 ms`** | **`6.30× / 1.65×`** |
+
+> `EntroPack 3.4b + LDLQ` (`207.2 GB`) strictly beats `W4A8` (`255.5 GB`) on **quality, size (`-48.3 GB`), AND real end-to-end streaming latency** (even against a W4A8 lower bound that excludes dequantization!).
+
 ## 5. 2025–2026 Literature Shortlist (Ranked for MAGI-2-ComfyUI)
 
 1. **`REAP` Expert Pruning (ICLR 2026, [arXiv:2510.13999](https://arxiv.org/abs/2510.13999), [CerebrasResearch/reap](https://github.com/CerebrasResearch/reap)) + `Had256_E8+LDLQ`**
