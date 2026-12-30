@@ -382,3 +382,34 @@ def test_direct_reads_give_the_same_slabs(tmp_path: Path, monkeypatch) -> None:
             print("direct reads:", r._direct_io, len(r._direct_files))
         r.close()
         assert not r._direct_files
+
+
+def test_batched_routing_skips_empty_slabs_and_preserves_head_order():
+    import torch
+    from backend.entropack_ops import EntroPackSlabReader
+
+    reader = object.__new__(EntroPackSlabReader)
+    reader.device = torch.device("cpu")
+    reader.chunk_experts = 2
+    reader.prefetch_ahead = 0
+    reader._copy_stream = reader._grouped_mm = None
+    reader._queue_ahead = lambda key: True
+    seen = []
+
+    def decode(key, role):
+        slab = int(key.rsplit("_", 1)[1])
+        if role == "gu":
+            seen.append(slab)
+            return torch.ones(2, 2, 1)
+        return torch.arange(2 * slab + 1, 2 * slab + 3).float()
+
+    reader.decode_slab_gpu = decode
+    ids = torch.tensor([[[1, 0], [0, 1]], [[0, 1], [1, 0]], [[3, 0], [2, 3]]])
+    probs = torch.tensor([[[.25, .75], [.5, .5]]]).expand_as(ids)
+    inputs = [torch.tensor([[2.], [3.]]), torch.tensor([[4.], [5.]])]
+    result = reader.run_layer_experts(0, inputs, probs, ids, [2, 0], 0, 4, 2, lambda x: x[:, :1], 1)
+    assert seen == [4, 5, 0]
+    expected = torch.zeros_like(result)
+    for x, h in zip(inputs, [2, 0]):
+        expected[:, h, 0] = x[:, 0] * ((ids[h] + 4 * h + 1) * probs[h]).sum(-1)
+    torch.testing.assert_close(result, expected)

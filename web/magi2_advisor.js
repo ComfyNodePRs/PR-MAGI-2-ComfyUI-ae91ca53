@@ -309,7 +309,11 @@ app.registerExtension({
         node.setDirtyCanvas?.(true, true);
       };
 
+      const samplerSteps = () => widgetValue("MAGI2Sampler", "steps") || widgetValue("MAGI2W4A8Sampler", "steps") || 0;
+      let requestedSteps, requestId = 0;
       const fetchAdvice = async () => {
+        const id = ++requestId;
+        requestedSteps = samplerSteps();
         elStatus.textContent = "Checking hardware…";
         const qs = new URLSearchParams({
           goal: String(getVal("goal", "Balanced (Recommended)")),
@@ -320,14 +324,17 @@ app.registerExtension({
           height: String(getVal("height", 0)),
           seconds: String(getVal("seconds", 0) || widgetValue("MAGI2EmptyLatent", "seconds") || 0),
           fps: String(getVal("fps", 0) || widgetValue("MAGI2EmptyLatent", "fps") || 0),
-          steps: String(widgetValue("MAGI2Sampler", "steps") || widgetValue("MAGI2W4A8Sampler", "steps") || 0),
+          steps: String(requestedSteps),
         });
         try {
           const resp = await api.fetchApi(`/magi2/hardware_advisor?${qs.toString()}`);
           if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-          render(await resp.json());
+          const data = await resp.json();
+          if (id !== requestId) return;
+          render(data);
           elStatus.textContent = "Updated.";
         } catch (err) {
+          if (id !== requestId) return;
           elStatus.textContent = `Could not query advisor: ${err}`;
         }
       };
@@ -376,7 +383,19 @@ app.registerExtension({
         };
       }
 
-      setTimeout(fetchAdvice, 150);
+      // Apply can switch from 6 to 16 steps without a LoRA. Also catch edits
+      // made directly on the sampler and workflows loaded after this panel.
+      const draw = node.onDrawForeground;
+      let refreshTimer = setTimeout(fetchAdvice, 150);
+      node.onDrawForeground = function (...drawArgs) {
+        const steps = samplerSteps();
+        if (steps !== requestedSteps) {
+          requestedSteps = steps;
+          clearTimeout(refreshTimer);
+          refreshTimer = setTimeout(fetchAdvice, 250);
+        }
+        return draw?.apply(this, drawArgs);
+      };
       return res;
     };
   },

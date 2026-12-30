@@ -938,14 +938,20 @@ class EntroPackSlabReader:
 
         # Pre-build ordered list of active (gu_key, dn_key, h, slab_toks, slab_wts, slab_counts)
         active_jobs: list[tuple[str, str, int, Tensor, Tensor, list[int]]] = []
+        # Sort all heads together and transfer one small count table. CUDA
+        # bincount + tolist per head otherwise serializes GPU and CPU work.
+        flat_ids = ids.flatten(1)
+        sorted_ids, order = flat_ids.sort(dim=1, stable=True)
+        edges = torch.arange(num_experts + 1, device=ids.device, dtype=ids.dtype)
+        boundaries = torch.searchsorted(sorted_ids, edges.repeat(lH, 1))
+        counts_by_head = boundaries.diff(dim=1).tolist()
+        tokens = order // top_k
+        weights = probs.flatten(1).gather(1, order).float()
+        del sorted_ids, order
         for pos, h in enumerate(active_heads):
             global_h = head_start + h
-            flat_ids = ids[h].flatten()
-            flat_wts = probs[h].flatten().float()
-            order = torch.argsort(flat_ids, stable=True)
-            sorted_toks = order // top_k
-            sorted_wts = flat_wts[order]
-            counts = torch.bincount(flat_ids, minlength=num_experts).tolist()
+            sorted_toks, sorted_wts = tokens[h], weights[h]
+            counts = counts_by_head[h]
 
             cur_tok = 0
             for local_s in range(slabs_per_head):
