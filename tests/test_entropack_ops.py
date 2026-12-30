@@ -162,3 +162,46 @@ def test_single_file_entropack_reader(tmp_path: Path) -> None:
         r.close()
     finally:
         eo._import_entropack = orig_imp
+
+
+def test_hardware_aware_router_bias(tmp_path: Path) -> None:
+    import types
+    import torch
+    from safetensors.torch import save_file
+    import backend.entropack_ops as eo
+
+    t1 = torch.zeros(128, dtype=torch.uint8)
+    sf = tmp_path / "model-00001-of-00001.safetensors"
+    hot_key = "block.layers.10.mlp.moe_mlp.W_gate_up.ep_slab_001"
+    save_file({hot_key: t1}, str(sf), metadata={"entropack_meta": json.dumps({})})
+    idx = tmp_path / "model.safetensors.index.json"
+    idx.write_text(
+        json.dumps(
+            {
+                "metadata": {"format": "magi2_entropack_v1", "chunk_experts": 64, "target_bpp": 2.3},
+                "weight_map": {hot_key: sf.name},
+            }
+        )
+    )
+    orig_imp = eo._import_entropack
+    eo._import_entropack = lambda: types.SimpleNamespace(EntroPackLossyConfig=lambda **kw: kw)
+    try:
+        r = eo.EntroPackSlabReader(tmp_path, device="cpu", ram_cache_bytes=1024, pin_memory=False, cache_affinity_bias=0.1)
+        r._ram_cache[hot_key] = t1
+        logits = torch.zeros(1, 1, 128)
+        # Near-tie: cold expert 0 slightly ahead (0.49 vs 0.46) -> hot expert 64 wins!
+        logits[0, 0, 0] = 0.49
+        logits[0, 0, 64] = 0.46
+        biased = r.bias_router_logits(logits, 10, 0, 128)
+        assert int(biased[0, 0].argmax()) == 64
+        # Confident cold expert (0.90 vs 0.10) -> cold expert 0 still wins!
+        logits[0, 0, 0] = 0.90
+        logits[0, 0, 64] = 0.10
+        biased2 = r.bias_router_logits(logits, 10, 0, 128)
+        assert int(biased2[0, 0].argmax()) == 0
+        # Bias=0.0 is strictly exact no-op
+        r.cache_affinity_bias = 0.0
+        assert torch.equal(r.bias_router_logits(logits, 10, 0, 128), logits)
+        r.close()
+    finally:
+        eo._import_entropack = orig_imp

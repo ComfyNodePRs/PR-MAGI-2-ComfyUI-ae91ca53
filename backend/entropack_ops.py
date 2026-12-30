@@ -225,6 +225,7 @@ class EntroPackSlabReader:
         io_threads: int = 8,
         prefetch_ahead: int = 8,
         enable_ping_pong: bool = True,
+        cache_affinity_bias: float = 0.0,
     ) -> None:
         self.model_dir = Path(model_dir)
         self.device = torch.device(device)
@@ -234,6 +235,9 @@ class EntroPackSlabReader:
         self.io_threads = max(1, int(io_threads))
         self.prefetch_ahead = max(0, int(prefetch_ahead))
         self.enable_ping_pong = bool(enable_ping_pong) and self.device.type == "cuda"
+        # Optional Hardware-Aware MoE Routing: gently biases router near-ties toward
+        # VRAM/RAM-resident slabs to cut cold SSD misses. Default 0.0 = 100% exact.
+        self.cache_affinity_bias: float = max(0.0, float(cache_affinity_bias))
         self.is_single_file = self.model_dir.is_file() and self.model_dir.suffix == ".safetensors"
 
         if self.is_single_file:
@@ -437,6 +441,43 @@ class EntroPackSlabReader:
                     _, old_fut = self._inflight.popitem(last=False)
                     old_fut.cancel()
                 self._inflight[key] = self._io_pool.submit(self._pread_tensor_raw, key, False)
+
+    def bias_router_logits(
+        self,
+        logits: Tensor,
+        li: int,
+        head_start: int,
+        num_experts: int,
+    ) -> Tensor:
+        """Apply optional cache-affinity bias to MoE router logits (0.0 = exact no-op).
+
+        Adds ``+bias`` to experts whose slab is resident in compressed VRAM cache and
+        ``+0.5 * bias`` to experts resident in pinned RAM cache, turning near-ties
+        into cache hits without overriding confident routing decisions.
+        """
+        b = self.cache_affinity_bias
+        if b <= 0.0 or (not self._vram_cache and not self._ram_cache):
+            return logits
+        cs = self.chunk_experts
+        slabs_per_head = num_experts // cs
+        gu_prefix = f"block.layers.{li}.mlp.moe_mlp.W_gate_up.ep_slab_"
+        lH = logits.shape[1]
+        bonus = torch.zeros((lH, num_experts), dtype=logits.dtype, device=logits.device)
+        with self._lock:
+            ram_keys = set(self._ram_cache.keys())
+        vram_keys = set(self._vram_cache.keys())
+        any_hit = False
+        for h in range(lH):
+            global_h = head_start + h
+            for local_s in range(slabs_per_head):
+                gk = f"{gu_prefix}{global_h * slabs_per_head + local_s:03d}"
+                if gk in vram_keys:
+                    bonus[h, local_s * cs : (local_s + 1) * cs] = b
+                    any_hit = True
+                elif gk in ram_keys:
+                    bonus[h, local_s * cs : (local_s + 1) * cs] = 0.5 * b
+                    any_hit = True
+        return logits + bonus.unsqueeze(0) if any_hit else logits
 
     def _read_slab_cpu(self, key: str) -> Tensor:
         with self._lock:
