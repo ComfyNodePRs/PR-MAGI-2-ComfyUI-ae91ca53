@@ -299,7 +299,7 @@ def where(name: str) -> str:
     p = _found().get(name)
     if p is None:
         raise FileNotFoundError(
-            f"{name} was not found. The refiner is the folder refiner/ of huggingface.co/sand-ai/MAGI-2-preview, to put in "
+            f"{name} was not found. Download all three shards and the index from https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/tree/main/magi2_refiner into "
             f"models/diffusion_models/{DEFAULT_MODEL}. Its one-step LoRA is {DEFAULT_ADAPTER} of "
             "huggingface.co/gc558/MAGI-2-preview-F1-Distill-RL-LoRAs, to put in models/loras.")
     return str(p)

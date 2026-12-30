@@ -56,8 +56,8 @@ Open [`t2v_refiner.json`](../examples/t2v_refiner.json). It needs two downloads:
 
 | File | Folder |
 | --- | --- |
-| [`refiner/`](https://huggingface.co/sand-ai/MAGI-2-preview/tree/main/refiner) of MAGI-2 Preview, 13.5 GB | `models/diffusion_models/magi2_refiner/` |
-| [`refiner_w1t7_1step_r128/adapters.pt`](https://huggingface.co/gc558/MAGI-2-preview-F1-Distill-RL-LoRAs) by gc558 | `models/loras/refiner_w1t7_1step_r128/adapters.pt` |
+| [`magi2_refiner/`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/tree/main/magi2_refiner) from MAGI-2 Preview, all three shards and the index (13.48 GB) | `models/diffusion_models/magi2_refiner/` |
+| [`refiner_w1t7_1step_r128/adapters.pt`](https://huggingface.co/gc558/MAGI-2-preview-F1-Distill-RL-LoRAs/resolve/main/refiner_w1t7_1step_r128/adapters.pt?download=true) by gc558 | `models/loras/refiner_w1t7_1step_r128/adapters.pt` |
 
 A 5 s clip of 896x512 becomes 1920x1088. On an RTX 5090 that took 33 s, plus 32 s to load the weights, with 10.6 GiB of VRAM.
 

@@ -1,5 +1,5 @@
 {
-  "last_node_id": 10,
+  "last_node_id": 11,
   "last_link_id": 13,
   "nodes": [
     {
@@ -542,6 +542,30 @@
         "mp4",
         "auto"
       ]
+    },
+    {
+      "id": 11,
+      "type": "MarkdownNote",
+      "title": "MAGI-2 · Refiner downloads",
+      "pos": [
+        1820,
+        400
+      ],
+      "size": [
+        390,
+        425
+      ],
+      "flags": {},
+      "order": 10,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {},
+      "widgets_values": [
+        "**1. [Download the Refiner from our Hugging Face folder](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/tree/main/magi2_refiner)** (13.48 GB)\n\nSave all three `.safetensors` shards and the index JSON together in:\n\n`ComfyUI/models/diffusion_models/magi2_refiner/`\n\n**2. [Download the one-step LoRA by gc558](https://huggingface.co/gc558/MAGI-2-preview-F1-Distill-RL-LoRAs/resolve/main/refiner_w1t7_1step_r128/adapters.pt?download=true)** (1.18 GB)\n\nSave the file as:\n\n`ComfyUI/models/loras/refiner_w1t7_1step_r128/adapters.pt`\n\n**3. Refresh the model list** or restart ComfyUI. Select both files in the node above. Start with a 12.5 fps clip. The Refiner outputs 25 fps."
+      ],
+      "color": "#234",
+      "bgcolor": "#345"
     }
   ],
   "links": [

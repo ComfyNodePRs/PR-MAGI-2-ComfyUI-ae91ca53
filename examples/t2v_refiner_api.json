@@ -129,6 +129,11 @@
   },
   "10": {
     "class_type": "MAGI2Refiner",
+    "_meta": {
+      "title": "MAGI-2 · Refiner",
+      "refiner_url": "https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/tree/main/magi2_refiner",
+      "one_step_lora_url": "https://huggingface.co/gc558/MAGI-2-preview-F1-Distill-RL-LoRAs/resolve/main/refiner_w1t7_1step_r128/adapters.pt?download=true"
+    },
     "inputs": {
       "samples": [
         "4",
