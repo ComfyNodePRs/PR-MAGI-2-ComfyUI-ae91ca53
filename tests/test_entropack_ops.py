@@ -413,3 +413,45 @@ def test_batched_routing_skips_empty_slabs_and_preserves_head_order():
     for x, h in zip(inputs, [2, 0]):
         expected[:, h, 0] = x[:, 0] * ((ids[h] + 4 * h + 1) * probs[h]).sum(-1)
     torch.testing.assert_close(result, expected)
+
+
+def test_cache_budget_rechecked_on_every_run(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import torch
+    from backend import advisor, entropack_ops as eo, kept_ram, w4a8_ops
+
+    gib = 1 << 30
+    (tmp_path / "model.safetensors.index.json").write_text(json.dumps({
+        "metadata": {"format": "magi2_entropack_v1"}, "weight_map": {},
+    }))
+    monkeypatch.setattr(kept_ram, "_ep_state", {})
+    monkeypatch.setattr(kept_ram, "_packs", {})
+    monkeypatch.setattr(kept_ram, "KEEP", True)
+    monkeypatch.setattr(eo, "_import_entropack", lambda: SimpleNamespace(EntroPackLossyConfig=lambda **kw: kw))
+    monkeypatch.setattr(advisor, "_detect_ram", lambda: (64, 60))
+    model = SimpleNamespace(block=SimpleNamespace(layers=[]), reset_buffers=lambda: None,
+                            pre_adapter=SimpleNamespace(rope=SimpleNamespace(to_empty=lambda **kw: None)))
+
+    def run(free, requested=0):
+        monkeypatch.setattr(w4a8_ops, "_really_free_bytes", lambda: free)
+        return eo.EntroPackMagi2Wrapper(model, tmp_path, torch.device("cpu"), ram_cache_gb=requested)
+
+    first = run(60 * gib)
+    assert first.ram_cache_bytes == 40 * gib
+    first.reader._ram_cache.update(a=torch.zeros(64, dtype=torch.uint8), b=torch.zeros(64, dtype=torch.uint8))
+    first.reader._non_moe_cpu["raw"] = torch.zeros(256, dtype=torch.uint8)
+    first.close()
+
+    # Free memory has fallen. Only reusable slabs count toward the new cap.
+    second = run(20 * gib - 32)
+    assert second.ram_cache_bytes == 96
+    assert second.reader._ram_used == 64
+    second.keep_ram_free(64)
+    assert second.reader.ram_cache_bytes == 32
+    assert not second.reader._ram_cache and second.reader._ram_used == 0
+    second.close()
+
+    for free, requested, expected in [(40, 0, 20), (32, 48, 20), (32, 4, 4), (8, 24, 0), (0, 0, 0)]:
+        wrapper = run(free * gib, requested)
+        assert wrapper.reader.ram_cache_bytes == expected * gib
+        wrapper.close()

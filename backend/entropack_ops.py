@@ -155,19 +155,10 @@ class EntroPackHardwareProfile:
 
 
 def _available_ram_bytes() -> int:
-    try:
-        with open("/proc/meminfo", "r", encoding="utf-8") as f:
-            for line in f:
-                if line.startswith("MemAvailable:"):
-                    return int(line.split()[1]) * 1024
-    except OSError:
-        pass
-    try:
-        import psutil  # type: ignore
+    # Use the same host and Linux cgroup checks as QTIP.
+    from .w4a8_ops import _really_free_bytes
 
-        return int(psutil.virtual_memory().available)
-    except Exception:
-        return 0
+    return _really_free_bytes() or 0
 
 
 def detect_hardware_profile(device: torch.device | str = "cuda") -> EntroPackHardwareProfile:
@@ -1120,14 +1111,31 @@ class EntroPackMagi2Wrapper:
         self.layer_progress_cb = layer_progress_cb
         self.total_steps = max(1, int(total_steps))
         self._step_idx = 0
-        self._ram_reserve_bytes = int(8.0 * (1024**3))
         self.show_simulations = bool(show_simulations)
         self.simulation_svg_path = simulation_svg_path
 
+        from . import advisor, kept_ram
+
+        # Release unrelated caches before measuring. MemAvailable already
+        # excludes retained slabs, so count those once, but not raw tensors.
+        model_key = str(Path(model_dir))
+        kept_ram.drop(all_but=f"ep:{model_key}")
         self.hw = detect_hardware_profile(self.device)
-        # Keep safe headroom for OS/ComfyUI when caller requests 0 (auto) or overshoots available RAM
-        if self.ram_cache_bytes == 0 and self.hw.ram_available_bytes > int(16 * (1024**3)):
-            self.ram_cache_bytes = max(0, self.hw.ram_available_bytes - int(12 * (1024**3)))
+        available = self.hw.ram_available_bytes
+        reused = kept_ram.ep_slab_bytes(model_key)
+        gib = 1 << 30
+        requested = self.ram_cache_bytes
+        reserve_gib = 12.0 if requested else max(20.0, 0.22 * advisor._detect_ram()[0])
+        self._ram_reserve_bytes = int(reserve_gib * gib)
+        safe_cap = max(0, available + reused - self._ram_reserve_bytes)
+        self.ram_cache_bytes = min(requested, safe_cap) if requested else safe_cap
+        mode = f"{requested / gib:.1f} GiB requested" if requested else "auto"
+        print(
+            f"[MAGI2-EntroPack] RAM check ({mode}): {available / gib:.1f} GiB available, "
+            f"{reused / gib:.1f} GiB reusable, {reserve_gib:.1f} GiB reserved, "
+            f"cache limit {self.ram_cache_bytes / gib:.1f} GiB",
+            flush=True,
+        )
         self.reader = EntroPackSlabReader(
             model_dir=model_dir,
             device=self.device,
@@ -1389,7 +1397,12 @@ class EntroPackMagi2Wrapper:
     def keep_ram_free(self, extra_bytes: int) -> None:
         self._ram_reserve_bytes += int(extra_bytes)
         self.ram_cache_bytes = max(0, self.ram_cache_bytes - int(extra_bytes))
+        # Long-video planning runs after restore but before prefetch starts.
+        # Lowering the limit alone would leave the old pinned slabs resident.
         self.reader.ram_cache_bytes = self.ram_cache_bytes
+        while self.reader._ram_used > self.ram_cache_bytes and self.reader._ram_cache:
+            _, slab = self.reader._ram_cache.popitem()
+            self.reader._ram_used -= slab.numel() * slab.element_size()
 
     def set_part_sizes(self, experts: int, tokens: int) -> None:
         self.experts_per_batch = max(8, int(experts))

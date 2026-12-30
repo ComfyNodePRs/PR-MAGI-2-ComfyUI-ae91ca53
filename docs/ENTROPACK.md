@@ -109,7 +109,7 @@ Measured locally on **RTX 5090 (32 GB, PCIe Gen5)** against real uploaded shard 
 - [`backend/entropack_ops.py`](../backend/entropack_ops.py): **hardware-adaptive 3-tier engine** (`detect_hardware_profile()` probes GPU `sm_XX`, free VRAM, available RAM, CPU cores):
   - **Tier 1 — Compressed `uint8` VRAM LRU cache** (`4–7×` denser than BF16, zero PCIe H2D on hits).
   - **Tier 2 — Static first-N-GiB pinned RAM cache** (auto-sizes to available RAM minus `12 GiB` OS headroom when `ram_cache_gb=0`; replaces cyclic LRU so `model > ram_cache` still keeps `~95%` pinned instead of thrashing at `0%` hits — **`13.5×` speedup** on RTX 4090 `2b` @ `116 GiB` cap, commit `e818b27`).
-  - **`keep_in_ram` (`240fee3`)** — retains pinned slabs, non-MoE tensors, and parsed headers across consecutive videos (**0 SSD reads** on video 2+, cutting Step 1 from `212–275s` down to `17.5–22.8s`).
+  - **`keep_in_ram` (`240fee3`)** — retains pinned slabs, non-MoE tensors, and parsed headers across consecutive videos when they fit the next run’s budget. A full cache avoided model reads on subsequent videos in the benchmark below.
   - **Tier 3 — Parallel positional `os.pread`** (`io_threads=auto`, bounded async slab/layer prefetch, skips `pin_memory()` on uncached cold slabs `+43%`).
   - **Double-buffered ping-pong `copy_stream ∥ compute_stream` + SM120 Triton `_grouped_mm_triton`** (event-synchronized, zero race conditions; falls back to Python loop if Triton unavailable): real RTX 5090 `model-00012` (256 experts/head, `top-8`, `swiglu7`, `36L×16H` 100%-active MoE):
     - `SYNC_RAM` (`2.3b`, Python loop): `67.69 ms/head` (`38.99s/step`)
@@ -183,7 +183,7 @@ Measured end-to-end with **DMD2 v3 `g0042` LoRA (`6–8` steps, `12.5 fps`)**, r
 
 > **Key takeaways for home PCs:**
 > - **VRAM:** With `32c2f66` chunked dense/shared MLPs, `entropack_2b` peaks at **`10.25–10.74 GiB`** at `640×352` (with `vram_cache=4G`, so **~`6.3 GiB`** working VRAM with `vram_cache=0G`) and fits **`1280×720 × 10s`** inside **`23.48 GiB`** on `24 GB` GPUs!
-> - **RAM:** Always enable `keep_in_ram` when generating multiple videos in one session; `e818b27`'s static-pin RAM cache eliminates the `13.5×` LRU thrash penalty when a model slightly exceeds `ram_cache_gb`.
+> - **RAM.** Enable `keep_in_ram` to reuse weights between videos if you have enough memory. Leave it off on memory-constrained systems so the cache is released after each run.
 
 ### Models Larger Than the RAM (`backend/slab_plan.py`)
 
@@ -192,6 +192,8 @@ When a model does not fit in the RAM, the reader gives every slab one fixed plac
 1. **On the card:** as many slabs as `vram_cache_gb` allows. They do not take RAM as well.
 2. **In RAM:** up to `ram_gb`, and they stay there.
 3. **On the SSD:** the rest, spread evenly over the step, so the disk reads while the card computes.
+
+**RAM checks on each run.** With `ram_gb = 0`, the sampler checks current available memory and targets a reserve of 20 GiB or 22% of total RAM, whichever is larger. A manual setting is an upper limit and leaves a target reserve of 12 GiB. Both modes account for reusable slabs of the same model and Linux container limits. Long videos can reduce the cache further. Look for `[MAGI2-EntroPack] RAM check` in the console to see the budget. The cache limit only applies to compressed slabs. Other allocations and applications can still use memory during generation.
 
 Measured on an RTX 5090 with the 128 GiB mix, 896×512, 65 frames, SSD 4.8 GB/s:
 

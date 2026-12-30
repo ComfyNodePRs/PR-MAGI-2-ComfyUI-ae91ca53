@@ -47,6 +47,12 @@ def put_ep(model: str, ram_cache: dict, non_moe_cpu: dict, meta_cache: dict) -> 
     _ep_state[f"ep:{model}"] = (dict(ram_cache), dict(non_moe_cpu), dict(meta_cache))
 
 
+def ep_slab_bytes(model: str) -> int:
+    """Only these slabs can be reused without allocating more host memory."""
+    state = _ep_state.get(f"ep:{model}")
+    return _size(state[0]) if state else 0
+
+
 def take_ep(model: str, limit: int) -> tuple[dict, dict, dict] | None:
     """Pop retained EntroPack caches for ``model`` so the next run skips cold SSD reads & pinning. Slabs beyond
     ``limit`` bytes and every other model are dropped: two of them do not fit in RAM."""

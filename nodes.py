@@ -1069,7 +1069,11 @@ class MAGI2LoadModel:
             raise FileNotFoundError(f"Invalid MAGI-2 checkpoint: {model_path}")
         prog_dir, prog_bpw = resolve_progressive_experts(model_path, progressive_experts_dir, progressive_bpw)
         code_dir = find_magi2_code_dir()
-        if float(ram_gb) <= 0:
+        # ComfyUI may reuse this bundle across prompts. EntroPack resolves
+        # automatic RAM in the sampler, after the text encoder is unloaded.
+        from .backend.entropack_ops import is_entropack_dir
+
+        if float(ram_gb) <= 0 and not is_entropack_dir(model_path):
             ram_gb = automatic_ram_gb()
             print(f"[MAGI2-W4A8] ram_gb is on automatic: up to {ram_gb:g} GB of the free RAM", flush=True)
         swap = SwapConfig(
