@@ -161,15 +161,26 @@ Exact per-phase profiling (`640×352`, `4s @ 12.5 fps`, `DMD2 v3 g0042`, RTX 509
 
 ---
 
-## Planned Feature: Mixed-BPP Auto Model Builder (`MAGI2EntroPackBuilder`)
+## Mixed-BPP Auto Model Builder (`MAGI2EntroPackBuilder`)
 
-Because every MoE layer (`L2..L37`) lives in its own independent `.safetensors` shard and all 5 tiers (`1.7b`, `2b`, `2.3b`, `3b`, `3.4b`) share **identical tensor keys, `chunk_experts=64`, and non-MoE `6.0b` weights**, custom **Mixed-BPP** checkpoints can be assembled **with zero re-quantization**:
+> **Status: Live on `main`** (`backend/entropack_builder.py`, node **`MAGI-2 · EntroPack Builder`**, CLI `build_entropack_mix.py`).
 
-1. User picks a goal/budget (e.g., *"Fit my RAM"*, *"Best quality up to 160 GB"*, or a quality-vs-size slider).
-2. Reads available RAM/VRAM/disk and picks a per-layer shard recipe informed by measured layer sensitivity (e.g., sensitive early/late layers at `3.4b`, middle layers at `2.3b`, tolerant layers at `2b`/`1.7b` → near-`3.0–3.4b` quality in `~155–165 GB`).
-3. Downloads **only the 41 selected shards** from `Alissonerdx/MAGI-2-ComfyUI` (`main`) and writes a single `model.safetensors.index.json` compatible with existing `Load Model` + `MAGI2Sampler` nodes.
-4. `backend/entropack_ops.py` will read per-chunk `target_bpp` from `__metadata__.entropack_meta` (~5-line change).
-5. **Implementation waits** until all 41/41 shards complete and per-layer sensitivity is measured on real videos (no guessing!).
+Because every MoE layer (`L2..L37`) lives in its own independent `.safetensors` shard (`model-00004` .. `model-00039`) and all 5 tiers (`1.7b`, `2b`, `2.3b`, `3b`, `3.4b`) share **100% identical tensor keys (`5,392`), `chunk_experts=64`, and non-MoE `6.0b` weights**, custom **Mixed-BPP** checkpoints can be assembled **with zero re-quantization**:
+
+1. Pick a strategy: **`Edge-Protected (Best Quality/GB)`**, **`Balanced Uniform`**, **`Auto (Fit My RAM)`**, or **`Custom Layer Recipe`** (e.g. `2-6:3.4, 7-32:2.3, 33-37:3.4`).
+2. Preview instantly with `download_now = False` (or `--dry-run` in CLI) — zero bytes downloaded.
+3. Enable `download_now = True` to download **only the 41 selected shards** (or hardlink local `entropack_*_sharded` folders via `local_source_root`) and write one `model.safetensors.index.json` compatible with **`Load Model`** and **`MAGI2Sampler`**.
+4. `backend/entropack_ops.py` reads `per_shard_bpp` and `mixed_bpp` directly from `model.safetensors.index.json`.
+
+```bash
+# Preview best mix for a 160 GB budget
+python build_entropack_mix.py --budget-gb 160 --dry-run
+
+# Auto-detect free RAM and build directly into your MAGI-2 models folder
+python build_entropack_mix.py --strategy "Auto (Fit My RAM)" --output-dir /path/to/entropack_mix
+```
+
+> **Note:** `Edge-Protected` uses an early/late-layer heuristic prior until real per-layer sensitivity is measured across `L2..L37`.
 
 ---
 

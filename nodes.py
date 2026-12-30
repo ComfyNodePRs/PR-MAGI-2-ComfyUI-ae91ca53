@@ -1540,9 +1540,139 @@ class MAGI2HardwareAdvisor:
         )
 
 
+class MAGI2EntroPackBuilder:
+    CATEGORY = "MAGI-2"
+    RETURN_TYPES = ("STRING", "STRING", "FLOAT", "FLOAT")
+    RETURN_NAMES = ("model_path", "summary", "estimated_gb", "effective_bpp")
+    FUNCTION = "build"
+    DESCRIPTION = (
+        "Build a custom Mixed-BPP EntroPack model folder tailored to your RAM or disk budget "
+        "by combining per-layer shards from the 5 published tiers (1.7b, 2b, 2.3b, 3b, 3.4b) "
+        "with zero re-quantization. Preview mode is instant and downloads nothing."
+    )
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        from .backend.entropack_builder import STRATEGIES
+
+        return {
+            "required": {
+                "strategy": (
+                    STRATEGIES,
+                    {
+                        "default": STRATEGIES[0],
+                        "tooltip": (
+                            "How to pick the quality of each MoE layer (L2-L37). "
+                            "Edge-Protected upgrades early and late layers first within your size budget. "
+                            "Auto (Fit My RAM) reads your free system RAM automatically."
+                        ),
+                    },
+                ),
+                "budget_gb": (
+                    "FLOAT",
+                    {
+                        "default": 160.0,
+                        "min": 114.0,
+                        "max": 220.0,
+                        "step": 1.0,
+                        "tooltip": "Target maximum model size in GB (ignored by Auto and Custom modes).",
+                    },
+                ),
+                "download_now": (
+                    "BOOLEAN",
+                    {
+                        "default": False,
+                        "tooltip": (
+                            "Off = preview recipe only (instant, 0 bytes downloaded). "
+                            "On = download only the 41 selected shards and write model.safetensors.index.json."
+                        ),
+                    },
+                ),
+            },
+            "optional": {
+                "output_dir": (
+                    "STRING",
+                    {
+                        "default": "",
+                        "advanced": True,
+                        "tooltip": "Where to place the assembled entropack_* folder. Blank uses your first MAGI-2 models folder.",
+                    },
+                ),
+                "custom_recipe": (
+                    "STRING",
+                    {
+                        "default": "2-6:3.4, 7-32:2.3, 33-37:3.4",
+                        "advanced": True,
+                        "tooltip": "Used only when strategy is Custom Layer Recipe (e.g. '2-6:3.4, 7-32:2.3, 33-37:3.4').",
+                    },
+                ),
+                "local_source_root": (
+                    "STRING",
+                    {
+                        "default": "",
+                        "advanced": True,
+                        "tooltip": "Optional parent folder containing already-downloaded entropack_*_sharded folders to hardlink instead of re-downloading.",
+                    },
+                ),
+                "ram_reserve_gb": (
+                    "FLOAT",
+                    {
+                        "default": 12.0,
+                        "min": 4.0,
+                        "max": 64.0,
+                        "step": 1.0,
+                        "advanced": True,
+                        "tooltip": "RAM kept free for Windows/Linux and ComfyUI in Auto (Fit My RAM) mode.",
+                    },
+                ),
+            },
+        }
+
+    def build(
+        self,
+        strategy: str,
+        budget_gb: float,
+        download_now: bool,
+        output_dir: str = "",
+        custom_recipe: str = "2-6:3.4, 7-32:2.3, 33-37:3.4",
+        local_source_root: str = "",
+        ram_reserve_gb: float = 12.0,
+    ):
+        from pathlib import Path
+
+        from .backend.entropack_builder import build_entropack_mix, plan_entropack_mix
+        from .backend.paths import _folder_roots
+
+        plan = plan_entropack_mix(
+            strategy=strategy,
+            budget_gb=float(budget_gb),
+            custom_recipe=custom_recipe,
+            ram_reserve_gb=float(ram_reserve_gb),
+        )
+        out_str = (output_dir or "").strip()
+        if out_str:
+            target = Path(out_str).expanduser().resolve()
+        else:
+            roots = _folder_roots(("magi2",))
+            base = roots[0] if roots else Path.cwd() / "models" / "magi2"
+            target = Path(base) / plan.suggested_folder_name()
+
+        if download_now:
+            src_root = (local_source_root or "").strip() or None
+            built_path = build_entropack_mix(plan, target, local_source_root=src_root)
+            summary = plan.format_summary(built_path, built=True)
+            print(summary, flush=True)
+            return (str(built_path), summary, round(plan.estimated_gb, 2), round(plan.effective_bpp, 3))
+
+        summary = plan.format_summary(target, built=False)
+        print(summary, flush=True)
+        return (str(target), summary, round(plan.estimated_gb, 2), round(plan.effective_bpp, 3))
+
+
 _REGISTRY = [
     # Clean V2 workflow nodes
     (MAGI2HardwareAdvisor, "MAGI-2 · Hardware Advisor"),
+    (MAGI2EntroPackBuilder, "MAGI-2 · EntroPack Builder"),
     (MAGI2LoadModel, "MAGI-2 · Load Model"),
     (MAGI2EmptyLatent, "MAGI-2 · Empty Latent"),
     (MAGI2Sampler, "MAGI-2 · Sampler"),

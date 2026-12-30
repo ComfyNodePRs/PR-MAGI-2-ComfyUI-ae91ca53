@@ -271,10 +271,17 @@ class EntroPackSlabReader:
         self.chunk_experts: int = int(self.meta.get("chunk_experts", 64))
         self.target_bpp: float = float(self.meta.get("target_bpp", 2.3))
         self.non_moe_bpp: float = float(self.meta.get("non_moe_bpp", 6.0))
+        raw_psb = self.meta.get("per_shard_bpp") or {}
+        self.per_shard_bpp: dict[str, float] = {str(k): float(v) for k, v in raw_psb.items()}
+        self.is_mixed_bpp: bool = bool(self.meta.get("mixed_bpp", len(set(self.per_shard_bpp.values())) > 1))
 
         self._ep = _import_entropack()
         self._moe_cfg = self._ep.EntroPackLossyConfig(target_bpp=self.target_bpp)
         self._non_moe_cfg = self._ep.EntroPackLossyConfig(target_bpp=self.non_moe_bpp)
+        self._bpp_cfgs: dict[float, Any] = {
+            self.target_bpp: self._moe_cfg,
+            self.non_moe_bpp: self._non_moe_cfg,
+        }
 
         self._lock = threading.Lock()
         self._fds: dict[str, int] = {}
@@ -591,6 +598,19 @@ class EntroPackSlabReader:
             # Never crash on VRAM pressure — just skip caching this slab
             return blob_gpu
 
+    def _cfg_for_key(self, key: str, is_non_moe: bool = False) -> Any:
+        if is_non_moe:
+            return self._non_moe_cfg
+        shard = self.weight_map.get(key)
+        bpp = self.per_shard_bpp.get(shard) if shard is not None else None
+        if bpp is None:
+            return self._moe_cfg
+        cfg = self._bpp_cfgs.get(bpp)
+        if cfg is None:
+            cfg = self._ep.EntroPackLossyConfig(target_bpp=bpp)
+            self._bpp_cfgs[bpp] = cfg
+        return cfg
+
     def _decompress_gpu_blob(self, key: str, blob_gpu: Tensor, is_non_moe: bool = False) -> Tensor:
         parsed = self._ep_meta_cache.get(key)
         if parsed is not None and self._ct_views_fn is not None:
@@ -606,7 +626,7 @@ class EntroPackSlabReader:
             ct.validate()
         else:
             ct = self._ep.CompressedTensor.from_state_dict({"entropack_quant_state": blob_gpu})
-        cfg = self._non_moe_cfg if is_non_moe else self._moe_cfg
+        cfg = self._cfg_for_key(key, is_non_moe=is_non_moe)
         return self._ep.decompress(ct, cfg)
 
     def _stage_slab_h2d(self, key: str, role: Any, stream: torch.cuda.Stream | None = None) -> tuple[bool, Tensor]:
@@ -849,7 +869,7 @@ class EntroPackMagi2Wrapper:
         )
         print(
             f"[MAGI2-EntroPack] Auto-plan ({self.hw.device_name}, sm_{self.hw.compute_capability[0]}{self.hw.compute_capability[1]}): "
-            f"bpp={self.reader.target_bpp} (non_moe={self.reader.non_moe_bpp}, chunk={self.reader.chunk_experts}) | "
+            f"bpp={self.reader.target_bpp}{' (MIXED)' if self.reader.is_mixed_bpp else ''} (non_moe={self.reader.non_moe_bpp}, chunk={self.reader.chunk_experts}) | "
             f"VRAM_cache={self.vram_cache_bytes / (1024**3):.1f} GiB (compressed) | "
             f"RAM_cache={self.ram_cache_bytes / (1024**3):.1f} GiB | "
             f"SSD_io={self.hw.recommended_io_threads} thr | ping_pong={self.reader.enable_ping_pong} | "
