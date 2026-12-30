@@ -155,7 +155,13 @@ Exact per-phase profiling (`640×352`, `4s @ 12.5 fps`, `DMD2 v3 g0042`, RTX 509
 | **6-step warm video** | `~1.94 min` | **`~1.20 min`** | **`-44s` saved** |
 | **Peak VRAM / RAM** | `24.87 / 141.90 GiB` | `24.87 / 142.91 GiB` | same VRAM |
 
-### Cross-GPU Consumer Benchmarks (`e818b27`, 128 GB RAM Cap)
+### Cross-GPU Consumer Benchmarks (`e818b27`, Linux Host Caveat)
+
+> **Real-PC caveat (OS page cache):** On the `3090`/`4090` pod runs below, `ram_cache` was capped at `116 GiB`, but the Linux hosts have `168–220 GiB` total RAM. **`1.7b` (`106.1 GiB`)** truly fits inside `116 GiB` with zero overflow. **`2b` (`122.3 GiB`)** spilled `6 GiB` into the host's Linux OS page cache instead of hitting NVMe every step — on a real `64 / 96 / 128 GB` home PC (where OS + browser + ComfyUI leave `~44 / 76 / 108 GiB`), overflow comes directly from the SSD. Always plan **tier sizing** against usable RAM (`RAM - ~20 GiB`):
+> - **`64 GB` PC (`~44–48 GiB` usable):** streams heavily from SSD — prefer `1.7b` (`~60 GiB`/step) or `QTIP-1.5-Mix` (`105 GiB`).
+> - **`96 GB` PC (`~76–80 GiB` usable):** `1.7b` streams `~28 GiB`/step from SSD; `2b` streams `~44 GiB`/step.
+> - **`128 GB` PC (`~108–112 GiB` usable):** **`1.7b` (`106.1 GiB`)** fits nearly `100%` in RAM+VRAM; `2b` spills `~12 GiB`/step (`e818b27` static-pin prevents LRU thrash!).
+> - **`3b` (`176.8 GiB`) / `3.4b` (`198.4 GiB`):** workstation / `256 GB+` RAM tiers.
 
 Measured end-to-end with **DMD2 v3 `g0042` LoRA (`6` steps, `12.5 fps`)**, real video + stereo audio decode (`tile_size=512`), across consumer `24 GB` and `32 GB` GPUs:
 
