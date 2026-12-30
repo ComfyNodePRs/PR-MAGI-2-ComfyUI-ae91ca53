@@ -64,3 +64,46 @@ def test_pread_matches_safetensors_and_prefetch(tmp_path: Path) -> None:
         r.close()
     finally:
         eo._import_entropack = orig_imp
+
+
+def test_hardware_profile_and_compressed_vram_cache(tmp_path: Path) -> None:
+    import types
+    import torch
+    from safetensors.torch import save_file
+    import backend.entropack_ops as eo
+
+    prof = eo.detect_hardware_profile("cpu")
+    assert prof.recommended_io_threads >= 4
+    assert prof.cpu_threads >= 1
+
+    t1 = torch.arange(0, 2048, dtype=torch.uint8)
+    shard = tmp_path / "model-00001-of-00001.safetensors"
+    save_file({"k1": t1}, str(shard), metadata={"entropack_meta": json.dumps({})})
+    idx = tmp_path / "model.safetensors.index.json"
+    idx.write_text(
+        json.dumps(
+            {
+                "metadata": {"format": "magi2_entropack_v1", "target_bpp": 2.3, "non_moe_bpp": 6.0},
+                "weight_map": {"k1": shard.name},
+            }
+        )
+    )
+    orig_imp = eo._import_entropack
+    eo._import_entropack = lambda: types.SimpleNamespace(
+        EntroPackLossyConfig=lambda **kw: kw,
+        CompressedTensor=types.SimpleNamespace(from_state_dict=lambda sd: sd["entropack_quant_state"]),
+        decompress=lambda ct, cfg: ct.float(),
+    )
+    try:
+        r = eo.EntroPackSlabReader(tmp_path, device="cpu", ram_cache_bytes=0, vram_cache_bytes=4096, pin_memory=False)
+        out1 = r.decode_slab_gpu("k1", role="gu")
+        out2 = r.decode_slab_gpu("k1", role="gu")
+        assert torch.equal(out1, out2)
+        st = r.stats()
+        assert st["ssd_reads"] == 1
+        assert st["vram_hits"] == 1
+        r.clear_vram_cache()
+        assert r.stats()["vram_used_bytes"] == 0
+        r.close()
+    finally:
+        eo._import_entropack = orig_imp

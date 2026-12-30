@@ -91,7 +91,14 @@ Measured locally on **RTX 5090 (32 GB, PCIe Gen5)** against real uploaded shard 
 
 ## Backend & High-Token Kernel Foundation
 
-- [`backend/entropack_ops.py`](../backend/entropack_ops.py): parallel positional `os.pread` (`io_threads=8`), bounded async slab & next-layer prefetch, skips `pin_memory()` on uncached cold slabs (`+43%`), high-water-mark GPU slab buffer, and `torch<2.10` compat shim.
+- [`backend/entropack_ops.py`](../backend/entropack_ops.py): **hardware-adaptive 3-tier engine** (`detect_hardware_profile()` probes GPU `sm_XX`, free VRAM, available RAM, CPU cores):
+  - **Tier 1 — Compressed `uint8` VRAM LRU cache** (`4–7×` denser than BF16, zero PCIe H2D on hits).
+  - **Tier 2 — Pinned RAM LRU cache** (auto-sizes to available RAM minus `12 GiB` OS headroom when `ram_cache_gb=0`).
+  - **Tier 3 — Parallel positional `os.pread`** (`io_threads=auto`, bounded async slab/layer prefetch, skips `pin_memory()` on uncached cold slabs `+43%`).
+  - **Double-buffered ping-pong `copy_stream ∥ compute_stream`** (event-synchronized, zero race conditions): real RTX 5090 `model-00012` (`2.3b`, 256 experts/head, `top-8`, `swiglu7`):
+    - `SYNC_RAM`: `67.69 ms/head` (`38.99s/step` extrap. `36L×16H`)
+    - **`PINGPONG_RAM`**: **`25.88 ms/head`** (`14.91s/step`) — **`2.62×` faster**, `max_abs_diff = 0.000000`
+    - **`VRAM_CACHE_1GB`**: **`22.50 ms/head`** (`12.96s/step`) — **`3.01×` faster**, `max_abs_diff = 0.000000`
 - [`backend/entropack_kernels.py`](../backend/entropack_kernels.py):
   - **`fast_convrot_256`** — exact `O(N)` radix-4 Triton butterfly (`H_4 = 0.5*(J_4 - 2*anti_I_4)`, `num_warps=1`): **`1.40×–2.28×`** faster than BF16 `matmul` (`0.017 ms` @ `8192×512`, `0.074 ms` @ `16384×2048`).
   - **`fused_convrot256_quant_int8`** — single-pass `ConvRot-256 + per-row INT8 quantize` (`cos = 1.0000000`): **`3.35×`** @ `8192×512` (`0.062 → 0.018 ms`), **`2.28×`** @ `16384×512` (`0.046 → 0.020 ms`).

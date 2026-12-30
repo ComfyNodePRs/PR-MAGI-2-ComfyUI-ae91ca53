@@ -115,6 +115,74 @@ _SAFETENSORS_DTYPES: dict[str, torch.dtype] = {
 }
 
 
+from dataclasses import dataclass
+
+
+@dataclass
+class EntroPackHardwareProfile:
+    """Detected hardware capabilities used to adapt EntroPack streaming."""
+
+    device_name: str
+    compute_capability: tuple[int, int]
+    vram_total_bytes: int
+    vram_free_bytes: int
+    ram_available_bytes: int
+    cpu_threads: int
+    recommended_io_threads: int
+    supports_int8_tc: bool
+    supports_fp8_tc: bool
+
+
+def _available_ram_bytes() -> int:
+    try:
+        with open("/proc/meminfo", "r", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+    except OSError:
+        pass
+    try:
+        import psutil  # type: ignore
+
+        return int(psutil.virtual_memory().available)
+    except Exception:
+        return 0
+
+
+def detect_hardware_profile(device: torch.device | str = "cuda") -> EntroPackHardwareProfile:
+    """Probe GPU, VRAM, RAM, and CPU to choose adaptive streaming parameters."""
+    dev = torch.device(device)
+    cpu_n = os.cpu_count() or 4
+    io_thr = max(4, min(12, cpu_n // 2))
+    ram_avail = _available_ram_bytes()
+    if dev.type == "cuda" and torch.cuda.is_available():
+        props = torch.cuda.get_device_properties(dev)
+        cc = (int(props.major), int(props.minor))
+        free_v, total_v = torch.cuda.mem_get_info(dev)
+        return EntroPackHardwareProfile(
+            device_name=props.name,
+            compute_capability=cc,
+            vram_total_bytes=int(total_v),
+            vram_free_bytes=int(free_v),
+            ram_available_bytes=ram_avail,
+            cpu_threads=cpu_n,
+            recommended_io_threads=io_thr,
+            supports_int8_tc=(cc >= (8, 0)),
+            supports_fp8_tc=(cc >= (8, 9)),
+        )
+    return EntroPackHardwareProfile(
+        device_name="CPU",
+        compute_capability=(0, 0),
+        vram_total_bytes=0,
+        vram_free_bytes=0,
+        ram_available_bytes=ram_avail,
+        cpu_threads=cpu_n,
+        recommended_io_threads=io_thr,
+        supports_int8_tc=False,
+        supports_fp8_tc=False,
+    )
+
+
 def _read_safetensors_header(path: Path) -> tuple[int, dict[str, Any], dict[str, Any]]:
     """Read only the JSON header & byte offset base of a safetensors shard."""
     with path.open("rb") as f:
@@ -139,16 +207,20 @@ class EntroPackSlabReader:
         model_dir: str | Path,
         device: torch.device | str = "cuda",
         ram_cache_bytes: int = 0,
+        vram_cache_bytes: int = 0,
         pin_memory: bool = True,
         io_threads: int = 8,
         prefetch_ahead: int = 8,
+        enable_ping_pong: bool = True,
     ) -> None:
         self.model_dir = Path(model_dir)
         self.device = torch.device(device)
         self.ram_cache_bytes = max(0, int(ram_cache_bytes))
+        self.vram_cache_bytes = max(0, int(vram_cache_bytes))
         self.pin_memory = bool(pin_memory) and self.device.type == "cuda"
         self.io_threads = max(1, int(io_threads))
         self.prefetch_ahead = max(0, int(prefetch_ahead))
+        self.enable_ping_pong = bool(enable_ping_pong) and self.device.type == "cuda"
 
         idx_path = self.model_dir / "model.safetensors.index.json"
         idx_obj = json.loads(idx_path.read_text())
@@ -173,6 +245,12 @@ class EntroPackSlabReader:
         self._shard_meta: dict[str, dict[str, Any]] = {}
         self._ram_cache: OrderedDict[str, Tensor] = OrderedDict()
         self._ram_used: int = 0
+        # Compressed uint8 slab VRAM LRU cache (4-7x denser than BF16!)
+        self._vram_cache: OrderedDict[str, Tensor] = OrderedDict()
+        self._vram_used: int = 0
+        self.vram_hits: int = 0
+        self.ram_hits: int = 0
+        self.ssd_reads: int = 0
 
         # Background parallel pread pool & bounded in-flight prefetch futures
         self._io_pool: ThreadPoolExecutor | None = (
@@ -182,9 +260,33 @@ class EntroPackSlabReader:
         )
         self._inflight: OrderedDict[str, Future[Tensor]] = OrderedDict()
 
-        # Reusable single-slab GPU high-water-mark buffers (zero malloc/free churn!)
-        self._gpu_slab: dict[str, Tensor] = {}
-        self._ct_cache: dict[tuple[str, int, int], Any] = {}
+        # Reusable GPU high-water-mark slab buffers (2 slots for ping-pong overlap!)
+        self._gpu_slab: dict[Any, Tensor] = {}
+        self._ct_cache: dict[tuple[Any, int, int], Any] = {}
+        self._copy_stream: torch.cuda.Stream | None = (
+            torch.cuda.Stream(device=self.device) if self.enable_ping_pong else None
+        )
+        self._copy_done: list[torch.cuda.Event] = (
+            [torch.cuda.Event(), torch.cuda.Event()] if self.enable_ping_pong else []
+        )
+        self._compute_done: list[torch.cuda.Event] = (
+            [torch.cuda.Event(), torch.cuda.Event()] if self.enable_ping_pong else []
+        )
+        self._slot_primed: list[bool] = [False, False]
+
+    def stats(self) -> dict[str, int]:
+        return {
+            "vram_hits": self.vram_hits,
+            "ram_hits": self.ram_hits,
+            "ssd_reads": self.ssd_reads,
+            "vram_used_bytes": self._vram_used,
+            "ram_used_bytes": self._ram_used,
+        }
+
+    def clear_vram_cache(self) -> None:
+        self._vram_cache.clear()
+        self._vram_used = 0
+        self._ct_cache = {k: v for k, v in self._ct_cache.items() if k[0] != "vram_cached"}
 
     def close(self) -> None:
         with self._lock:
@@ -206,8 +308,11 @@ class EntroPackSlabReader:
             self._shard_hdr.clear()
             self._ram_cache.clear()
             self._ram_used = 0
+        self._vram_cache.clear()
+        self._vram_used = 0
         self._gpu_slab.clear()
         self._ct_cache.clear()
+        self._slot_primed = [False, False]
 
     def _open_shard(self, shard_name: str) -> tuple[int, int, dict[str, Any], dict[str, Any]]:
         with self._lock:
@@ -299,8 +404,10 @@ class EntroPackSlabReader:
             cached = self._ram_cache.get(key)
             if cached is not None:
                 self._ram_cache.move_to_end(key)
+                self.ram_hits += 1
                 return cached
             fut = self._inflight.pop(key, None)
+        self.ssd_reads += 1
         if fut is not None:
             blob = fut.result()
         else:
@@ -323,28 +430,69 @@ class EntroPackSlabReader:
                 self._ram_used += nbytes
         return blob
 
-    def decode_slab_gpu(self, key: str, role: str, is_non_moe: bool = False) -> Tensor:
-        """Transfer one contiguous uint8 slab via H2D and decode straight to BF16 on GPU."""
-        blob_cpu = self._read_slab_cpu(key)
-        nbytes = int(blob_cpu.numel())
+    def _get_gpu_slot(self, role: Any, nbytes: int) -> Tensor:
         cap = self._gpu_slab.get(role)
         if cap is None or cap.numel() < nbytes:
-            # Allocate with small headroom so slight slab-size variations never trigger reallocs
             alloc_n = max(nbytes, int(nbytes * 1.05))
             cap = torch.empty(alloc_n, dtype=torch.uint8, device=self.device)
             self._gpu_slab[role] = cap
             self._ct_cache = {k: v for k, v in self._ct_cache.items() if k[0] != role}
-        cur = cap[:nbytes]
-        cur.copy_(blob_cpu, non_blocking=True)
-        ck = (role, nbytes, int(cap.data_ptr()))
+        return cap[:nbytes]
+
+    def _maybe_cache_vram_slab(self, key: str, blob_gpu: Tensor) -> Tensor:
+        nbytes = int(blob_gpu.numel())
+        if self.vram_cache_bytes <= 0 or nbytes > self.vram_cache_bytes:
+            return blob_gpu
+        try:
+            while self._vram_used + nbytes > self.vram_cache_bytes and self._vram_cache:
+                _, old = self._vram_cache.popitem(last=False)
+                self._vram_used -= int(old.numel())
+                self._ct_cache.pop(("vram_cached", int(old.numel()), int(old.data_ptr())), None)
+            kept = blob_gpu.clone()
+            self._vram_cache[key] = kept
+            self._vram_used += nbytes
+            return kept
+        except RuntimeError:
+            # Never crash on VRAM pressure — just skip caching this slab
+            return blob_gpu
+
+    def _decompress_gpu_blob(self, role: Any, blob_gpu: Tensor, is_non_moe: bool = False) -> Tensor:
+        nbytes = int(blob_gpu.numel())
+        ck = (role, nbytes, int(blob_gpu.data_ptr()))
         ct = self._ct_cache.get(ck)
         if ct is None:
-            if len(self._ct_cache) > 16:
+            if len(self._ct_cache) > 32:
                 self._ct_cache.clear()
-            ct = self._ep.CompressedTensor.from_state_dict({"entropack_quant_state": cur})
+            ct = self._ep.CompressedTensor.from_state_dict({"entropack_quant_state": blob_gpu})
             self._ct_cache[ck] = ct
         cfg = self._non_moe_cfg if is_non_moe else self._moe_cfg
         return self._ep.decompress(ct, cfg)
+
+    def _stage_slab_h2d(self, key: str, role: Any, stream: torch.cuda.Stream | None = None) -> tuple[bool, Tensor]:
+        """Return ``(from_vram_cache, gpu_uint8_blob)`` for ``key``."""
+        cached_v = self._vram_cache.get(key)
+        if cached_v is not None:
+            self._vram_cache.move_to_end(key)
+            self.vram_hits += 1
+            return True, cached_v
+        blob_cpu = self._read_slab_cpu(key)
+        nbytes = int(blob_cpu.numel())
+        if stream is not None:
+            with torch.cuda.stream(stream):
+                cur = self._get_gpu_slot(role, nbytes)
+                cur.copy_(blob_cpu, non_blocking=True)
+        else:
+            cur = self._get_gpu_slot(role, nbytes)
+            cur.copy_(blob_cpu, non_blocking=True)
+        return False, cur
+
+    def decode_slab_gpu(self, key: str, role: str, is_non_moe: bool = False) -> Tensor:
+        """Transfer one contiguous uint8 slab via VRAM cache / H2D and decode on GPU."""
+        from_v, blob_gpu = self._stage_slab_h2d(key, role)
+        if not from_v and not is_non_moe and self.vram_cache_bytes > 0:
+            blob_gpu = self._maybe_cache_vram_slab(key, blob_gpu)
+            from_v = blob_gpu is self._vram_cache.get(key)
+        return self._decompress_gpu_blob("vram_cached" if from_v else role, blob_gpu, is_non_moe=is_non_moe)
 
     def load_param(self, logical_key: str, device: torch.device | None = None) -> Tensor:
         """Load a raw or ``linear_entropack`` non-MoE parameter into ``device``."""
@@ -431,6 +579,25 @@ class EntroPackSlabReader:
                 )
                 cur_tok += slab_tok_total
 
+        use_pp = self._copy_stream is not None and len(active_jobs) >= 2
+        staged: dict[int, tuple[tuple[bool, Tensor], tuple[bool, Tensor]]] = {}
+        compute_stream = torch.cuda.current_stream(self.device) if use_pp else None
+
+        def _kick_h2d(job_idx: int) -> None:
+            slot = job_idx & 1
+            gk, dk = active_jobs[job_idx][0], active_jobs[job_idx][1]
+            assert self._copy_stream is not None
+            if self._slot_primed[slot]:
+                self._copy_stream.wait_event(self._compute_done[slot])
+            g_st = self._stage_slab_h2d(gk, ("gu", slot), stream=self._copy_stream)
+            d_st = self._stage_slab_h2d(dk, ("dn", slot), stream=self._copy_stream)
+            self._copy_done[slot].record(self._copy_stream)
+            self._slot_primed[slot] = True
+            staged[job_idx] = (g_st, d_st)
+
+        if use_pp:
+            _kick_h2d(0)
+
         for ji, (gu_key, dn_key, pos, slab_toks, slab_wts, slab_counts) in enumerate(active_jobs):
             # Overlap cold SSD pread of upcoming active slabs with current GPU decode+GEMM!
             ahead_keys: list[str] = []
@@ -442,8 +609,29 @@ class EntroPackSlabReader:
 
             xh = x_heads[pos]
             h = active_heads[pos]
-            w_gu = self.decode_slab_gpu(gu_key, role="gu").reshape(cs, 2 * d_expert, D)
-            w_dn = self.decode_slab_gpu(dn_key, role="dn").reshape(cs, D, d_expert)
+            if use_pp:
+                slot = ji & 1
+                assert compute_stream is not None
+                compute_stream.wait_event(self._copy_done[slot])
+                (g_v, g_blob), (d_v, d_blob) = staged.pop(ji)
+                if ji + 1 < len(active_jobs):
+                    _kick_h2d(ji + 1)
+                if not g_v and self.vram_cache_bytes > 0:
+                    g_blob = self._maybe_cache_vram_slab(gu_key, g_blob)
+                    g_v = g_blob is self._vram_cache.get(gu_key)
+                if not d_v and self.vram_cache_bytes > 0:
+                    d_blob = self._maybe_cache_vram_slab(dn_key, d_blob)
+                    d_v = d_blob is self._vram_cache.get(dn_key)
+                w_gu = self._decompress_gpu_blob("vram_cached" if g_v else ("gu", slot), g_blob).reshape(
+                    cs, 2 * d_expert, D
+                )
+                w_dn = self._decompress_gpu_blob("vram_cached" if d_v else ("dn", slot), d_blob).reshape(
+                    cs, D, d_expert
+                )
+                self._compute_done[slot].record(compute_stream)
+            else:
+                w_gu = self.decode_slab_gpu(gu_key, role="gu").reshape(cs, 2 * d_expert, D)
+                w_dn = self.decode_slab_gpu(dn_key, role="dn").reshape(cs, D, d_expert)
 
             slab_tok_total = int(slab_toks.numel())
             slab_in = xh.index_select(0, slab_toks)
@@ -498,16 +686,26 @@ class EntroPackMagi2Wrapper:
         self._step_idx = 0
         self._ram_reserve_bytes = int(8.0 * (1024**3))
 
+        self.hw = detect_hardware_profile(self.device)
+        # Keep safe headroom for OS/ComfyUI when caller requests 0 (auto) or overshoots available RAM
+        if self.ram_cache_bytes == 0 and self.hw.ram_available_bytes > int(16 * (1024**3)):
+            self.ram_cache_bytes = max(0, self.hw.ram_available_bytes - int(12 * (1024**3)))
         self.reader = EntroPackSlabReader(
             model_dir=model_dir,
             device=self.device,
             ram_cache_bytes=self.ram_cache_bytes,
+            vram_cache_bytes=self.vram_cache_bytes,
             pin_memory=(self.device.type == "cuda"),
+            io_threads=self.hw.recommended_io_threads,
+            enable_ping_pong=(self.device.type == "cuda"),
         )
         print(
-            f"[MAGI2-EntroPack] Loaded index: target_bpp={self.reader.target_bpp}, "
-            f"non_moe_bpp={self.reader.non_moe_bpp}, chunk_experts={self.reader.chunk_experts}, "
-            f"ram_cache={self.ram_cache_bytes / (1024**3):.1f} GiB",
+            f"[MAGI2-EntroPack] Auto-plan ({self.hw.device_name}, sm_{self.hw.compute_capability[0]}{self.hw.compute_capability[1]}): "
+            f"bpp={self.reader.target_bpp} (non_moe={self.reader.non_moe_bpp}, chunk={self.reader.chunk_experts}) | "
+            f"VRAM_cache={self.vram_cache_bytes / (1024**3):.1f} GiB (compressed) | "
+            f"RAM_cache={self.ram_cache_bytes / (1024**3):.1f} GiB | "
+            f"SSD_io={self.hw.recommended_io_threads} thr | ping_pong={self.reader.enable_ping_pong} | "
+            f"INT8_TC={self.hw.supports_int8_tc} FP8_TC={self.hw.supports_fp8_tc}",
             flush=True,
         )
 
@@ -667,9 +865,14 @@ class EntroPackMagi2Wrapper:
 
     def set_vram_cache_gb(self, gb: float) -> None:
         self.vram_cache_bytes = int(max(0.0, gb) * (1024**3))
+        self.reader.vram_cache_bytes = self.vram_cache_bytes
+        if self.vram_cache_bytes == 0:
+            self.reader.clear_vram_cache()
 
     def free_card(self) -> None:
         self.vram_cache_bytes = 0
+        self.reader.vram_cache_bytes = 0
+        self.reader.clear_vram_cache()
         if self.device.type == "cuda":
             torch.cuda.empty_cache()
 
