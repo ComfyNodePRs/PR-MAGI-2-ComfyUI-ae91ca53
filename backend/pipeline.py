@@ -1355,12 +1355,20 @@ def sample_latents(
     rescues = [0]
     run_clips = [None]  # JoinedClips, once the memory plan is known
 
-    def _use_less_memory() -> bool:
+    def _use_less_memory(error: Exception | None = None) -> bool:
         """The card is full: keep the finished steps and prepare to repeat only this one."""
         if swap.vram_preset == "Manual" or (batch_n != 1 and not joined) or rescues[0] == 2:
             return False
-        rescues[0] += 1
+        if error is not None:
+            print(f"[MAGI2-W4A8] {str(error).splitlines()[0]}", flush=True)
+        had_cache = _is_ep and wrapper.vram_cache_bytes > 0
         wrapper.free_card()
+        if had_cache:  # often enough, and working memory in RAM costs 10 s and more in every step
+            gc.collect()
+            torch.cuda.empty_cache()
+            print(f"[MAGI2-W4A8] The card is full. Step {step_counter[0] + 1} starts again without model parts on the card; the finished steps are kept", flush=True)
+            return True
+        rescues[0] += 1
         if rescues[0] == 1 and joined:
             run_clips[0].keep_state_on(None)
         elif rescues[0] == 1 and cache_mode == "Off (Exact)":
@@ -1387,8 +1395,8 @@ def sample_latents(
         while out is None:
             try:
                 out = run_model[0](*args, **kwargs)
-            except torch.cuda.OutOfMemoryError:
-                if not _use_less_memory():
+            except torch.cuda.OutOfMemoryError as exc:
+                if not _use_less_memory(exc):
                     raise
         step_counter[0] += 1
         print(f"[MAGI2-W4A8] Step {step_counter[0]:02d}/{steps:02d} in {time.time() - t_s:.1f}s | {mem_str(device)}", flush=True)
