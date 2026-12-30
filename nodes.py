@@ -1452,6 +1452,83 @@ class MAGI2Decode:
             )
 
 
+class MAGI2Refiner:
+    CATEGORY = "MAGI-2"
+    RETURN_TYPES = ("MAGI2_SAMPLES",)
+    RETURN_NAMES = ("samples",)
+    FUNCTION = "refine"
+    DESCRIPTION = (
+        "Optional, between the Sampler and Decode. Makes a finished 12.5 fps clip about twice as large and 25 fps, "
+        "in one step. Uses the refiner of MAGI-2 Preview (13.5 GB) and its one-step LoRA. The sound stays the same."
+    )
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        from .backend import refiner
+
+        return {
+            "required": {
+                "samples": ("MAGI2_SAMPLES",),
+                "positive": ("MAGI2_COND", {"tooltip": "The same prompt as the Sampler."}),
+                "refiner": (refiner.choices(False),),
+                "one_step_lora": (refiner.choices(True),),
+                "size": (["Trained size (about 2.1x)", "Exactly 2x"], {
+                    "tooltip": "Best from 896x512, which becomes 1920x1088. Faces change more when the clip is smaller."}),
+                "seed": ("INT", {"default": 0, "min": 0, "max": 0xFFFFFFFFFFFFFFFF}),
+            },
+            "optional": {
+                "noise": ("INT", {"default": 220, "min": 1, "max": 600, "advanced": True,
+                                  "tooltip": "How much is redrawn. 220 is what it was trained with; less stays closer to the clip."}),
+                "text": (["Plain prompt", "Same as the Sampler"], {
+                    "advanced": True, "tooltip": "The refiner was trained with the plain prompt. The other one saves a text encoding."}),
+            },
+        }
+
+    def refine(self, samples, positive, refiner, one_step_lora, size, seed, noise=220, text="Plain prompt"):
+        import time
+
+        import comfy.model_management as mm
+        import comfy.utils
+        import torch
+
+        from .backend import refiner as stage
+
+        if float(samples["fps"]) != 12.5:
+            raise ValueError("The refiner doubles the frames, so the clip must be made at 12.5 fps (Empty Latent node).")
+        device = mm.get_torch_device()
+        width, height = samples["width"], samples["height"]
+        width, height = (width * 2, height * 2) if size == "Exactly 2x" else stage.trained_size(width, height)
+        texts = positive.get("texts") or [positive["text"]]
+        if text == "Plain prompt":
+            from .backend.pipeline import encode_plain
+
+            prompts = positive.get("prompts") or [positive["prompt"]]
+            texts = encode_plain(resolve_asset("text_encoder", "auto"), prompts, find_magi2_code_dir())
+        mm.unload_all_models()
+        mm.soft_empty_cache()
+        if device.type == "cuda":
+            torch.cuda.reset_peak_memory_stats(device)
+        start = time.perf_counter()
+        weights = stage.load(stage.where(refiner), stage.where(one_step_lora), device)
+        ready = time.perf_counter()
+        bar = comfy.utils.ProgressBar(stage.LAYERS)
+
+        def tick(_):
+            mm.throw_exception_if_processing_interrupted()
+            bar.update(1)
+
+        try:
+            out = stage.refine(samples, texts, weights, width, height, seed, device, tick, noise)
+        finally:
+            del weights
+            mm.soft_empty_cache()
+        shape = out["video_lat"].shape
+        peak = torch.cuda.max_memory_allocated(device) / 2**30 if device.type == "cuda" else 0
+        print(f"[MAGI2-W4A8] Refiner: {width}x{height} at 25 fps, {shape[-3] * shape[-2] * shape[-1]:,} tokens in "
+              f"{time.perf_counter() - ready:.1f}s, after {ready - start:.1f}s of loading | peak VRAM {peak:.1f} GiB", flush=True)
+        return (out,)
+
+
 class MAGI2LoadSavedClip:
     CATEGORY = "MAGI-2"
     RETURN_TYPES = ("MAGI2_SAMPLES",)
@@ -1673,6 +1750,7 @@ _REGISTRY = [
     # Clean V2 workflow nodes
     (MAGI2HardwareAdvisor, "MAGI-2 · Hardware Advisor"),
     (MAGI2EntroPackBuilder, "MAGI-2 · EntroPack Builder"),
+    (MAGI2Refiner, "MAGI-2 · Refiner"),
     (MAGI2LoadModel, "MAGI-2 · Load Model"),
     (MAGI2EmptyLatent, "MAGI-2 · Empty Latent"),
     (MAGI2Sampler, "MAGI-2 · Sampler"),

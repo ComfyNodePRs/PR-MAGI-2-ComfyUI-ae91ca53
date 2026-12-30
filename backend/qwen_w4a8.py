@@ -330,6 +330,27 @@ class W4A8JointTextEncoder:
             torch.cuda.empty_cache()
 
     @torch.inference_mode()
+    def encode_plain(self, prompt: str) -> Tensor:
+        """The bare prompt without a chat template and with CJK characters split off, as the refiner was trained."""
+        import re
+
+        cjk = "[\u1100-\u11ff\u2e80-\ua4cf\ua840-\ud7af\uf900-\ufaff\ufe30-\ufe4f\uff65-\uffdc\U00020000-\U0002ffff]"
+        tokenizer = self.processor.tokenizer
+        ids = [i for part in re.split(f"({cjk})", prompt) if part
+               for i in tokenizer(part, add_special_tokens=False)["input_ids"]]
+        if not ids:
+            raise ValueError("The prompt is empty")
+        ids = torch.tensor([ids], device=self.device)
+        result = self.model(
+            inputs_embeds=self.model.language_model.embed_tokens(ids),
+            position_ids=torch.arange(ids.shape[1], device=self.device).expand(3, 1, -1),
+            attention_mask=torch.ones_like(ids),
+            use_cache=False,
+            output_hidden_states=True,
+        )
+        return result.hidden_states[-3][0].to(device="cpu", dtype=torch.bfloat16)
+
+    @torch.inference_mode()
     def encode(self, prompt: str, groups: list[dict]) -> Tensor:
         """Encode prompt (+ optional reference media) -> ``[L, 5120]`` bf16 features on CPU."""
         helper = object.__new__(self._JointTextEncoder)

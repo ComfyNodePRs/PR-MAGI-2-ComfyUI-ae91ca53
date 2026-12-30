@@ -675,6 +675,23 @@ def encode_references(
     }
 
 
+def encode_plain(text_encoder_path: Path, prompts: list[str], code_dir: Path) -> list[torch.Tensor]:
+    """The prompts as the refiner reads them: no chat template (needs the W4A8 text encoder)."""
+    device = get_device()
+    free_memory(device, unload_models=True)
+    start = time.time()
+    encoder = W4A8JointTextEncoder(
+        qwen_w4a8_path=text_encoder_path, tokenizer_dir=find_tokenizer_dir(text_encoder_path, code_dir, ""),
+        device=device, stream_layers=True,
+    )
+    try:
+        texts = [encoder.encode_plain(p) for p in prompts]
+    finally:
+        encoder.close()
+    print(f"[MAGI2-W4A8] Text for the refiner in {time.time() - start:.1f}s", flush=True)
+    return texts
+
+
 def encode_text(
     text_encoder_path: Path,
     prompt: str,
