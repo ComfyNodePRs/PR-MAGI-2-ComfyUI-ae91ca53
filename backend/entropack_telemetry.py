@@ -344,7 +344,9 @@ def simulate_speedups(
     reap_s = (ssd_s + base_io + gemm_s) * 0.5 + other_s
     pts.append(_pt("+ REAP 50% prune", reap_s, "fits smaller RAM"))
 
-    return pts
+    # Keep Current first, then sort descending by step time so charts form a clean waterfall curve
+    head, rest = pts[:1], sorted(pts[1:], key=lambda p: -p.step_s)
+    return head + rest
 
 
 def render_ascii_report(
