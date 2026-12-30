@@ -105,7 +105,8 @@
         true,
         "",
         "Auto",
-        "Auto"
+        "Auto",
+        false
       ]
     },
     {

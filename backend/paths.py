@@ -272,7 +272,7 @@ def discover_models(kind: str) -> dict[str, Path]:
                 ok = _is_asset(kind, child)
             except OSError:  # unreadable entry, e.g. lost+found at the root of an ext4 disk
                 continue
-            if ok:
+            if ok and not (kind == "model" and "refiner" in child.name.lower()):  # chosen in the Refiner node
                 result.setdefault(child.name, child)
             if kind == "model":
                 try:

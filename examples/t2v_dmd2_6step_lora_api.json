@@ -13,7 +13,8 @@
       "direct_io": true,
       "model_path_override": "",
       "progressive_experts_dir": "Auto",
-      "progressive_bpw": "Auto"
+      "progressive_bpw": "Auto",
+      "keep_in_ram": false
     }
   },
   "2": {

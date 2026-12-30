@@ -292,6 +292,7 @@ class EntroPackSlabReader:
 
         self._lock = threading.Lock()
         self._fds: dict[str, int] = {}
+        self._fd_locks: dict[str, threading.Lock] = {}
         self._fd_order: list[str] = []
         self._max_open_handles: int = 16
         self._shard_hdr: dict[str, tuple[int, dict[str, Any]]] = {}
@@ -382,6 +383,7 @@ class EntroPackSlabReader:
                 except OSError:
                     pass
             self._fds.clear()
+            self._fd_locks.clear()
             self._fd_order.clear()
             self._shard_hdr.clear()
             self._ram_cache.clear()
@@ -410,8 +412,9 @@ class EntroPackSlabReader:
                     data_start, hdr, ep_meta = _read_safetensors_header(path)
                     self._shard_hdr[shard_name] = (data_start, hdr)
                     self._shard_meta[shard_name] = ep_meta
-                fd = os.open(str(path), os.O_RDONLY)
+                fd = os.open(str(path), os.O_RDONLY | getattr(os, "O_BINARY", 0))
                 self._fds[shard_name] = fd
+                self._fd_locks[shard_name] = threading.Lock()
                 self._fd_order.append(shard_name)
             elif shard_name in self._fd_order:
                 self._fd_order.remove(shard_name)
@@ -420,8 +423,17 @@ class EntroPackSlabReader:
             ep_meta = self._shard_meta[shard_name]
         return fd, data_start, hdr, ep_meta
 
+    def _read_at(self, shard_name: str, fd: int, length: int, offset: int) -> bytes:
+        """Cross-platform positional read: lock-free ``os.pread`` on POSIX, locked ``lseek+read`` on Windows."""
+        if hasattr(os, "pread"):
+            return os.pread(fd, length, offset)
+        flk = self._fd_locks.setdefault(shard_name, threading.Lock())
+        with flk:
+            os.lseek(fd, offset, os.SEEK_SET)
+            return os.read(fd, length)
+
     def _pread_tensor_raw(self, key: str, parallel: bool = True) -> Tensor:
-        """Thread-safe direct positional read of a safetensors tensor via ``os.pread``."""
+        """Thread-safe direct positional read (POSIX ``os.pread`` / Windows binary ``lseek+read``)."""
         shard_name = self.weight_map[key]
         fd, data_start, hdr, _ = self._open_shard(shard_name)
         info = hdr[key]
@@ -435,7 +447,7 @@ class EntroPackSlabReader:
         buf = bytearray(nbytes)
         mv = memoryview(buf)
         abs_off = data_start + start
-        if parallel and nbytes >= 32 * 1024 * 1024 and self._io_pool is not None:
+        if parallel and hasattr(os, "pread") and nbytes >= 32 * 1024 * 1024 and self._io_pool is not None:
             chunk = max(8 * 1024 * 1024, (nbytes + self.io_threads - 1) // self.io_threads)
             ranges = [(o, min(chunk, nbytes - o)) for o in range(0, nbytes, chunk)]
 
@@ -443,7 +455,7 @@ class EntroPackSlabReader:
                 po, plen = part
                 done = 0
                 while done < plen:
-                    data = os.pread(fd, plen - done, abs_off + po + done)
+                    data = self._read_at(shard_name, fd, plen - done, abs_off + po + done)
                     if not data:
                         raise EOFError(f"Short read on {shard_name}:{key}")
                     mv[po + done : po + done + len(data)] = data
@@ -455,7 +467,7 @@ class EntroPackSlabReader:
         else:
             done = 0
             while done < nbytes:
-                data = os.pread(fd, nbytes - done, abs_off + done)
+                data = self._read_at(shard_name, fd, nbytes - done, abs_off + done)
                 if not data:
                     raise EOFError(f"Short read on {shard_name}:{key}")
                 mv[done : done + len(data)] = data

@@ -3,6 +3,15 @@
 > **Status: Live on `main` (GitHub & Hugging Face)**
 > All 5 sharded tiers (`205/205` shards, `5,392` tensors each) and the unified single-file **`entropack_2.3b_unified.safetensors`** (`149.18 GB`) are published on [`Alissonerdx/MAGI-2-ComfyUI`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/tree/main). Real end-to-end video + stereo audio validation passed across portrait, anime, and action scenes with DMD2 v3 LoRA (`g0042`).
 
+## What Is EntroPack? (Plain English)
+
+Think of **EntroPack** as **a smarter ZIP built specifically for your GPU**:
+1. Instead of rounding one weight number at a time, it packs **8 weights together** on a tighter 8D grid (`E8`) — losing much less detail per bit.
+2. Common values near zero get **few bits**; rare important spikes get **more bits** (`tile-rANS`).
+3. Your weights stay tiny in RAM and across PCIe, then **unpack directly on the GPU** in parallel at **`300–473+ GB/s`** — fast enough to beat regular 4-bit (`W4A8`) in both quality and size at **`3.4b`**.
+
+![How EntroPack Works (in 10 Seconds)](../assets/entropack_how_it_works.png)
+
 ---
 
 ## Why EntroPack Beats Traditional Quantization on MAGI-2
@@ -187,6 +196,10 @@ python build_entropack_mix.py --strategy "Auto (Fit My RAM)" --output-dir /path/
 ```
 
 > **Note:** `Edge-Protected` uses an early/late-layer heuristic prior until real per-layer sensitivity is measured across `L2..L37`.
+
+### Ready-to-Use Workflows
+- [`examples/t2v_entropack_builder_6step.json`](../examples/t2v_entropack_builder_6step.json) — includes **`MAGI-2 · EntroPack Builder`** (safe `download_now=False` preview), **DMD2 v3 `g0042` (6 steps)**, **`Spark (30%)` + `Kitchen Attention` warmup**, and live **`show_simulations`**.
+- [`examples/t2v_entropack_720p_spark.json`](../examples/t2v_entropack_720p_spark.json) — **`1280×720 × 10s @ 12.5 fps`**, **`Spark (30%)` + `Kitchen Attention` warmup**, **6 steps**, ready for any downloaded EntroPack tier or mixed folder.
 
 ---
 
