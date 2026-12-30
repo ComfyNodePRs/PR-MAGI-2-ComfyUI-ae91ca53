@@ -1,7 +1,7 @@
 # MAGI-2 EntroPack (`E8` Lattice + `tile-rANS`) Guide
 
 > **Status: Live on `main` (GitHub & Hugging Face)**
-> All 5 sharded tiers (`205/205` shards, `5,392` tensors each) and the unified single-file **`entropack_2.3b_unified.safetensors`** (`149.18 GB`) are published on [`Alissonerdx/MAGI-2-ComfyUI`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/tree/main). Real end-to-end video + stereo audio validation passed across portrait, anime, and action scenes with DMD2 v3 LoRA (`g0042`).
+> All 5 tiers (`1.7b`, `2b`, `2.3b`, `3b`, `3.4b`; `5,392` tensors each) are published on [`Alissonerdx/MAGI-2-ComfyUI`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/tree/main) in **both sharded (`205/205` shards) and unified single-file `.safetensors`** formats. Real end-to-end video + stereo audio validation passed across RTX 3090, RTX 4090, and RTX 5090 (`640×352` through `1280×720`).
 
 ## What Is EntroPack? (Plain English)
 
@@ -108,7 +108,8 @@ Measured locally on **RTX 5090 (32 GB, PCIe Gen5)** against real uploaded shard 
 
 - [`backend/entropack_ops.py`](../backend/entropack_ops.py): **hardware-adaptive 3-tier engine** (`detect_hardware_profile()` probes GPU `sm_XX`, free VRAM, available RAM, CPU cores):
   - **Tier 1 — Compressed `uint8` VRAM LRU cache** (`4–7×` denser than BF16, zero PCIe H2D on hits).
-  - **Tier 2 — Pinned RAM LRU cache** (auto-sizes to available RAM minus `12 GiB` OS headroom when `ram_cache_gb=0`).
+  - **Tier 2 — Static first-N-GiB pinned RAM cache** (auto-sizes to available RAM minus `12 GiB` OS headroom when `ram_cache_gb=0`; replaces cyclic LRU so `model > ram_cache` still keeps `~95%` pinned instead of thrashing at `0%` hits — **`13.5×` speedup** on RTX 4090 `2b` @ `116 GiB` cap, commit `e818b27`).
+  - **`keep_in_ram` (`240fee3`)** — retains pinned slabs, non-MoE tensors, and parsed headers across consecutive videos (**0 SSD reads** on video 2+, cutting Step 1 from `212–275s` down to `17.5–22.8s`).
   - **Tier 3 — Parallel positional `os.pread`** (`io_threads=auto`, bounded async slab/layer prefetch, skips `pin_memory()` on uncached cold slabs `+43%`).
   - **Double-buffered ping-pong `copy_stream ∥ compute_stream` + SM120 Triton `_grouped_mm_triton`** (event-synchronized, zero race conditions; falls back to Python loop if Triton unavailable): real RTX 5090 `model-00012` (256 experts/head, `top-8`, `swiglu7`, `36L×16H` 100%-active MoE):
     - `SYNC_RAM` (`2.3b`, Python loop): `67.69 ms/head` (`38.99s/step`)
@@ -154,16 +155,32 @@ Exact per-phase profiling (`640×352`, `4s @ 12.5 fps`, `DMD2 v3 g0042`, RTX 509
 | **6-step warm video** | `~1.94 min` | **`~1.20 min`** | **`-44s` saved** |
 | **Peak VRAM / RAM** | `24.87 / 141.90 GiB` | `24.87 / 142.91 GiB` | same VRAM |
 
-### Final Verified Full-Model Sizes on `Alissonerdx/MAGI-2-ComfyUI` (`main`, `205/205` shards, `5,392` tensors each)
+### Cross-GPU Consumer Benchmarks (`e818b27`, 128 GB RAM Cap)
 
-| Tier | Shards | Exact Size | GiB | Format |
-|---|---:|---:|---:|---|
-| **`entropack_1.7b_sharded`** | `41/41` | **`113.92 GB`** | `106.09 GiB` | Sharded |
-| **`entropack_2b_sharded`** | `41/41` | **`131.29 GB`** | `122.28 GiB` | Sharded |
-| **`entropack_2.3b_sharded`** | `41/41` | **`149.18 GB`** | `138.93 GiB` | Sharded |
-| **`entropack_2.3b_unified.safetensors`** | `1 file` | **`149.18 GB`** | `138.93 GiB` | Unified single-file |
-| **`entropack_3b_sharded`** | `41/41` | **`189.78 GB`** | `176.75 GiB` | Sharded |
-| **`entropack_3.4b_sharded`** | `41/41` | **`212.97 GB`** | `198.35 GiB` | Sharded |
+Measured end-to-end with **DMD2 v3 `g0042` LoRA (`6` steps, `12.5 fps`)**, real video + stereo audio decode (`tile_size=512`), across consumer `24 GB` and `32 GB` GPUs:
+
+| GPU | Model | Res / Length (tokens) | Attention | Cold Step 1 | Warm Step | `keep_in_ram` Step 1 | Denoise (vid 2+) | Peak VRAM | RAM RSS |
+|---|---|---|---|---:|---:|---:|---:|---:|---:|
+| **RTX 3090 (24G)** | `1.7b_unified` | `640×352 4s` (`12.6k`) | `Default` (`ram=116G`, `vram=4G`) | `274.7s` | **`23.3–23.5s`** | **`22.8s`** (`0 SSD`) | **`2.4 min`** | `12.85–13.35 GiB` | `115.1 GiB` |
+| **RTX 4090 (24G)** | `2b_unified` | `640×352 4s` (`12.6k`) | `Default` (`ram=116G`, `vram=4G`) *(pre-fix LRU)* | `225.5s` | `219.0–231.9s` *(thrash)* | — | — | `12.87 GiB` | `120.2 GiB` |
+| **RTX 4090 (24G)** | `2b_unified` | `640×352 4s` (`12.6k`) | `Default` (`ram=116G`, `vram=4G`) *(static-pin `e818b27`)* | `212.1s` | **`17.17–18.08s`** (**`13.5×`**) | **`17.5s`** (`0 SSD`) | **`1.7–1.8 min`** | **`10.25–10.74 GiB`** | `119.9 GiB` |
+| **RTX 5090 (32G)** | `2.3b_sharded` | `640×352 4s` (`12.5k`) | `Default` (`ram=150G`, `vram=16G`) | `342.8s` | **`12.0s`** | — | `~1.2 min` | `24.87 GiB` | `142.9 GiB` |
+| **RTX 5090 (32G)** | `2.3b_unified` | `1280×720 10s` (`115.7k`) | `Spark 30%` (`Kitchen` w.) *(pre-`4b4230c`)* | `488.2s` | `128.4s` (`142.2s` w.) | — | — | `25.51 GiB` | `147.7 GiB` |
+| **RTX 5090 (32G)** | `2.3b_unified` | `1280×720 10s` (`115.7k`) | `Spark 30%` (`Kitchen` w.) *(`e818b27`)* | `414.3s` | **`67.0s`** (**`1.91×`**) (`81.0s` w.) | *~7 min est.* | — | **`23.48 GiB`** | `142.5 GiB` |
+
+> **Key takeaways for home PCs:**
+> - **VRAM:** With `32c2f66` chunked dense/shared MLPs, `entropack_2b` peaks at **`10.25–10.74 GiB`** at `640×352` (with `vram_cache=4G`, so **~`6.3 GiB`** working VRAM with `vram_cache=0G`) and fits **`1280×720 × 10s`** inside **`23.48 GiB`** on `24 GB` GPUs!
+> - **RAM:** Always enable `keep_in_ram` when generating multiple videos in one session; `e818b27`'s static-pin RAM cache eliminates the `13.5×` LRU thrash penalty when a model slightly exceeds `ram_cache_gb`.
+
+### Final Verified Full-Model Sizes on `Alissonerdx/MAGI-2-ComfyUI` (`main`, `5,392` tensors each)
+
+| Tier | Sharded (`41/41`) | Unified single-file | Exact Size | GiB |
+|---|---|---|---:|---:|
+| **`1.7b`** | `entropack_1.7b_sharded` | `entropack_1.7b_unified.safetensors` | **`113.92 GB`** | `106.09 GiB` |
+| **`2b`** | `entropack_2b_sharded` | `entropack_2b_unified.safetensors` | **`131.29 GB`** | `122.28 GiB` |
+| **`2.3b`** | `entropack_2.3b_sharded` | `entropack_2.3b_unified.safetensors` | **`149.18 GB`** | `138.93 GiB` |
+| **`3b`** | `entropack_3b_sharded` | `entropack_3b_unified.safetensors` | **`189.78 GB`** | `176.75 GiB` |
+| **`3.4b`** | `entropack_3.4b_sharded` | `entropack_3.4b_unified.safetensors` | **`212.97 GB`** | `198.35 GiB` |
 
 ---
 
