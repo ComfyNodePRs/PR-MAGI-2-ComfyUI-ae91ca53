@@ -166,7 +166,7 @@ Reading more in the early layers did not help. One layer at a time at 10%, an er
 
 Three scenes of 5 seconds, compared with exact attention. PSNR of the finished video cannot rank these methods: Flash H8, which is exact, gets 20.5 (horses) and 23.7 (market), and the versions that skip blocks get 18.7 to 24.1. By eye, the six market videos have the same quality. In the horses scene, 20% with gates kept the layout of the exact video. 40% with the same budget doubled a lighthouse in the background, and with Flash H8 the lighthouse faded in from nothing. So this kind of background fault also appears **without** sparse attention.
 
-One 30-second video (bike, 720x512), 20% with gates over the whole video: 311 s against 339 s for 40% with a 4-second window in the full-size steps. The palm trees in the background were sharper and did not double in the two parts we checked. One scene and one seed. In 5-second videos sparse attention saves almost nothing (157 to 161 s against 159 to 165 s): there the time goes to loading the experts.
+One 30-second video (bike, 720x512), 20% with gates over the whole video: 338 s against 339 s for 40% with a 4-second window in the full-size steps, so no faster (the eight steps alone: 258 s against 267 s). An earlier version of this page said 311 s; that run had the text already encoded. The palm trees in the background were sharper and did not double in the two parts we checked. One scene and one seed. In 5-second videos sparse attention saves almost nothing (157 to 161 s against 159 to 165 s): there the time goes to loading the experts.
 
 ## Ideas that failed on the way
 
