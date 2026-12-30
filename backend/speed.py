@@ -14,7 +14,7 @@ from pathlib import Path
 from . import times
 
 # Seconds per step on an RTX 5090: experts and norms grow with the tokens (in thousands), attention with their square.
-LINEAR = 0.52
+LINEAR = 0.46
 SQUARE = {"Default": 0.006, "Flash H8": 0.006, "SageAttention": 0.00225, "Spark": 0.00078}
 RAM_TRIPS = 0.28  # per 1,000 tokens, when the state of a long video goes to RAM
 REFERENCE_TFLOPS = 239.0  # what card_tflops gives on an RTX 5090
