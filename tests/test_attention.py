@@ -77,6 +77,37 @@ class AttentionTests(unittest.TestCase):
                     self.assertFalse(y[n:].any())
                     self.assertLess(float((y[:n].float() - ref).norm() / ref.norm()), tol)
 
+    def test_spark_warmup(self):
+        from backend.attention import step_backend
+
+        self.assertEqual(spark_keep.get(), .30)
+        for warmup in ("Flash H8", "Kitchen Attention", "SageAttention"):
+            for steps, end in ((1, 1), (6, 2), (16, 4), (20, 4)):
+                sigmas = torch.linspace(1, 0, steps + 1)
+                actual = [step_backend("Spark", warmup, sigmas, step=i) for i in range(steps)]
+                self.assertEqual(actual, [warmup] * end + ["Spark"] * (steps - end))
+                mid = float((sigmas[end - 1] + sigmas[end]) / 2)
+                self.assertEqual(step_backend("Spark", warmup, sigmas, sigma=mid), warmup)
+                self.assertEqual(step_backend("Spark", warmup, sigmas, sigma=float(sigmas[end])), "Spark")
+        for mode in ("Default", "Flash H8", "Sol Sparse", "SageAttention"):
+            self.assertEqual(step_backend(mode, "Kitchen Attention", sigmas, step=0), mode)
+
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA required")
+    def test_kitchen_warmup(self):
+        if importlib.util.find_spec("comfy_kitchen") is None:
+            self.skipTest("comfy_kitchen not installed")
+        import comfy_kitchen as ck
+        if not ck.int8_attention_is_available():
+            self.skipTest("no Kitchen INT8 kernel")
+        torch.manual_seed(42)
+        n = 1025
+        q, k, v = [torch.randn(n + 5, h, 128, device="cuda", dtype=torch.bfloat16) for h in (16, 2, 2)]
+        sinks = torch.zeros(16, device="cuda")
+        ref = grouped(q, k, v, sinks, n, "Flash H8").float()
+        y = grouped(q, k, v, sinks, n, "Kitchen Attention")
+        self.assertFalse(y[n:].any())
+        self.assertLess(float((y.float() - ref).norm() / ref.norm()), .07)
+
     def test_spark_keeps_audio_and_text_exact(self):
         token = layout.set((200, 30))  # 200 video rows, 30 reference rows at the end
         try:

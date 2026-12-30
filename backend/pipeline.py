@@ -1092,10 +1092,11 @@ def sample_latents(
     preview_step: int = 0,
     checkpoint_dir: str | Path | None = None,
     preview_cb: Callable | None = None,
-    spark_keep_percent: float = 20.0,
+    spark_keep_percent: float = 30.0,
     guide_audio: dict | None = None,
     film_cb: Callable | None = None,
     plan_cb: Callable | None = None,
+    spark_warmup: str = "Flash H8",
 ) -> dict:
     """Run joint video + stereo audio denoising with layer-streamed W4A8 MAGI-2.
 
@@ -1319,10 +1320,12 @@ def sample_latents(
     if plan_cb is not None:
         plan_cb({"auto": auto, "vram_cache_gb": round(float(vram_cache_gb), 1), "ram_cache_gb": round(wrapper.ram_cache_bytes / 2**30, 1),
                  "experts_per_batch": int(epb), "token_chunk": int(tchunk)})
-    from .attention import backend, layout, spark_keep
+    from .attention import backend, layout, spark_keep, step_backend
     attention_token = backend.set(attention_backend)
     spark_token = spark_keep.set(float(spark_keep_percent) / 100)
-    attention_label = f"Spark (keep {float(spark_keep_percent):g}%)" if attention_backend == "Spark" else attention_backend
+    attention_label = attention_backend
+    if attention_backend == "Spark":
+        attention_label = f"Spark (keep {float(spark_keep_percent):g}%, first 20% {spark_warmup})"
     seq0 = clip_seqs[0]
     layout_token = layout.set((seq0.V, seq0.valid - seq0.V - seq0.A - prompt_texts[clip_prompt_idx[0]].shape[0]))
     ckpt_path: Path | None = None
@@ -1364,6 +1367,7 @@ def sample_latents(
 
             for i in range(start_step, eff_steps):
                 check_interrupted()
+                backend.set(step_backend(attention_backend, spark_warmup, sigmas_sched, step=i))
                 video_lat = _hold_single(video_lat)
                 audio_lat = _hold_audio(audio_lat)
                 video_t = video_ts[i].repeat(T)
@@ -1426,6 +1430,7 @@ def sample_latents(
 
             def _eval_vel(v_list: list[torch.Tensor], sigma_v: float, a_list: list[torch.Tensor], sigma_a: float):
                 check_interrupted()
+                backend.set(step_backend(attention_backend, spark_warmup, sigmas_sched, sigma=sigma_v))
                 t_s = time.time()
                 video_t = torch.full((T,), float(sigma_v), dtype=torch.float32, device=device)
                 if ff_dev is not None:
@@ -1544,6 +1549,7 @@ def sample_latents(
 
             for i in range(start_step, int(steps)):
                 check_interrupted()
+                backend.set(step_backend(attention_backend, spark_warmup, sigmas_sched, step=i))
                 t_s = time.time()
                 video_t = video_ts[i].repeat(T)
                 if ff_dev is not None:

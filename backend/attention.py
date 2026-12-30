@@ -11,9 +11,20 @@ layout = ContextVar("magi2_attention_layout", default=None)
 
 BLOCK = 64
 # part of the key blocks every Spark query block reads exactly
-spark_keep = ContextVar("magi2_spark_keep", default=0.2)
+spark_keep = ContextVar("magi2_spark_keep", default=0.3)
 # whether the running layer is the last one, where Spark's error is highest
 last_layer = ContextVar("magi2_last_layer", default=False)
+
+
+def step_backend(mode, warmup, sigmas, *, step=None, sigma=None):
+    """Warm up Spark for the first 20% of denoising steps, rounded up."""
+    if mode != "Spark":
+        return mode
+    steps = len(sigmas) - 1
+    end = (steps + 4) // 5
+    # Custom samplers can evaluate the model several times in one sigma interval.
+    early = step < end if step is not None else sigma > float(sigmas[end])
+    return warmup if early else mode
 
 
 def dispatch(original):
@@ -141,6 +152,8 @@ def grouped(q, k, v, sinks, valid, mode, tau=-4.0):
             order, exact = _spark_order(valid, q.device)
             if exact + 4 * BLOCK >= valid:  # nothing left to make sparse
                 mode = "Flash H8"
+    elif mode == "Kitchen Attention":
+        import comfy_kitchen as ck
     elif mode == "SageAttention":
         try:
             from sageattention import sageattn
@@ -157,7 +170,7 @@ def grouped(q, k, v, sinks, valid, mode, tau=-4.0):
         def expand(t):
             if repeat == 8:
                 head = t[:valid, lo // 8].unsqueeze(0)
-                return head if mode == "SageAttention" else head.expand(hi - lo, -1, -1)
+                return head if mode in ("SageAttention", "Kitchen Attention") else head.expand(hi - lo, -1, -1)
             start, stop = lo // repeat, (hi + repeat - 1) // repeat
             block = t[:valid, start:stop].transpose(0, 1).repeat_interleave(repeat, 0)
             offset = lo - start * repeat
@@ -174,6 +187,11 @@ def grouped(q, k, v, sinks, valid, mode, tau=-4.0):
             y = ck.sol_attn(x.unsqueeze(2), append_sink(keys), append_sink(values),
                             tau=tau, key_bias=logits, sink_blocks=[valid // 64, valid // 64 + 1])
             y = y.squeeze(2)
+        elif mode == "Kitchen Attention":
+            # Native GQA with the same zero key/value as Spark, without sparse routing.
+            def pad(t):
+                return torch.nn.functional.pad(t, (0, 0, 0, 1))[None]
+            y = ck.int8_attention(x[None], pad(keys), pad(values))[0]
         elif mode == "Spark":
             # Spark takes no key bias. One zero key (logit 0, no value) stands for the learned sink, whose logit is
             # close to 0 in every MAGI-2 layer and tiny against the sum over thousands of keys.

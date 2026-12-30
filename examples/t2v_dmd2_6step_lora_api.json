@@ -60,7 +60,8 @@
       "video_shift": 7.0,
       "audio_shift": 3.0,
       "attention_backend": "Default",
-      "spark_keep_percent": 20.0,
+      "spark_keep_percent": 30.0,
+      "spark_warmup": "Flash H8",
       "preview_step": 0,
       "save_resume_checkpoint": false
     }
