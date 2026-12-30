@@ -19,7 +19,7 @@ const C = {
 
 const PANEL_HEIGHT = 278;
 const FILM_HEIGHT = 224;
-const SIM_HEIGHT = 186;
+const SIM_HEIGHT = 212;
 const DENSE_LAYERS = new Set([0, 1, 38, 39]);
 
 const still = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -128,31 +128,33 @@ function createPanel(node) {
 
     // Inline EntroPack live simulation & bottleneck drawer (hidden unless show_simulations emits data)
     const simBox = document.createElement("div");
-    simBox.style.cssText = `display:none;position:relative;margin-top:8px;height:${SIM_HEIGHT - 8}px;background:${C.card};border:1px solid ${C.line};border-radius:8px;padding:7px 9px;box-sizing:border-box;overflow:hidden`;
+    simBox.style.cssText = `display:none;position:relative;margin-top:8px;height:${SIM_HEIGHT - 8}px;background:${C.card};border:1px solid ${C.line};border-radius:8px;padding:8px 10px;box-sizing:border-box;overflow:visible`;
     const simHead = document.createElement("div");
     simHead.style.cssText = "display:flex;justify-content:space-between;align-items:center;font-size:10px;color:#8ea3d8;margin-bottom:3px;white-space:nowrap;gap:6px";
     const simTitle = document.createElement("span");
     simTitle.style.cssText = `color:${C.cyan};font-weight:700;letter-spacing:.04em`;
     simTitle.textContent = "LIVE SIMULATIONS";
     const simMeta = document.createElement("span");
-    simMeta.style.cssText = "font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis";
+    simMeta.style.cssText = "font-variant-numeric:tabular-nums;white-space:nowrap";
     simHead.append(simTitle, simMeta);
     const simSub = document.createElement("div");
     simSub.style.cssText = "display:flex;justify-content:space-between;font-size:9.5px;color:#8ea3d8;margin-bottom:2px;font-variant-numeric:tabular-nums";
     const simSubL = document.createElement("span");
     const simSubR = document.createElement("span");
-    simSubR.textContent = "Estimated speed (hover dots for tips)";
+    simSubR.textContent = "Estimated speed (hover column for tips)";
     simSub.append(simSubL, simSubR);
     const simCv = document.createElement("canvas");
-    simCv.style.cssText = "display:block;width:100%;height:96px;cursor:crosshair";
+    simCv.style.cssText = "display:block;width:100%;height:100px;cursor:pointer";
     const simBar = document.createElement("div");
-    simBar.style.cssText = `height:5px;border-radius:3px;overflow:hidden;display:flex;background:${C.track};margin:3px 0 4px`;
+    simBar.style.cssText = `height:5px;border-radius:3px;overflow:hidden;display:flex;background:${C.track};margin:4px 0 5px`;
     const simTip = document.createElement("div");
-    simTip.style.cssText = `font-size:10px;color:${C.soft};line-height:13px;max-height:26px;overflow:hidden;white-space:normal`;
+    simTip.style.cssText = `font-size:10px;color:${C.soft};line-height:14px;white-space:normal;word-break:break-word`;
     const simHover = document.createElement("div");
-    simHover.style.cssText = `display:none;position:absolute;pointer-events:none;z-index:20;max-width:250px;padding:6px 8px;border-radius:6px;background:rgba(11,16,32,.97);border:1px solid ${C.cyan};color:${C.text};font-size:10px;line-height:13px;box-shadow:0 8px 20px rgba(0,0,0,.5)`;
+    simHover.style.cssText = `display:none;position:absolute;pointer-events:none;z-index:50;width:230px;padding:7px 9px;border-radius:7px;background:rgba(11,16,32,.98);border:1px solid ${C.cyan};color:${C.text};font-size:10.5px;line-height:14px;box-shadow:0 10px 26px rgba(0,0,0,.6);white-space:normal`;
     let simPoints = [];
     let simTotalSteps = 8;
+    let lastSimData = null;
+    let hoverIdx = -1;
     simBox.append(simHead, simSub, simCv, simBar, simTip, simHover);
 
     simCv.addEventListener("mousemove", (ev) => {
@@ -161,38 +163,59 @@ function createPanel(node) {
             return;
         }
         const rect = simCv.getBoundingClientRect();
-        const mx = ev.clientX - rect.left;
-        const my = ev.clientY - rect.top;
+        if (rect.width <= 0 || rect.height <= 0) return;
+        const cw = Math.max(260, simCv.clientWidth || 356);
+        const ch = 100;
+        const mx = (ev.clientX - rect.left) * (cw / rect.width);
+        const my = (ev.clientY - rect.top) * (ch / rect.height);
+        // Snap by nearest X column so hovering anywhere above/below a dot triggers immediately!
         let best = null;
-        let bestD = 26;
-        for (const pt of simPoints) {
-            const dist = Math.hypot(pt.x - mx, pt.y - my);
-            if (dist < bestD) {
-                bestD = dist;
+        let bestDx = 28;
+        let bi = -1;
+        for (let i = 0; i < simPoints.length; i++) {
+            const pt = simPoints[i];
+            const dx = Math.abs(pt.x - mx);
+            if (dx < bestDx) {
+                bestDx = dx;
                 best = pt;
+                bi = i;
             }
         }
         if (!best) {
             simHover.style.display = "none";
+            if (hoverIdx !== -1 && lastSimData) {
+                hoverIdx = -1;
+                drawSimPanel(lastSimData);
+            }
             return;
+        }
+        if (bi !== hoverIdx && lastSimData) {
+            hoverIdx = bi;
+            drawSimPanel(lastSimData);
         }
         const s = best.sim;
         const mins = ((s.step_s * simTotalSteps) / 60).toFixed(1);
-        simHover.innerHTML = `<b style="color:${C.cyan}">${s.name}</b><br>${s.step_s}s/step (${s.speedup_vs_current.toFixed(1)}x · ~${mins} min/${simTotalSteps}st)${s.note ? `<br><span style="color:${C.soft}">${s.note}</span>` : ""}`;
+        simHover.innerHTML = `<b style="color:${C.cyan}">${s.name}</b><br>${s.step_s}s/step (${s.speedup_vs_current.toFixed(1)}x · ~${mins} min/${simTotalSteps} steps)${s.note ? `<br><span style="color:${C.soft}">${s.note}</span>` : ""}`;
         simHover.style.display = "block";
         const boxW = simBox.clientWidth || 360;
-        simHover.style.left = `${Math.max(8, Math.min(boxW - 246, mx + 12))}px`;
-        simHover.style.top = `${Math.max(24, my - 22)}px`;
+        const leftPx = Math.max(6, Math.min(boxW - 236, best.x - 115));
+        simHover.style.left = `${leftPx}px`;
+        simHover.style.top = `${Math.max(-6, Math.min(88, my - 56))}px`;
     });
     simCv.addEventListener("mouseleave", () => {
         simHover.style.display = "none";
+        if (hoverIdx !== -1 && lastSimData) {
+            hoverIdx = -1;
+            drawSimPanel(lastSimData);
+        }
     });
 
     function drawSimPanel(data) {
+        lastSimData = data;
         // Supersample canvas >= 3x so text stays razor-sharp even when ComfyUI zooms the node!
         const dpr = Math.max(3, (window.devicePixelRatio || 1) * 2);
         const cw = Math.max(260, simCv.clientWidth || 356);
-        const ch = 96;
+        const ch = 100;
         if (simCv.width !== Math.round(cw * dpr) || simCv.height !== Math.round(ch * dpr)) {
             simCv.width = Math.round(cw * dpr);
             simCv.height = Math.round(ch * dpr);
@@ -272,8 +295,20 @@ function createPanel(node) {
             sims.forEach((s, i) => {
                 const px = sx(i), py = sy(s.step_s);
                 simPoints.push({ x: px, y: py, sim: s });
+                if (i === hoverIdx) {
+                    ctx.beginPath();
+                    ctx.strokeStyle = "rgba(79,227,206,0.35)";
+                    ctx.lineWidth = 1;
+                    ctx.moveTo(px, 4);
+                    ctx.lineTo(px, ch - 26);
+                    ctx.stroke();
+                    ctx.beginPath();
+                    ctx.arc(px, py, 6.5, 0, Math.PI * 2);
+                    ctx.fillStyle = "rgba(79,227,206,0.28)";
+                    ctx.fill();
+                }
                 ctx.beginPath();
-                ctx.arc(px, py, 3.5, 0, Math.PI * 2);
+                ctx.arc(px, py, i === hoverIdx ? 4.4 : 3.5, 0, Math.PI * 2);
                 ctx.fillStyle = i === 0 ? C.coral : C.cyan;
                 ctx.fill();
                 ctx.fillStyle = C.text;
@@ -314,7 +349,7 @@ function createPanel(node) {
     function drawSimIdle() {
         const dpr = Math.max(3, (window.devicePixelRatio || 1) * 2);
         const cw = Math.max(260, simCv.clientWidth || 356);
-        const ch = 96;
+        const ch = 100;
         if (simCv.width !== Math.round(cw * dpr) || simCv.height !== Math.round(ch * dpr)) {
             simCv.width = Math.round(cw * dpr);
             simCv.height = Math.round(ch * dpr);
