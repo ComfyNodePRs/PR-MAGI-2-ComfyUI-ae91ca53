@@ -52,7 +52,7 @@ def main() -> int:
 
     class_map = mod.NODE_CLASS_MAPPINGS
     wf_files = sorted(EXAMPLES.glob("*.json"))
-    assert len(wf_files) == 20, f"Expected 20 example workflows, found {len(wf_files)}"
+    assert len(wf_files) == 22, f"Expected 22 example workflows, found {len(wf_files)}"
 
     errors: list[str] = []
     for wf_path in wf_files:
