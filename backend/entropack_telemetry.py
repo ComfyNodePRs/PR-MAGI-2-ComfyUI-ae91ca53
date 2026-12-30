@@ -304,7 +304,7 @@ def simulate_speedups(
 
     if not ping_pong_enabled and (h2d_s > 0.0 and dec_s > 0.0):
         pp_io = max(h2d_s, dec_s)
-        pts.append(_pt("+ Ping-Pong H2D||dec", ssd_s + pp_io + gemm_s + other_s, "copy_stream overlap"))
+        pts.append(_pt("+ Ping-Pong H2D||dec", ssd_s + pp_io + gemm_s + other_s, "Overlap PCIe copy and GPU decode on two CUDA streams"))
         base_io = pp_io
     else:
         base_io = max(h2d_s, dec_s) if ping_pong_enabled else (h2d_s + dec_s)
@@ -313,7 +313,7 @@ def simulate_speedups(
         cur_mb_s = (snap.ssd_bytes / 1e6) / max(1e-6, ssd_s)
         if cur_mb_s < 3500.0:
             ssd_fast = ssd_s * (cur_mb_s / 4600.0)
-            pts.append(_pt("+ Parallel SSD (~4.6GB/s)", ssd_fast + base_io + gemm_s + other_s, f"from {cur_mb_s:.0f} MB/s"))
+            pts.append(_pt("+ Parallel SSD (~4.6GB/s)", ssd_fast + base_io + gemm_s + other_s, f"Move model to native NVMe SSD (currently {cur_mb_s:.0f} MB/s)"))
 
     if moe_total_bytes > 0 and vram_free_bytes > 8 * 1024**3:
         usable_v = max(0, vram_free_bytes - 6 * 1024**3)
@@ -322,31 +322,31 @@ def simulate_speedups(
             _pt(
                 f"+ VRAM cache ({usable_v/1024**3:.0f}G)",
                 ssd_s * (1.0 - frac_v) + base_io * (1.0 - frac_v * 0.85) + gemm_s + other_s,
-                f"~{frac_v*100:.0f}% slabs on GPU",
+                f"Raise vram_cache_gb to keep ~{frac_v*100:.0f}% of experts compressed on GPU",
             )
         )
 
     if ssd_s > 0.2:
         need_gb = moe_total_bytes / (1024**3) if moe_total_bytes > 0 else 0.0
-        note = f"needs ~{need_gb:.0f}G RAM" if need_gb > 0 else "0ms SSD"
+        note = f"Keep all experts pinned in RAM to stop Disk waits (needs ~{need_gb:.0f} GB RAM)" if need_gb > 0 else "Keep all experts in RAM (0 ms Disk waits)"
         pts.append(_pt("+ 100% RAM cache", base_io + gemm_s + other_s, note))
 
     if supports_int8_tc and (dec_s + gemm_s + other_s) > 0.1:
         est_dg = dec_s + gemm_s if (dec_s + gemm_s) > 0.05 else other_s * 0.6
         i8_gain = est_dg - est_dg / 2.2
-        pts.append(_pt("+ INT8+ConvRot v2", max(0.05, cur_s - i8_gain), "sm_80+ Tensor Cores"))
+        pts.append(_pt("+ INT8+ConvRot v2", max(0.05, cur_s - i8_gain), "Switch to EntroPack INT8 v2 to use Tensor Cores & halve GPU buffer"))
         if ssd_s > 0.2:
-            pts.append(_pt("+ RAM + INT8 v2", max(0.05, base_io + gemm_s + other_s - i8_gain), "best non-pruned"))
+            pts.append(_pt("+ RAM + INT8 v2", max(0.05, base_io + gemm_s + other_s - i8_gain), "Best non-pruned combo: full RAM cache + INT8 Tensor Cores"))
 
     if target_bpp > 2.4:
         ratio = 2.3 / target_bpp
-        pts.append(_pt("Tier -> 2.3b", (ssd_s + base_io) * ratio + gemm_s + other_s, f"size x{ratio:.2f}"))
+        pts.append(_pt("Tier -> 2.3b", (ssd_s + base_io) * ratio + gemm_s + other_s, f"Switch to entropack_2.3b (~{(1-ratio)*100:.0f}% less Disk/PCIe traffic)"))
     elif target_bpp > 2.05:
         ratio = 2.0 / target_bpp
-        pts.append(_pt("Tier -> 2.0b", (ssd_s + base_io) * ratio + gemm_s + other_s, f"size x{ratio:.2f}"))
+        pts.append(_pt("Tier -> 2.0b", (ssd_s + base_io) * ratio + gemm_s + other_s, f"Switch to entropack_2b (~{(1-ratio)*100:.0f}% less Disk/PCIe traffic)"))
 
     reap_s = (ssd_s + base_io + gemm_s) * 0.5 + other_s
-    pts.append(_pt("+ REAP 50% prune", reap_s, "fits smaller RAM"))
+    pts.append(_pt("+ REAP 50% prune", reap_s, "Prune ~50% rarely used experts so the model fits in much less RAM"))
 
     # Keep Current first, then sort descending by step time so charts form a clean waterfall curve
     head, rest = pts[:1], sorted(pts[1:], key=lambda p: -p.step_s)

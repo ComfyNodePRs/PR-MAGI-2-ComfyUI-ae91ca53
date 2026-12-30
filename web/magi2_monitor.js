@@ -128,7 +128,7 @@ function createPanel(node) {
 
     // Inline EntroPack live simulation & bottleneck drawer (hidden unless show_simulations emits data)
     const simBox = document.createElement("div");
-    simBox.style.cssText = `display:none;margin-top:8px;height:${SIM_HEIGHT - 8}px;background:${C.card};border:1px solid ${C.line};border-radius:8px;padding:7px 9px;box-sizing:border-box;overflow:hidden`;
+    simBox.style.cssText = `display:none;position:relative;margin-top:8px;height:${SIM_HEIGHT - 8}px;background:${C.card};border:1px solid ${C.line};border-radius:8px;padding:7px 9px;box-sizing:border-box;overflow:hidden`;
     const simHead = document.createElement("div");
     simHead.style.cssText = "display:flex;justify-content:space-between;align-items:center;font-size:10px;color:#8ea3d8;margin-bottom:4px;white-space:nowrap";
     const simTitle = document.createElement("span");
@@ -138,12 +138,49 @@ function createPanel(node) {
     simMeta.style.cssText = "font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis";
     simHead.append(simTitle, simMeta);
     const simCv = document.createElement("canvas");
-    simCv.style.cssText = "display:block;width:100%;height:112px";
+    simCv.style.cssText = "display:block;width:100%;height:112px;cursor:crosshair";
     const simBar = document.createElement("div");
     simBar.style.cssText = `height:6px;border-radius:3px;overflow:hidden;display:flex;background:${C.track};margin:4px 0 4px`;
     const simTip = document.createElement("div");
     simTip.style.cssText = `font-size:10px;color:${C.soft};line-height:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis`;
-    simBox.append(simHead, simCv, simBar, simTip);
+    const simHover = document.createElement("div");
+    simHover.style.cssText = `display:none;position:absolute;pointer-events:none;z-index:20;max-width:240px;padding:5px 8px;border-radius:6px;background:rgba(11,16,32,.96);border:1px solid ${C.cyan};color:${C.text};font-size:10px;line-height:13px;box-shadow:0 8px 20px rgba(0,0,0,.45)`;
+    let simPoints = [];
+    let simTotalSteps = 8;
+    simBox.append(simHead, simCv, simBar, simTip, simHover);
+
+    simCv.addEventListener("mousemove", (ev) => {
+        if (!simPoints.length) {
+            simHover.style.display = "none";
+            return;
+        }
+        const rect = simCv.getBoundingClientRect();
+        const mx = ev.clientX - rect.left;
+        const my = ev.clientY - rect.top;
+        let best = null;
+        let bestD = 26;
+        for (const pt of simPoints) {
+            const dist = Math.hypot(pt.x - mx, pt.y - my);
+            if (dist < bestD) {
+                bestD = dist;
+                best = pt;
+            }
+        }
+        if (!best) {
+            simHover.style.display = "none";
+            return;
+        }
+        const s = best.sim;
+        const mins = ((s.step_s * simTotalSteps) / 60).toFixed(1);
+        simHover.innerHTML = `<b style="color:${C.cyan}">${s.name}</b><br>${s.step_s}s/step (${s.speedup_vs_current.toFixed(1)}x · ~${mins} min/${simTotalSteps}st)${s.note ? `<br><span style="color:${C.soft}">${s.note}</span>` : ""}`;
+        simHover.style.display = "block";
+        const boxW = simBox.clientWidth || 360;
+        simHover.style.left = `${Math.max(8, Math.min(boxW - 246, mx + 12))}px`;
+        simHover.style.top = `${Math.max(24, my - 22)}px`;
+    });
+    simCv.addEventListener("mouseleave", () => {
+        simHover.style.display = "none";
+    });
 
     function drawSimPanel(data) {
         const dpr = window.devicePixelRatio || 1;
@@ -198,6 +235,8 @@ function createPanel(node) {
             "+ RAM + INT8 v2": "RAM+I8",
         };
         const sims = data.sims || [];
+        simPoints = [];
+        simTotalSteps = data.total_steps || 8;
         if (sims.length > 0) {
             const x0 = split + 10;
             const xw = cw - x0 - 16;
@@ -217,6 +256,7 @@ function createPanel(node) {
             ctx.stroke();
             sims.forEach((s, i) => {
                 const px = sx(i), py = sy(s.step_s);
+                simPoints.push({ x: px, y: py, sim: s });
                 ctx.beginPath();
                 ctx.arc(px, py, 3.2, 0, Math.PI * 2);
                 ctx.fillStyle = i === 0 ? C.coral : C.cyan;
@@ -233,7 +273,7 @@ function createPanel(node) {
             });
             ctx.textAlign = "left";
             ctx.fillStyle = C.muted;
-            ctx.fillText("ESTIMATED SPEED (lower is faster)", x0, 10);
+            ctx.fillText("ESTIMATED SPEED (hover dots for tips)", x0, 10);
         }
 
         const tot = Math.max(1, latest.total_ms || 1);
