@@ -683,6 +683,7 @@ class EntroPackMagi2Wrapper:
         loras: list[dict] | None = None,
         show_simulations: bool = False,
         simulation_svg_path: str | Path | None = None,
+        sim_cb=None,
         **_ignored,
     ) -> None:
         self.model = model
@@ -737,6 +738,7 @@ class EntroPackMagi2Wrapper:
             supports_fp8_tc=self.hw.supports_fp8_tc,
             ping_pong_enabled=self.reader.enable_ping_pong,
             device_name=self.hw.device_name,
+            sim_cb=sim_cb,
         )
         self._step_t0: float = 0.0
         self._layer_ssd_ms: float = 0.0

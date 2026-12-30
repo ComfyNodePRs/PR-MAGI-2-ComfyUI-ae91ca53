@@ -81,6 +81,7 @@ class EntroPackTelemetry:
     ping_pong_enabled: bool = True
     device_name: str = "GPU"
     min_emit_interval_s: float = 0.1
+    sim_cb: Any = None
     steps: list[StepSnapshot] = field(default_factory=list)
     layers: list[LayerSample] = field(default_factory=list)
     _cur: StepSnapshot | None = None
@@ -244,10 +245,14 @@ class EntroPackTelemetry:
     def emit_live(self, *, phase: str, layer_idx: int, step_idx: int) -> None:
         if not self.enabled:
             return
-        _emit_comfy_event(
-            "magi2.entropack.telemetry",
-            self.build_live_payload(phase=phase, layer_idx=layer_idx, step_idx=step_idx),
-        )
+        payload = self.build_live_payload(phase=phase, layer_idx=layer_idx, step_idx=step_idx)
+        if self.sim_cb is not None:
+            try:
+                self.sim_cb(payload)
+                return
+            except Exception:
+                pass
+        _emit_comfy_event("magi2.entropack.telemetry", payload)
 
     def format_report(self, save_svg_path: str | Path | None = None) -> str:
         pts = self.simulate()

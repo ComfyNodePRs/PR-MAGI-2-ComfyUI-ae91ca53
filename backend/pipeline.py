@@ -1095,6 +1095,8 @@ def sample_latents(
     spark_keep_percent: float = 20.0,
     guide_audio: dict | None = None,
     film_cb: Callable | None = None,
+    show_simulations: bool = False,
+    sim_cb: Callable | None = None,
     plan_cb: Callable | None = None,
 ) -> dict:
     """Run joint video + stereo audio denoising with layer-streamed W4A8 MAGI-2.
@@ -1216,6 +1218,8 @@ def sample_latents(
             layer_progress_cb=_on_layer,
             total_steps=eff_steps,
             loras=loras,
+            show_simulations=bool(show_simulations),
+            sim_cb=sim_cb,
         )
     else:
         wrapper = StreamingMagi2Wrapper(

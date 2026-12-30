@@ -19,6 +19,7 @@ const C = {
 
 const PANEL_HEIGHT = 278;
 const FILM_HEIGHT = 224;
+const SIM_HEIGHT = 186;
 const DENSE_LAYERS = new Set([0, 1, 38, 39]);
 
 const still = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -124,7 +125,122 @@ function createPanel(node) {
     const filmNote = document.createElement("span");
     filmNote.style.cssText = `position:absolute;left:8px;bottom:6px;padding:1px 6px;border-radius:6px;background:rgba(11,16,32,.75);color:${C.text};font-size:10px`;
     filmBox.append(film, filmNote);
-    host.append(head, track, headline, subnote, canvas, foot, filmBox);
+
+    // Inline EntroPack live simulation & bottleneck drawer (hidden unless show_simulations emits data)
+    const simBox = document.createElement("div");
+    simBox.style.cssText = `display:none;margin-top:8px;height:${SIM_HEIGHT - 8}px;background:${C.card};border:1px solid ${C.line};border-radius:8px;padding:7px 9px;box-sizing:border-box;overflow:hidden`;
+    const simHead = document.createElement("div");
+    simHead.style.cssText = "display:flex;justify-content:space-between;align-items:center;font-size:10px;color:#8ea3d8;margin-bottom:4px;white-space:nowrap";
+    const simTitle = document.createElement("span");
+    simTitle.style.cssText = `color:${C.cyan};font-weight:600;letter-spacing:.04em`;
+    simTitle.textContent = "ENTROPACK · LIVE SIMULATIONS";
+    const simMeta = document.createElement("span");
+    simMeta.style.cssText = "font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis";
+    simHead.append(simTitle, simMeta);
+    const simCv = document.createElement("canvas");
+    simCv.style.cssText = "display:block;width:100%;height:112px";
+    const simBar = document.createElement("div");
+    simBar.style.cssText = `height:6px;border-radius:3px;overflow:hidden;display:flex;background:${C.track};margin:4px 0 4px`;
+    const simTip = document.createElement("div");
+    simTip.style.cssText = `font-size:10px;color:${C.soft};line-height:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis`;
+    simBox.append(simHead, simCv, simBar, simTip);
+
+    function drawSimPanel(data) {
+        const dpr = window.devicePixelRatio || 1;
+        const cw = Math.max(240, simCv.clientWidth || 356);
+        const ch = 112;
+        if (simCv.width !== Math.round(cw * dpr) || simCv.height !== Math.round(ch * dpr)) {
+            simCv.width = Math.round(cw * dpr);
+            simCv.height = Math.round(ch * dpr);
+        }
+        const ctx = simCv.getContext("2d");
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, cw, ch);
+
+        const latest = data.latest || {};
+        simMeta.textContent = `${data.target_bpp}b · SSD ${data.ssd_mb_s || 0}MB/s · V:${latest.vram_hits || 0} R:${latest.ram_hits || 0}`;
+
+        // Left half: live layer latency sparkline; right half: what-if speedup curve
+        const split = Math.floor(cw * 0.38);
+        const layers = data.layers || [];
+        if (layers.length > 0) {
+            const vals = layers.map((x) => x.total_ms);
+            const ssdV = layers.map((x) => x.ssd_ms || 0);
+            const maxL = Math.max(10, ...vals) * 1.15;
+            const lx = (i) => 4 + (split - 12) * (layers.length === 1 ? 0.5 : i / (layers.length - 1));
+            const ly = (v) => ch - 22 - (ch - 36) * (v / maxL);
+            ctx.beginPath();
+            ctx.moveTo(lx(0), ch - 22);
+            ssdV.forEach((v, i) => ctx.lineTo(lx(i), ly(v)));
+            ctx.lineTo(lx(ssdV.length - 1), ch - 22);
+            ctx.closePath();
+            ctx.fillStyle = "rgba(255,154,107,0.25)";
+            ctx.fill();
+            ctx.beginPath();
+            vals.forEach((v, i) => (i === 0 ? ctx.moveTo(lx(i), ly(v)) : ctx.lineTo(lx(i), ly(v))));
+            ctx.strokeStyle = C.cyan;
+            ctx.lineWidth = 1.8;
+            ctx.stroke();
+            ctx.fillStyle = C.muted;
+            ctx.font = "9px system-ui";
+            ctx.fillText(`L${(data.layer_idx || 0) + 1} ${vals[vals.length - 1].toFixed(0)}ms`, 4, 10);
+            ctx.fillText("SSD", 4, ch - 8);
+        }
+
+        const sims = data.sims || [];
+        if (sims.length > 0) {
+            const x0 = split + 10;
+            const xw = cw - x0 - 12;
+            const maxS = Math.max(1, ...sims.map((s) => s.step_s)) * 1.18;
+            const sx = (i) => x0 + xw * (sims.length === 1 ? 0.5 : i / (sims.length - 1));
+            const sy = (v) => ch - 30 - (ch - 44) * (v / maxS);
+            ctx.strokeStyle = C.line;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(x0 - 4, 10);
+            ctx.lineTo(x0 - 4, ch - 26);
+            ctx.stroke();
+            ctx.beginPath();
+            sims.forEach((s, i) => (i === 0 ? ctx.moveTo(sx(i), sy(s.step_s)) : ctx.lineTo(sx(i), sy(s.step_s))));
+            ctx.strokeStyle = C.sky;
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            sims.forEach((s, i) => {
+                const px = sx(i), py = sy(s.step_s);
+                ctx.beginPath();
+                ctx.arc(px, py, 3, 0, Math.PI * 2);
+                ctx.fillStyle = i === 0 ? C.coral : C.cyan;
+                ctx.fill();
+                ctx.fillStyle = C.text;
+                ctx.font = "9px system-ui";
+                ctx.textAlign = "center";
+                ctx.fillText(`${s.speedup_vs_current.toFixed(1)}x`, px, py - 6);
+                ctx.fillStyle = C.muted;
+                ctx.fillText(s.name.replace(/^\+\s*/, "").slice(0, 6), px, ch - 16);
+            });
+            ctx.textAlign = "left";
+            ctx.fillStyle = C.muted;
+            ctx.fillText("WHAT-IF (s/step ↓)", x0, 10);
+        }
+
+        const tot = Math.max(1, latest.total_ms || 1);
+        const segs = [
+            ["SSD", latest.ssd_ms || 0, C.coral],
+            ["H2D", latest.h2d_ms || 0, C.sky],
+            ["rANS", latest.decode_ms || 0, C.indigo],
+            ["GEMM", latest.gemm_ms || 0, C.cyan],
+            ["Other", latest.other_ms || 0, "#334155"],
+        ];
+        simBar.innerHTML = segs
+            .map(([n, ms, col]) => {
+                const pct = Math.max(0, Math.min(100, (ms / tot) * 100));
+                return pct > 0.5 ? `<div title="${n}: ${pct.toFixed(1)}%" style="width:${pct}%;background:${col}"></div>` : "";
+            })
+            .join("");
+        simTip.textContent = data.tip || "Collecting live samples…";
+    }
+
+    host.append(head, track, headline, subnote, canvas, foot, filmBox, simBox);
 
     let guess = null;
     let asked = "";
@@ -348,22 +464,32 @@ function createPanel(node) {
             }
         },
         filmHeight: () => (filmBox.style.display === "none" ? 0 : FILM_HEIGHT),
+        simHeight: () => (simBox.style.display === "none" ? 0 : SIM_HEIGHT),
         receive(detail) {
+            let resized = false;
             if (detail.film) {
-                const first = filmBox.style.display === "none";
+                if (filmBox.style.display === "none") resized = true;
                 film.src = detail.film;
                 filmNote.textContent = detail.film_sharp
                     ? `Preview after step ${detail.film_step}`
                     : `Rough preview after step ${detail.film_step}. For a sharp one, run download_models.py --preview`;
                 filmBox.style.display = "";
-                return first;
+                if (!detail.entropack_sim) return resized;
+            }
+            if (detail.entropack_sim) {
+                if (simBox.style.display === "none") resized = true;
+                simBox.style.display = "";
+                drawSimPanel(detail.entropack_sim);
+                return resized;
             }
             state = { ...state, ...detail };
             if (state.phase === "done") asked = "";
             wake();
+            return resized;
         },
         reset() {
             asked = "";
+            simBox.style.display = "none";
             state = { ...state, phase: "idle", cur: 0, step: 0, layer: 0, eta_s: null };
             wake();
         },
@@ -392,7 +518,7 @@ app.registerExtension({
             if (!toggle) return res;
 
             const panel = createPanel(this);
-            const height = () => (toggle.value ? PANEL_HEIGHT + panel.filmHeight() : 0);
+            const height = () => (toggle.value ? PANEL_HEIGHT + panel.filmHeight() + panel.simHeight() : 0);
             const domWidget = this.addDOMWidget("magi2_monitor", "div", panel.host, {
                 serialize: false,
                 hideOnZoom: false,
