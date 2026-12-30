@@ -60,32 +60,32 @@ _QUANT_INFO = {
     "EntroPack 3.4b (~212 GB, exp)": {
         "key": "entropack_3.4b",
         "folder": "entropack_3.4b_sharded",
-        "size_gb": 212.0,
-        "download_cmd": "hf download Alissonerdx/MAGI-2-ComfyUI --revision entropack --include \"entropack_3.4b_sharded/*\"",
+        "size_gb": 213.0,
+        "download_cmd": "hf download Alissonerdx/MAGI-2-ComfyUI --include \"entropack_3.4b_sharded/*\"",
     },
     "EntroPack 3b (~188 GB, exp)": {
         "key": "entropack_3b",
         "folder": "entropack_3b_sharded",
-        "size_gb": 188.0,
-        "download_cmd": "hf download Alissonerdx/MAGI-2-ComfyUI --revision entropack --include \"entropack_3b_sharded/*\"",
+        "size_gb": 189.8,
+        "download_cmd": "hf download Alissonerdx/MAGI-2-ComfyUI --include \"entropack_3b_sharded/*\"",
     },
     "EntroPack 2.3b (~148 GB, exp)": {
         "key": "entropack_2.3b",
         "folder": "entropack_2.3b_sharded",
-        "size_gb": 148.0,
-        "download_cmd": "hf download Alissonerdx/MAGI-2-ComfyUI --revision entropack --include \"entropack_2.3b_sharded/*\"",
+        "size_gb": 149.2,
+        "download_cmd": "hf download Alissonerdx/MAGI-2-ComfyUI --include \"entropack_2.3b_sharded/*\"",
     },
     "EntroPack 2b (~131 GB, exp)": {
         "key": "entropack_2b",
         "folder": "entropack_2b_sharded",
-        "size_gb": 131.0,
-        "download_cmd": "hf download Alissonerdx/MAGI-2-ComfyUI --revision entropack --include \"entropack_2b_sharded/*\"",
+        "size_gb": 131.3,
+        "download_cmd": "hf download Alissonerdx/MAGI-2-ComfyUI --include \"entropack_2b_sharded/*\"",
     },
     "EntroPack 1.7b (~113 GB, exp)": {
         "key": "entropack_1.7b",
         "folder": "entropack_1.7b_sharded",
-        "size_gb": 113.0,
-        "download_cmd": "hf download Alissonerdx/MAGI-2-ComfyUI --revision entropack --include \"entropack_1.7b_sharded/*\"",
+        "size_gb": 113.9,
+        "download_cmd": "hf download Alissonerdx/MAGI-2-ComfyUI --include \"entropack_1.7b_sharded/*\"",
     },
 }
 

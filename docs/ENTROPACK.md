@@ -1,7 +1,7 @@
-# MAGI-2 EntroPack (`E8` Lattice + `tile-rANS`) — Experimental Guide
+# MAGI-2 EntroPack (`E8` Lattice + `tile-rANS`) Guide
 
-> **Status: Experimental (branch `entropack` on GitHub & Hugging Face)**
-> Full-model shards are currently being converted and uploaded to the **`entropack`** branch of [`Alissonerdx/MAGI-2-ComfyUI`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/tree/entropack). Side-by-side real video validation (face, anime, motion, audio) will run before promoting any tier to `main`.
+> **Status: Live on `main` (GitHub & Hugging Face)**
+> All 5 sharded tiers (`205/205` shards, `5,392` tensors each) and the unified single-file **`entropack_2.3b_unified.safetensors`** (`149.18 GB`) are published on [`Alissonerdx/MAGI-2-ComfyUI`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/tree/main). Real end-to-end video + stereo audio validation passed across portrait, anime, and action scenes with DMD2 v3 LoRA (`g0042`).
 
 ---
 
@@ -121,15 +121,16 @@ First-ever real joint video + stereo audio generations (`640×352`, `4s @ 12.5 f
 
 > **Critical memory fix discovered live (`91bac8f`):** `torch`'s default `blob.pin_memory()` rounded `38.8 MB` slabs up to `64 MB` buckets (`+65%` overhead = `229 GiB` for a `139 GiB` model!). Switching to `alloc_exact_pinned` (`cudaHostRegister`) cut RAM RSS by **`-95 GiB`** down to **`141.47 GiB` exact**.
 
-### Final Verified Full-Model Sizes on `Alissonerdx/MAGI-2-ComfyUI@entropack` (`205/205` shards, `5,392` tensors each)
+### Final Verified Full-Model Sizes on `Alissonerdx/MAGI-2-ComfyUI` (`main`, `205/205` shards, `5,392` tensors each)
 
-| Tier | Shards | Exact Size | GiB |
-|---|---:|---:|---:|
-| **`entropack_1.7b_sharded`** | `41/41` | **`113.92 GB`** | `106.09 GiB` |
-| **`entropack_2b_sharded`** | `41/41` | **`131.29 GB`** | `122.28 GiB` |
-| **`entropack_2.3b_sharded`** | `41/41` | **`149.18 GB`** | `138.93 GiB` |
-| **`entropack_3b_sharded`** | `41/41` | **`189.78 GB`** | `176.75 GiB` |
-| **`entropack_3.4b_sharded`** | `41/41` | **`212.97 GB`** | `198.35 GiB` |
+| Tier | Shards | Exact Size | GiB | Format |
+|---|---:|---:|---:|---|
+| **`entropack_1.7b_sharded`** | `41/41` | **`113.92 GB`** | `106.09 GiB` | Sharded |
+| **`entropack_2b_sharded`** | `41/41` | **`131.29 GB`** | `122.28 GiB` | Sharded |
+| **`entropack_2.3b_sharded`** | `41/41` | **`149.18 GB`** | `138.93 GiB` | Sharded |
+| **`entropack_2.3b_unified.safetensors`** | `1 file` | **`149.18 GB`** | `138.93 GiB` | Unified single-file |
+| **`entropack_3b_sharded`** | `41/41` | **`189.78 GB`** | `176.75 GiB` | Sharded |
+| **`entropack_3.4b_sharded`** | `41/41` | **`212.97 GB`** | `198.35 GiB` | Sharded |
 
 ---
 
@@ -148,7 +149,7 @@ Because every MoE layer (`L2..L37`) lives in its own independent `.safetensors` 
 
 1. User picks a goal/budget (e.g., *"Fit my RAM"*, *"Best quality up to 160 GB"*, or a quality-vs-size slider).
 2. Reads available RAM/VRAM/disk and picks a per-layer shard recipe informed by measured layer sensitivity (e.g., sensitive early/late layers at `3.4b`, middle layers at `2.3b`, tolerant layers at `2b`/`1.7b` → near-`3.0–3.4b` quality in `~155–165 GB`).
-3. Downloads **only the 41 selected shards** from `Alissonerdx/MAGI-2-ComfyUI@entropack` and writes a single `model.safetensors.index.json` compatible with existing `Load Model` + `MAGI2Sampler` nodes.
+3. Downloads **only the 41 selected shards** from `Alissonerdx/MAGI-2-ComfyUI` (`main`) and writes a single `model.safetensors.index.json` compatible with existing `Load Model` + `MAGI2Sampler` nodes.
 4. `backend/entropack_ops.py` will read per-chunk `target_bpp` from `__metadata__.entropack_meta` (~5-line change).
 5. **Implementation waits** until all 41/41 shards complete and per-layer sensitivity is measured on real videos (no guessing!).
 
