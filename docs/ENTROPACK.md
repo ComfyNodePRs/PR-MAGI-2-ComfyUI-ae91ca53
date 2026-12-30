@@ -95,10 +95,14 @@ Measured locally on **RTX 5090 (32 GB, PCIe Gen5)** against real uploaded shard 
   - **Tier 1 — Compressed `uint8` VRAM LRU cache** (`4–7×` denser than BF16, zero PCIe H2D on hits).
   - **Tier 2 — Pinned RAM LRU cache** (auto-sizes to available RAM minus `12 GiB` OS headroom when `ram_cache_gb=0`).
   - **Tier 3 — Parallel positional `os.pread`** (`io_threads=auto`, bounded async slab/layer prefetch, skips `pin_memory()` on uncached cold slabs `+43%`).
-  - **Double-buffered ping-pong `copy_stream ∥ compute_stream`** (event-synchronized, zero race conditions): real RTX 5090 `model-00012` (`2.3b`, 256 experts/head, `top-8`, `swiglu7`):
-    - `SYNC_RAM`: `67.69 ms/head` (`38.99s/step` extrap. `36L×16H`)
-    - **`PINGPONG_RAM`**: **`25.88 ms/head`** (`14.91s/step`) — **`2.62×` faster**, `max_abs_diff = 0.000000`
-    - **`VRAM_CACHE_1GB`**: **`22.50 ms/head`** (`12.96s/step`) — **`3.01×` faster**, `max_abs_diff = 0.000000`
+  - **Double-buffered ping-pong `copy_stream ∥ compute_stream` + SM120 Triton `_grouped_mm_triton`** (event-synchronized, zero race conditions; falls back to Python loop if Triton unavailable): real RTX 5090 `model-00012` (256 experts/head, `top-8`, `swiglu7`, `36L×16H` 100%-active MoE):
+    - `SYNC_RAM` (`2.3b`, Python loop): `67.69 ms/head` (`38.99s/step`)
+    - `PINGPONG_RAM` (`2.3b`, Python loop): `25.88 ms/head` (`14.91s/step`, `2.62×`, `max_abs_diff = 0`)
+    - **`PINGPONG_RAM` + SM120 Grouped GEMM (`2.3b`):** **`6.88 ms/head` (`3.96s/step`, `9.84×`)** · `S=1024`: **`7.00 ms` (`4.03s/step`)**
+    - **`VRAM_CACHE` + SM120 Grouped GEMM (`2.3b`):** **`3.77 ms/head` (`2.17s/step`, `17.95×`)** · `S=1024`: **`4.39 ms` (`2.53s/step`)**
+    - **`PINGPONG_RAM` + SM120 Grouped GEMM (`3.4b`):** **`9.01 ms/head` (`5.19s/step`)** · `S=1024`: **`9.25 ms` (`5.33s/step`)**
+    - **`VRAM_CACHE` + SM120 Grouped GEMM (`3.4b`):** **`3.87 ms/head` (`2.23s/step`)** · `S=1024`: **`4.26 ms` (`2.45s/step`)**
+    - *(Full video render adds Attention + Text Encoder + VAEs + Disk reads when model exceeds RAM.)*
 - [`backend/entropack_kernels.py`](../backend/entropack_kernels.py):
   - **`fast_convrot_256`** — exact `O(N)` radix-4 Triton butterfly (`H_4 = 0.5*(J_4 - 2*anti_I_4)`, `num_warps=1`): **`1.40×–2.28×`** faster than BF16 `matmul` (`0.017 ms` @ `8192×512`, `0.074 ms` @ `16384×2048`).
   - **`fused_convrot256_quant_int8`** — single-pass `ConvRot-256 + per-row INT8 quantize` (`cos = 1.0000000`): **`3.35×`** @ `8192×512` (`0.062 → 0.018 ms`), **`2.28×`** @ `16384×512` (`0.046 → 0.020 ms`).

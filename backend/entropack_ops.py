@@ -274,6 +274,17 @@ class EntroPackSlabReader:
             [torch.cuda.Event(), torch.cuda.Event()] if self.enable_ping_pong else []
         )
         self._slot_primed: list[bool] = [False, False]
+        # Reuse MAGI-2-ComfyUI's verified SM120 Triton grouped GEMM when available (4-27x faster than Python loop!)
+        self._grouped_mm = None
+        self._build_tile_table = None
+        if self.device.type == "cuda":
+            try:
+                from .w4a8_ops import _build_tile_table, _grouped_mm_triton
+
+                self._grouped_mm = _grouped_mm_triton
+                self._build_tile_table = _build_tile_table
+            except Exception:
+                pass
 
     def stats(self) -> dict[str, int]:
         return {
@@ -645,16 +656,21 @@ class EntroPackSlabReader:
 
             slab_tok_total = int(slab_toks.numel())
             slab_in = xh.index_select(0, slab_toks)
-            slab_out = torch.empty(slab_tok_total, D, dtype=xh.dtype, device=self.device)
-
-            off = 0
-            for le, n in enumerate(slab_counts):
-                if n:
-                    rows = slab_in[off : off + n]
-                    gu = rows @ w_gu[le].t()
-                    hid = swiglu_fn(gu).to(xh.dtype)
-                    slab_out[off : off + n] = hid @ w_dn[le].t()
-                    off += n
+            if self._grouped_mm is not None and self._build_tile_table is not None:
+                tab, bm = self._build_tile_table(slab_counts, self.device)
+                gu = self._grouped_mm(slab_in, w_gu, tab, bm)
+                hid = swiglu_fn(gu).to(xh.dtype)
+                slab_out = self._grouped_mm(hid, w_dn, tab, bm)
+            else:
+                slab_out = torch.empty(slab_tok_total, D, dtype=xh.dtype, device=self.device)
+                off = 0
+                for le, n in enumerate(slab_counts):
+                    if n:
+                        rows = slab_in[off : off + n]
+                        gu = rows @ w_gu[le].t()
+                        hid = swiglu_fn(gu).to(xh.dtype)
+                        slab_out[off : off + n] = hid @ w_dn[le].t()
+                        off += n
             out[:, h].index_add_(0, slab_toks, slab_out.float() * slab_wts[:, None])
             del w_gu, w_dn, slab_in, slab_out
 
