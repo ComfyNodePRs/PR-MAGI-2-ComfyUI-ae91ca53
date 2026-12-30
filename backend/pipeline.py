@@ -1516,6 +1516,8 @@ def sample_latents(
             epb, tchunk = min(epb, 64), 4096  # there is room now, and small parts would be slow
             wrapper.set_part_sizes(epb, tchunk)
             print("[MAGI2-W4A8] Long video: computed in parts" + ("" if on_card else f", and {state_gb:.0f} GB of working memory go to RAM. It fits, but every step takes longer"), flush=True)
+        if _is_ep:  # EntroPack unpacks 64 whole experts at a time, two parts under way
+            fitting = max(0.0, min(fitting, float(int(free_gb - (long_video.needed_gb(tokens) if in_ram else memory_needed(tokens)) - 5.5))))
         needed = long_video.needed_gb(tokens) if in_ram else memory_needed(tokens, batch_n)
         if needed > free_gb:
             print(

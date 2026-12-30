@@ -934,7 +934,7 @@ class EntroPackMagi2Wrapper:
             elif logical.startswith(("pre_adapter.", "post_adapter.")):
                 self._adapters.append(logical)
 
-        self._lora_map: dict[str, list[tuple[Tensor, Tensor, float]]] = {}
+        self._lora_map: dict[str, list[tuple[Tensor, Tensor, float, int, int]]] = {}
         if loras:
             from .lora import load_lora_entries
 
@@ -982,8 +982,11 @@ class EntroPackMagi2Wrapper:
 
     def _load_layer(self, li: int) -> None:
         layer = self.model.block.layers[li]
-        from .lora import apply_lora_delta
+        from .attention import last_layer
+        from .lora import active, apply_lora_delta
         from .w4a8_ops import _swiglu7_fast
+
+        last_layer.set(li == len(self.model.block.layers) - 1)
 
         # Kick off async SSD pread for the first slabs of the next layer
         if li + 1 in self._layer_logical:
@@ -1005,7 +1008,9 @@ class EntroPackMagi2Wrapper:
                     if fk not in self._orig_linear_forwards:
                         self._orig_linear_forwards[fk] = mod.forward
                     base_fn = self._orig_linear_forwards[fk]
-                    adps = [(a.to(self.device), b.to(self.device), sc) for a, b, sc in self._lora_map[prefix]]
+                    adps = [(a.to(self.device), b.to(self.device), sc) for a, b, sc in active(self._lora_map[prefix], self._step_idx)]
+                    if not adps:  # no LoRA in this step
+                        continue
 
                     def _make_lora(m, fn, ad):
                         def _fwd(x: Tensor, sizes: list[int] | None = None) -> Tensor:
