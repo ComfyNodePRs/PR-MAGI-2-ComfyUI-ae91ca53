@@ -72,7 +72,8 @@
         "22",
         0
       ],
-      "grow": "Off"
+      "grow": "Off",
+      "show_simulations": false
     }
   },
   "5": {

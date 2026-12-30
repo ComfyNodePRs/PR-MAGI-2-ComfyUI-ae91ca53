@@ -68,7 +68,8 @@
       "spark_warmup": "Flash H8",
       "preview_step": 0,
       "save_resume_checkpoint": false,
-      "grow": "Off"
+      "grow": "Off",
+      "show_simulations": false
     }
   },
   "5": {

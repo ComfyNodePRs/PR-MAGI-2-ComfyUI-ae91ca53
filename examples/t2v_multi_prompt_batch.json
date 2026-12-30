@@ -300,7 +300,8 @@
         0,
         false,
         "Flash H8",
-        "Off"
+        "Off",
+        false
       ]
     },
     {
