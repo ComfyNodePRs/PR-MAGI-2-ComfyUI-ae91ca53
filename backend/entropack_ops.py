@@ -84,12 +84,15 @@ class EntroPackSlabReader:
         self._ram_cache: OrderedDict[str, Tensor] = OrderedDict()
         self._ram_used: int = 0
 
-        # Reusable single-slab GPU staging buffers keyed by (role, byte_len)
+        # Reusable single-slab GPU high-water-mark buffers (zero malloc/free churn!)
         self._gpu_slab: dict[str, Tensor] = {}
-        self._ct_cache: dict[tuple[str, int], Any] = {}
+        self._ct_cache: dict[tuple[str, int, int], Any] = {}
+        self._max_open_handles: int = 8
+        self._handle_order: list[str] = []
 
     def close(self) -> None:
         self._handles.clear()
+        self._handle_order.clear()
         self._ram_cache.clear()
         self._ram_used = 0
         self._gpu_slab.clear()
@@ -98,11 +101,19 @@ class EntroPackSlabReader:
     def _open_shard(self, shard_name: str):
         h = self._handles.get(shard_name)
         if h is None:
+            while len(self._handle_order) >= self._max_open_handles:
+                old = self._handle_order.pop(0)
+                self._handles.pop(old, None)
             path = self.model_dir / shard_name
             h = safe_open(str(path), framework="pt", device="cpu")
             self._handles[shard_name] = h
-            raw_meta = h.metadata() or {}
-            self._shard_meta[shard_name] = json.loads(raw_meta.get("entropack_meta", "{}"))
+            self._handle_order.append(shard_name)
+            if shard_name not in self._shard_meta:
+                raw_meta = h.metadata() or {}
+                self._shard_meta[shard_name] = json.loads(raw_meta.get("entropack_meta", "{}"))
+        elif shard_name in self._handle_order:
+            self._handle_order.remove(shard_name)
+            self._handle_order.append(shard_name)
         return h, self._shard_meta[shard_name]
 
     def _read_slab_cpu(self, key: str) -> Tensor:
@@ -131,19 +142,22 @@ class EntroPackSlabReader:
         """Transfer one contiguous uint8 slab via H2D and decode straight to BF16 on GPU."""
         blob_cpu = self._read_slab_cpu(key)
         nbytes = int(blob_cpu.numel())
-        cur = self._gpu_slab.get(role)
-        if cur is None or cur.numel() != nbytes:
-            cur = torch.empty(nbytes, dtype=torch.uint8, device=self.device)
-            self._gpu_slab[role] = cur
-            self._ct_cache.pop((role, cur.numel()), None)
+        cap = self._gpu_slab.get(role)
+        if cap is None or cap.numel() < nbytes:
+            # Allocate with small headroom so slight slab-size variations never trigger reallocs
+            alloc_n = max(nbytes, int(nbytes * 1.05))
+            cap = torch.empty(alloc_n, dtype=torch.uint8, device=self.device)
+            self._gpu_slab[role] = cap
+            self._ct_cache = {k: v for k, v in self._ct_cache.items() if k[0] != role}
+        cur = cap[:nbytes]
         cur.copy_(blob_cpu, non_blocking=True)
-        ck = (role, nbytes)
-        cached_ct = self._ct_cache.get(ck)
-        if cached_ct is None or cached_ct[0] != cur.data_ptr():
+        ck = (role, nbytes, int(cap.data_ptr()))
+        ct = self._ct_cache.get(ck)
+        if ct is None:
+            if len(self._ct_cache) > 16:
+                self._ct_cache.clear()
             ct = self._ep.CompressedTensor.from_state_dict({"entropack_quant_state": cur})
-            self._ct_cache[ck] = (cur.data_ptr(), ct)
-        else:
-            ct = cached_ct[1]
+            self._ct_cache[ck] = ct
         cfg = self._non_moe_cfg if is_non_moe else self._moe_cfg
         return self._ep.decompress(ct, cfg)
 
