@@ -66,6 +66,9 @@ Measured directly on real `sand-ai/MAGI-2` BF16 experts (`E=64` per layer) using
 - **Real GPU decode speed:** `303–337 GB/s` (`~1.2 ms` for 64 experts = **`0.019 ms/expert`** on RTX A6000).
 - **Full-model encode time:** **`~1.6 min` GPU compute** for all 463.9B routed experts (I/O-bound in practice).
 - **`EntroPack 2.0b` (`125.6 GB`) beats `RTN 2-bit` (`139.6 GB`)** while being **14 GB smaller** and cutting error by **22%** (`ht_l2: 0.415 → 0.324`).
+- **Single-slab PCIe H2D + GPU decode (`64` real experts, `W_gate_up`, RTX A6000):**
+  - Serializes to **one single `uint8` tensor** (`entropack_quant_state`, `38.86 MB` per 64 experts; per-expert overhead is only `+0.0028 bpp`).
+  - `BF16` H2D: **`35.12 ms`** · `W4A8` H2D only: **`8.18 ms`** · **`EntroPack 2.3b` H2D + decode: `5.07 ms`** (**`6.93×` faster than BF16**, **`1.61×` faster than W4A8 H2D alone**).
 
 ## 5. 2025–2026 Literature Shortlist (Ranked for MAGI-2-ComfyUI)
 
