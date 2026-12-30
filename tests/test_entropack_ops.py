@@ -339,3 +339,46 @@ def test_ram_cache_static_pin_avoids_lru_thrash(tmp_path: Path) -> None:
         r.close()
     finally:
         eo._import_entropack = orig_imp
+
+
+def test_direct_reads_give_the_same_slabs(tmp_path: Path, monkeypatch) -> None:
+    import types
+    import torch
+    from safetensors.torch import save_file
+    from backend import entropack_ops as eo
+
+    header = json.dumps({"shape": [2, 3], "dtype": "torch.float32"}).encode()
+    keys = [f"s{i}" for i in range(6)]
+    tensors = {}
+    for i, k in enumerate(keys):  # odd sizes, so that no slab starts at a page of the file
+        t = torch.randint(0, 256, ((3 << 20) + 1237 * i + 1,), dtype=torch.uint8)
+        t[: 8 + len(header)] = torch.tensor(list(len(header).to_bytes(8, "little") + header), dtype=torch.uint8)
+        tensors[k] = t
+    shard = tmp_path / "model-00001-of-00001.safetensors"
+    save_file(tensors, str(shard))
+    (tmp_path / "model.safetensors.index.json").write_text(
+        json.dumps({"metadata": {"format": "magi2_entropack_v1", "target_bpp": 2.0, "non_moe_bpp": 6.0, "chunk_experts": 64},
+                    "weight_map": {k: shard.name for k in keys}})
+    )
+    monkeypatch.setattr(eo, "_import_entropack", lambda: types.SimpleNamespace(EntroPackLossyConfig=lambda **kw: kw))
+
+    def parse(blob):
+        size = int(blob[:8].view(torch.uint64).item())  # like EntroPack: fails on memory that is not aligned
+        return json.loads(bytes(blob[8 : 8 + size].tolist())), 8 + size
+
+    for direct in (True, False):
+        r = eo.EntroPackSlabReader(tmp_path, device="cpu", ram_cache_bytes=10 << 20, pin_memory=False, prefetch_ahead=2, direct_io=direct)
+        r._ct_parse_fn, r._ct_parse_dtype_fn = parse, lambda name: torch.float32
+        for _ in range(2):
+            for i, k in enumerate(keys):
+                r.prefetch_slabs(keys[i:])
+                got = r._read_slab_cpu(k)
+                assert torch.equal(got, tensors[k])
+                r._cache_ep_meta_from_cpu(k, got)
+        assert set(r._ep_meta_cache) == set(keys)
+        assert r._ram_used == sum(t.numel() for t in r._ram_cache.values()) <= 10 << 20
+        assert len(r._ram_cache) == 3 and r.ssd_reads == 6 + 3  # nothing is read twice in a step
+        if direct:
+            print("direct reads:", r._direct_io, len(r._direct_fds))
+        r.close()
+        assert not r._direct_fds

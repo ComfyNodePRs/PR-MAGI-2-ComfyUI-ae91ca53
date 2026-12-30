@@ -21,6 +21,7 @@ import os
 from pathlib import Path
 import struct
 import threading
+import time
 from typing import Any
 
 import torch
@@ -230,11 +231,14 @@ class EntroPackSlabReader:
         vram_cache_bytes: int = 0,
         pin_memory: bool = True,
         io_threads: int = 8,
-        prefetch_ahead: int = 8,
+        prefetch_ahead: int = 16,
         enable_ping_pong: bool = True,
         cache_affinity_bias: float = 0.0,
+        direct_io: bool = True,
     ) -> None:
         self.model_dir = Path(model_dir)
+        self._direct_io = bool(direct_io) and hasattr(os, "O_DIRECT") and hasattr(os, "preadv")
+        self._direct_fds: dict[str, int] = {}
         self.device = torch.device(device)
         self.ram_cache_bytes = max(0, int(ram_cache_bytes))
         self.vram_cache_bytes = max(0, int(vram_cache_bytes))
@@ -414,6 +418,9 @@ class EntroPackSlabReader:
                     os.close(fd)
                 except OSError:
                     pass
+            for fd in self._direct_fds.values():
+                os.close(fd)
+            self._direct_fds.clear()
             self._fds.clear()
             self._fd_locks.clear()
             self._fd_order.clear()
@@ -508,19 +515,95 @@ class EntroPackSlabReader:
         return t
 
     def prefetch_slabs(self, keys: list[str]) -> None:
-        """Queue upcoming slab keys for background ``os.pread`` into bounded staging."""
+        """Queue upcoming slabs, the next one first. When the queue is full the rest waits for the next call."""
         if self._io_pool is None or self.prefetch_ahead <= 0:
             return
         with self._lock:
             for key in keys:
-                if key not in self.weight_map:
+                if key not in self.weight_map or key in self._ram_cache or key in self._inflight:
                     continue
-                if key in self._ram_cache or key in self._inflight:
-                    continue
-                while len(self._inflight) >= self.prefetch_ahead:
-                    _, old_fut = self._inflight.popitem(last=False)
-                    old_fut.cancel()
-                self._inflight[key] = self._io_pool.submit(self._pread_tensor_raw, key, False)
+                if len(self._inflight) >= self.prefetch_ahead:
+                    break
+                self._inflight[key] = self._io_pool.submit(self._load_slab, key)
+
+    def _direct_fd(self, shard_name: str) -> int | None:
+        """The shard opened without the page cache, or ``None`` where the file system does not allow it."""
+        with self._lock:
+            fd = self._direct_fds.get(shard_name)
+            if fd is None and self._direct_io:
+                try:
+                    fd = self._direct_fds[shard_name] = os.open(str(self._base_dir / shard_name), os.O_RDONLY | os.O_DIRECT)
+                except OSError:
+                    self._direct_io = False
+            return fd
+
+    def _read_direct(self, key: str, pin: bool) -> Tensor | None:
+        """Read a slab from the disk straight into the memory where it stays. ``None`` if that is not possible."""
+        shard_name = self.weight_map[key]
+        _, data_start, hdr, _ = self._open_shard(shard_name)
+        info = hdr[key]
+        start, end = info["data_offsets"]
+        nbytes = end - start
+        if info["dtype"] != "U8" or len(info["shape"]) != 1 or nbytes < 1 << 20:
+            return None
+        fd = self._direct_fd(shard_name)
+        if fd is None:
+            return None
+        page = 4096
+        skip = (data_start + start) % page  # the file is read from the page before
+        size = skip + nbytes + 2 * page
+        if pin and self._alloc_exact_pinned is not None:
+            raw = self._alloc_exact_pinned((size,), torch.uint8, pin_memory=True)
+        else:
+            raw = torch.empty(size, dtype=torch.uint8, pin_memory=pin)
+        at = -raw.data_ptr() % page
+        span = -(-(skip + nbytes) // page) * page
+        view = memoryview(raw.numpy())[at : at + span]
+        done = 0
+        while done < skip + nbytes:
+            try:
+                got = os.preadv(fd, [view[done : done + (8 << 20)]], data_start + start - skip + done)
+            except OSError:
+                self._direct_io = False
+                return None
+            done += got
+            if got <= 0 or (got % page and done < skip + nbytes):
+                return None
+        return raw[at + skip : at + skip + nbytes]
+
+    def _load_slab(self, key: str) -> Tensor:
+        """Read a slab in a worker, and keep it in (locked) RAM while there is room."""
+        info = self._open_shard(self.weight_map[key])[2][key]
+        nbytes = info["data_offsets"][1] - info["data_offsets"][0]
+        # The first slabs stay: every step reads all of them in the same order, so replacing old ones would never hit.
+        with self._lock:
+            keep = self._ram_used + nbytes <= self.ram_cache_bytes and key not in self._ram_cache
+            if keep:
+                self._ram_used += nbytes
+        try:
+            blob = self._read_direct(key, pin=keep and self.pin_memory)
+            if blob is None:
+                blob = self._pread_tensor_raw(key, False)
+                if keep and self.pin_memory:
+                    try:
+                        if self._alloc_exact_pinned is not None:
+                            # exact size: PyTorch rounds locked memory up to a power of two
+                            pinned = self._alloc_exact_pinned(tuple(blob.shape), blob.dtype, pin_memory=True)
+                            pinned.copy_(blob)
+                            blob = pinned
+                        else:
+                            blob = blob.pin_memory()
+                    except RuntimeError:
+                        pass
+        except BaseException:
+            if keep:
+                with self._lock:
+                    self._ram_used -= nbytes
+            raise
+        if keep:
+            with self._lock:
+                self._ram_cache[key] = blob
+        return blob
 
     def bias_router_logits(
         self,
@@ -561,53 +644,16 @@ class EntroPackSlabReader:
 
     def _read_slab_cpu(self, key: str) -> Tensor:
         with self._lock:
-            cached = self._ram_cache.get(key)
+            fut = self._inflight.pop(key, None)
+            cached = self._ram_cache.get(key) if fut is None else None
             if cached is not None:
                 self.ram_hits += 1
                 return cached
-            fut = self._inflight.pop(key, None)
         self.ssd_reads += 1
-        _t_ssd = None
+        began = time.perf_counter()
+        blob = fut.result() if fut is not None else self._load_slab(key)
         if self._telemetry_cb is not None:
-            import time
-
-            _t_ssd = time.perf_counter()
-        if fut is not None:
-            blob = fut.result()
-        else:
-            blob = self._pread_tensor_raw(key)
-        nbytes = blob.numel() * blob.element_size()
-        if _t_ssd is not None and self._telemetry_cb is not None:
-            import time
-
-            self._telemetry_cb((time.perf_counter() - _t_ssd) * 1000.0, nbytes)
-        # Static first-N-GiB pinning: for sequential layer sweeps, cyclic LRU gives 0% hits
-        # whenever model > ram_cache (evicting L2..Lk right before the next step needs them).
-        with self._lock:
-            will_cache = (
-                self.ram_cache_bytes > 0
-                and self._ram_used + nbytes <= self.ram_cache_bytes
-                and key not in self._ram_cache
-            )
-        # Only pay cudaHostAlloc/pin_memory copy when the slab will actually stay cached in RAM
-        # (benchmarked +43% faster cold SSD reads when ram_cache_bytes == 0).
-        if will_cache and self.pin_memory and not blob.is_pinned():
-            try:
-                if self._alloc_exact_pinned is not None:
-                    # Exact-size cudaHostRegister avoids torch's power-of-2 pinned bucket waste
-                    # (38.8 MB -> 64 MB caused +65% RAM blowup = 229 GiB for a 139 GiB model!).
-                    pinned = self._alloc_exact_pinned(tuple(blob.shape), blob.dtype, pin_memory=True)
-                    pinned.copy_(blob)
-                    blob = pinned
-                else:
-                    blob = blob.pin_memory()
-            except RuntimeError:
-                pass
-        if will_cache:
-            with self._lock:
-                if self._ram_used + nbytes <= self.ram_cache_bytes and key not in self._ram_cache:
-                    self._ram_cache[key] = blob
-                    self._ram_used += nbytes
+            self._telemetry_cb((time.perf_counter() - began) * 1000.0, blob.numel() * blob.element_size())
         return blob
 
     def _get_gpu_slot(self, role: Any, nbytes: int) -> Tensor:
@@ -623,7 +669,9 @@ class EntroPackSlabReader:
         if key in self._ep_meta_cache or self._ct_parse_fn is None or self._ct_parse_dtype_fn is None:
             return
         try:
-            meta, offset = self._ct_parse_fn(blob_cpu)
+            # only the header, in memory of its own: the parser needs an aligned start, which a slab read directly lacks
+            size = 8 + int.from_bytes(bytes(blob_cpu[:8].tolist()), "little")
+            meta, offset = self._ct_parse_fn(blob_cpu[:size].clone())
             shape = tuple(meta["shape"])
             dt = self._ct_parse_dtype_fn(meta["dtype"])
             self._ep_meta_cache[key] = (meta, offset, shape, dt)
@@ -929,6 +977,7 @@ class EntroPackMagi2Wrapper:
         show_simulations: bool = False,
         simulation_svg_path: str | Path | None = None,
         sim_cb=None,
+        direct_io: bool = True,
         **_ignored,
     ) -> None:
         self.model = model
@@ -958,6 +1007,7 @@ class EntroPackMagi2Wrapper:
             pin_memory=(self.device.type == "cuda"),
             io_threads=self.hw.recommended_io_threads,
             enable_ping_pong=(self.device.type == "cuda"),
+            direct_io=direct_io,
         )
         print(
             f"[MAGI2-EntroPack] Auto-plan ({self.hw.device_name}, sm_{self.hw.compute_capability[0]}{self.hw.compute_capability[1]}): "

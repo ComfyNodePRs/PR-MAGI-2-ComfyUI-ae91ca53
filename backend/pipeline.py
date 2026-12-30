@@ -1319,6 +1319,7 @@ def sample_latents(
             loras=loras,
             show_simulations=bool(show_simulations),
             sim_cb=sim_cb,
+            direct_io=swap.direct_io,
         )
     else:
         wrapper = StreamingMagi2Wrapper(
