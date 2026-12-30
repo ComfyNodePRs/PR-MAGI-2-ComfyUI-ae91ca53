@@ -48,7 +48,26 @@ Using exact zero-bias E8 shell entropy (`N_E8(||v||²=2k) = 240·σ₃(k)`) and 
 - **PCIe / RAM read volume per expert (`3.15M` params):** `BF16 = 6.29 MB`, `W4A8 = 1.67 MB (1.0×)`, `E8@3.21b = 1.26 MB (1.32×)`, `E8@2.30b = 0.90 MB (1.85×)`, `E8@1.99b = 0.78 MB (2.14×)`.
 - **Fused Triton `FWHT-256` cost (measured on RTX A6000, BF16):** **`0.0155 ms`** (`4096×512`, **22.3×** faster than PyTorch) and **`0.0569 ms`** (`4096×2048`, **29.1×** faster than PyTorch), `max_err = 0.00775` — rotation overhead is essentially **zero** at inference time.
 
-## 4. 2025–2026 Literature Shortlist (Ranked for MAGI-2-ComfyUI)
+## 4. Real GPU Codec Validation — `EntroPack` (`Apache-2.0`, `E8 + tile-rANS`)
+Measured directly on real `sand-ai/MAGI-2` BF16 experts (`E=64` per layer) using [`modelscope/entropack`](https://github.com/modelscope/entropack) `0.1.10` CUDA kernels (verified true serialized `state_dict` bytes, `actual_bpp`):
+
+| Config | True Disk Bits | Est. Total GB | `L10 ht_l2 / cos` | `L2 ht_l2 / cos` | `L37 ht_l2 / cos` | Est. 464B Encode | GPU Decode |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **`TARGET_W4A8_gs64`** *(bar)* | `4.250 b` | `255.5 GB` | `0.1134 / 0.99364` | `0.1177 / 0.99316` | `0.1327 / 0.99131` | — | — |
+| **`EntroPack 3.6b`** | `3.619 b` | **`218.9 GB`** | **`0.1003 / 0.99504`** | — | — | **`1.6 min`** | `319 GB/s` |
+| **`EntroPack 3.4b`** | `3.418 b` | **`207.3 GB`** | **`0.1154 / 0.99346`** | **`0.1160 / 0.99343`** | **`0.1362 / 0.99075`** | **`1.6 min`** | `318 GB/s` |
+| `EntroPack 3.2b (rdo2)` | `3.219 b` | `195.7 GB` | `0.1289 / 0.99187` | — | — | `23.5 min` | `306 GB/s` |
+| **`EntroPack 3.0b`** | `3.018 b` | **`184.1 GB`** | `0.1538 / 0.98849` | — | — | **`1.5 min`** | `327 GB/s` |
+| **`EntroPack 2.6b`** | `2.619 b` | **`160.9 GB`** | `0.2065 / 0.97968` | — | — | **`1.7 min`** | `333 GB/s` |
+| **`EntroPack 2.3b`** | `2.317 b` | **`143.5 GB`** | **`0.2593 / 0.96860`** | **`0.2616 / 0.96858`** | **`0.2970 / 0.95626`** | **`1.5 min`** | **`337 GB/s`** |
+| **`EntroPack 2.0b`** | `2.009 b` | **`125.6 GB`** | **`0.3242 / 0.95204`** | — | — | **`2.4 min`** | `303 GB/s` |
+
+- **No extra Hadamard step needed:** `EP_raw` matches `EP_Had` (`0.1154` vs `0.1158`).
+- **Real GPU decode speed:** `303–337 GB/s` (`~1.2 ms` for 64 experts = **`0.019 ms/expert`** on RTX A6000).
+- **Full-model encode time:** **`~1.6 min` GPU compute** for all 463.9B routed experts (I/O-bound in practice).
+- **`EntroPack 2.0b` (`125.6 GB`) beats `RTN 2-bit` (`139.6 GB`)** while being **14 GB smaller** and cutting error by **22%** (`ht_l2: 0.415 → 0.324`).
+
+## 5. 2025–2026 Literature Shortlist (Ranked for MAGI-2-ComfyUI)
 
 1. **`REAP` Expert Pruning (ICLR 2026, [arXiv:2510.13999](https://arxiv.org/abs/2510.13999), [CerebrasResearch/reap](https://github.com/CerebrasResearch/reap)) + `Had256_E8+LDLQ`**
    - Breaks past the weight-space Shannon limit via router-weighted activation pruning (`router_logit × ||expert_out||₂`).
@@ -64,7 +83,7 @@ Using exact zero-bias E8 shell entropy (`N_E8(||v||²=2k) = 240·σ₃(k)`) and 
 5. **Block-Rotated `MXFP4` / `NVFP4` (`MR-GPTQ`, [arXiv:2509.23202](https://arxiv.org/abs/2509.23202), [IST-DASLab/qutlass](https://github.com/IST-DASLab/qutlass))**
    - RTX 5090 (`sm_120`) only for native FP4 Tensor Core throughput (~4× end-to-end). On RTX 3090/4090, `Had256_E8+LDLQ` wins on both size and quality.
 
-## 5. Methods Explicitly Ruled Out for MAGI-2 MoE Weights
+## 6. Methods Explicitly Ruled Out for MAGI-2 MoE Weights
 - **Expert clustering / `Centroid-Delta`:** experts are `99.8%` orthogonal (`cos = 0.0006–0.0017`).
 - **`BitsMoE` / `D²-MoE` / `SVD-LLM` on routed experts:** full-rank (`r=128` captures only `~45%` energy).
 - **Ternary (`1.60 bpw`):** high error (`ht_l2 = 0.537–0.587`), poor routing stability (`59.6%`).
