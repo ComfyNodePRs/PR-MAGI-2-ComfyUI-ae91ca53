@@ -11,7 +11,7 @@ A log of what we tried to make attention faster in long videos, with what worked
 
 ## Sorted attention
 
-Sparse kernels read whole blocks of 64 keys for blocks of 64 queries. We sort queries and keys for every head, so that similar ones are neighbours. Each query block then reads its best key blocks exactly, and every other block as one summary. Sorting both sides is an idea of [Mamad-Attn by mamad8c](https://github.com/mamad8c/ComfyUI-MAGI2-Mamad). The code is ours, on top of [Comfy Kitchen](https://github.com/Comfy-Org/comfy-kitchen).
+Sparse kernels read whole blocks of 64 keys for blocks of 64 queries. We sort queries and keys for every head, so that similar ones are neighbours. Each query block then reads its best key blocks exactly, and every other block as one summary. This is not a new method. It is close to [Spark-Attn](https://arxiv.org/abs/2611.24256), which groups similar tokens and summarizes the skipped blocks as seen from the mean query; its variant Spark-H3† also groups queries and keys separately. We took the sorting of both sides from [Mamad-Attn by mamad8c](https://github.com/mamad8c/ComfyUI-MAGI2-Mamad). The kernels, including the sorting and the summaries, are those of [Comfy Kitchen](https://github.com/Comfy-Org/comfy-kitchen). Ours is the way they are combined and set up for MAGI-2.
 
 All 64 heads of a layer, 78,992 tokens, one step of a 30 s video at 544×384 (the 75% stage of a 720×512 video):
 
