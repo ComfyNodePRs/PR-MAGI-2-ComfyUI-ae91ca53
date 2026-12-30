@@ -1,0 +1,160 @@
+# MAGI-2 EntroPack (`E8` Lattice + `tile-rANS`) — Experimental Guide
+
+> **Status: Experimental (branch `entropack` on GitHub & Hugging Face)**
+> Full-model shards are currently being converted and uploaded to the **`entropack`** branch of [`Alissonerdx/MAGI-2-ComfyUI`](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI/tree/entropack). Side-by-side real video validation (face, anime, motion, audio) will run before promoting any tier to `main`.
+
+---
+
+## Why EntroPack Beats Traditional Quantization on MAGI-2
+
+Our empirical measurements across Layers `2`, `10`, and `37` of `sand-ai/MAGI-2` (see [QUANTIZATION_STUDY.md](QUANTIZATION_STUDY.md)) showed that MAGI-2's `147,456` routed MoE experts (`96.2%` of the model, `927.7 GB` BF16) are **~99.8% orthogonal and full-rank**. That breaks clustering and shared-SVD tricks, making **high-dimensional lattice quantization + parallel GPU entropy coding** the optimal weight-space approach.
+
+[`modelscope/entropack`](https://github.com/modelscope/entropack) (`Apache-2.0`, [arXiv:2609.34185](https://arxiv.org/abs/2609.34185)) solves this in a single CUDA pipeline:
+1. **Row normalization** — tames outliers so weights behave smoothly without needing an extra Hadamard step at runtime.
+2. **8D `E8` lattice quantization** — quantizes groups of 8 weights jointly using the densest sphere packing in 8 dimensions instead of 1D scalar rounding.
+3. **Parallel GPU `tile-rANS` entropy coding** — packs frequent near-zero lattice codes with fewer bits and rare tails with more bits inside independent tiles decoded in parallel at **`303–337 GB/s`** (`~0.019 ms/expert` on RTX A6000) with built-in **L2 prefetch**.
+
+---
+
+## Planned Tiers (`magi2_entropack_v1`, Non-MoE @ `6.0b`)
+
+All tiers keep non-MoE weights (attention, `split`/`merge`, `shared_expert`, `modality_specific`, and the 4 dense layers `0, 1, 38, 39`) at **`6.0b`** (`rel_l2 = 0.0187`, **`cos = 0.999824`** — near-lossless BF16). Routed MoE experts (`463.9B` params) are packed into contiguous **`64`-expert `uint8` slabs** inside standard `.safetensors` shards.
+
+| Tier Folder (`@entropack`) | MoE Target | Est. Total Size | `L10 ht_l2` ↓ | `L10 cos` ↑ | `+LDLQ ht_l2 / cos` | E2E `H2D+dec+GEMM`* | Speedup vs BF16 / W4A8-lb |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **`entropack_3.4b_sharded`** | `3.4 b` | **~212 GB** | `0.1154` | `0.99346` | **`0.1062 / 0.99447`** | **`8.39 ms`** | **`4.01× / 1.05×`** |
+| **`entropack_3b_sharded`** | `3.0 b` | **~188 GB** | `0.1538` | `0.98849` | `0.1427 / 0.99010` | **`7.53 ms`** | **`4.47× / 1.17×`** |
+| **`entropack_2.3b_sharded`** | `2.3 b` | **~148 GB** | `0.2593` | `0.96860` | `0.2475 / 0.97102` | **`6.07 ms`** | **`5.55× / 1.46×`** |
+| **`entropack_2b_sharded`** | `2.0 b` | **~131 GB** | `0.3242` | `0.95204` | `0.3155 / 0.95342` | **`5.34 ms`** | **`6.30× / 1.65×`** |
+| **`entropack_1.7b_sharded`** | `1.7 b` | **~113 GB** | *pending* | *pending* | *(~0.399 / 0.930 ref)* | *pending* | *pending* |
+| *Bar: `TARGET_W4A8_gs64`* | `4.25 b` | *`255.5 GB`* | *`0.1134`* | *`0.99364`* | — | *`8.84 ms` (no dq!)* | *`3.81× / 1.00×`* |
+| *Ref: `RTN_Lloyd2bit_gs64`* | `2.25 b` | *`139.6 GB`* | *`0.4151`* | *`0.92394`* | — | — | — |
+| *Ref: `BF16`* | `16.0 b` | *`936.8 GB`* | *`0`* | *`1.00000`* | — | *`33.65 ms`* | *`1.00× / —`* |
+
+*\*Measured on RTX A6000 (`64` real experts × `64` tokens/expert, pinned RAM → single-slab H2D → GPU decompress → BF16 GEMM). The `W4A8` baseline of `8.84 ms` excludes W4A8 dequantization overhead.*
+
+### Highlights
+- **`entropack_3.4b_sharded`** matches `W4A8` quality (and **beats** it with `LDLQ`), saves **`~44–48 GB`**, and still streams **faster** than W4A8 H2D alone!
+- **`entropack_2.3b_sharded`** cuts error by **38%** vs uncalibrated 2-bit (`ht_l2: 0.415 → 0.259`, `cos: 0.924 → 0.969`) and runs **`1.46×` faster** than W4A8-lb (`5.55×` vs BF16).
+- **`entropack_2b_sharded`** fits **128–160 GB RAM** machines with **`1.65×`** streaming speedup over W4A8-lb (`6.30×` vs BF16).
+
+---
+
+## Shard Format (`magi2_entropack_v1`)
+
+Each `.safetensors` shard stores:
+- **`<prefix>.ep_slab_{c:03d}`** (`torch.uint8`): one contiguous compressed blob holding `64` experts (MoE) or 1 full 2D matrix (non-MoE). Per-expert overhead vs full head is only **`+0.0028 bpp`**.
+- **Raw unquantized tensors**: norms, biases, routers, sinks, `mhc_*`, `linear_g`, and small weights (`< 262,144` elements).
+- **`__metadata__.entropack_meta`**: JSON mapping each logical weight name to its `kind` (`moe_entropack`, `linear_entropack`, or `raw`), `orig_shape`, and per-slab `actual_bpp` / byte sizes.
+- **`model.safetensors.index.json`**: standard Hugging Face index with `metadata.format = "magi2_entropack_v1"`.
+
+---
+
+## Optional Dependency Install (Experimental Branch Only)
+
+`EntroPack` is **lazy-imported** by [`backend/entropack_ops.py`](../backend/entropack_ops.py) — users who run QTIP/W4A8 do not need to install it. No PyTorch downgrades are required (works on `torch >= 2.10`).
+
+```bash
+# PyTorch built for CUDA 12.x (e.g. cu128):
+pip install "numpy>=1.23" "dahuffman>=0.4" "cupy-cuda12x<14"
+pip install --no-deps entropack
+
+# PyTorch built for CUDA 13.x:
+pip install "numpy>=1.23" "dahuffman>=0.4" "cupy-cuda13x>=14"
+pip install --no-deps entropack
+```
+
+> Using `--no-deps` on `entropack` prevents `pip` from accidentally upgrading `torch` past your host CUDA driver version.
+> - **`cuda-bindings >= 13` compatibility:** pin `cupy-cuda12x<14` (`13.6.0`) to avoid the `cudaMemAdvise` ABI mismatch with `cupy-cuda12x 14.3.0`.
+> - **`torch < 2.10` compatibility:** handled automatically by `_patch_entropack_device_caps()` in `backend/entropack_ops.py`.
+> - **Dual CUDA 12 + 13 toolkits:** export `CUDA_PATH=/usr/local/cuda-12.8` so NVRTC picks CUDA 12 headers instead of CUDA 13's `cuda_fp8.hpp`.
+
+---
+
+## Real RTX 5090 Measurements & Metric Scope
+
+Measured locally on **RTX 5090 (32 GB, PCIe Gen5)** against real uploaded shard `model-00012-of-00041.safetensors` (Layer 10, `4` slabs = `256` experts):
+
+| Tier | Cold SSD (`safe_open` / `readinto 8 thr`) | Warm RAM Cache | H2D PCIe Gen5 | rANS Decode | `H2D+dec` (463.9B, 100% active) | Ping-pong `max(H2D, dec)` |
+|---|---:|---:|---:|---:|---:|---:|
+| **`2.3b`** | `722 MB/s` (`safe_open`) | `0.01 ms` | `4.62 ms` (**`50.4 GB/s`**) | `3.40 ms` (**`473 GB/s` BF16**) | **`4.62s/step`** | **`2.66s/step`** |
+| **`3.4b`** | `1055 MB/s` → **`4643 MB/s`** (`readinto 8 thr`) | `0.01 ms` | `6.62 ms` (**`52.0 GB/s`**) | `5.34 ms` (**`301 GB/s` BF16**) | **`6.89s/step`** | **`3.81s/step`** |
+
+> **Scope note (weight-bound vs token-bound):** SSD read, H2D PCIe, and rANS decode depend **only** on the size of the `463.9B` MoE weights (`O(weights)`, **not** `480p`/`720p` or `5s`/`10s`). Full end-to-end video render time also adds **Attention (`Similar`/QKV/RoPE)**, **MoE `SwiGLU+GEMM` (`tokens × top-8`)**, **Text Encoder**, and **VAEs** — those will be benchmarked on full videos after upload completes.
+
+### `CompressedINT8Linear(use_convrot=True, convrot_groupsize=256)` on RTX 5090
+- **`2.3b` `W_gate_up_64E`:** BF16 `2.28 ms` (`cos=0.96975`) → **`0.95 ms`** (`cos=0.96968`) = **`2.39×` faster** (`+0.06 bpp` for `float32` row scales!).
+- **`3.4b` `W_gate_up_64E`:** BF16 `2.18 ms` (`cos=0.99359`) → **`0.92 ms`** (`cos=0.99351`) = **`2.38×` faster**.
+- Note for future `magi2_entropack_v2`: `entropack` does **not** store `use_convrot` in checkpoints, so record it in `entropack_meta`.
+
+---
+
+## Backend & High-Token Kernel Foundation
+
+- [`backend/entropack_ops.py`](../backend/entropack_ops.py): **hardware-adaptive 3-tier engine** (`detect_hardware_profile()` probes GPU `sm_XX`, free VRAM, available RAM, CPU cores):
+  - **Tier 1 — Compressed `uint8` VRAM LRU cache** (`4–7×` denser than BF16, zero PCIe H2D on hits).
+  - **Tier 2 — Pinned RAM LRU cache** (auto-sizes to available RAM minus `12 GiB` OS headroom when `ram_cache_gb=0`).
+  - **Tier 3 — Parallel positional `os.pread`** (`io_threads=auto`, bounded async slab/layer prefetch, skips `pin_memory()` on uncached cold slabs `+43%`).
+  - **Double-buffered ping-pong `copy_stream ∥ compute_stream` + SM120 Triton `_grouped_mm_triton`** (event-synchronized, zero race conditions; falls back to Python loop if Triton unavailable): real RTX 5090 `model-00012` (256 experts/head, `top-8`, `swiglu7`, `36L×16H` 100%-active MoE):
+    - `SYNC_RAM` (`2.3b`, Python loop): `67.69 ms/head` (`38.99s/step`)
+    - `PINGPONG_RAM` (`2.3b`, Python loop): `25.88 ms/head` (`14.91s/step`, `2.62×`, `max_abs_diff = 0`)
+    - **`PINGPONG_RAM` + SM120 Grouped GEMM (`2.3b`):** **`6.88 ms/head` (`3.96s/step`, `9.84×`)** · `S=1024`: **`7.00 ms` (`4.03s/step`)**
+    - **`VRAM_CACHE` + SM120 Grouped GEMM (`2.3b`):** **`3.77 ms/head` (`2.17s/step`, `17.95×`)** · `S=1024`: **`4.39 ms` (`2.53s/step`)**
+    - **`PINGPONG_RAM` + SM120 Grouped GEMM (`3.4b`):** **`9.01 ms/head` (`5.19s/step`)** · `S=1024`: **`9.25 ms` (`5.33s/step`)**
+    - **`VRAM_CACHE` + SM120 Grouped GEMM (`3.4b`):** **`3.87 ms/head` (`2.23s/step`)** · `S=1024`: **`4.26 ms` (`2.45s/step`)**
+    - *(Full video render adds Attention + Text Encoder + VAEs + Disk reads when model exceeds RAM.)*
+- [`backend/entropack_kernels.py`](../backend/entropack_kernels.py):
+  - **`fast_convrot_256`** — exact `O(N)` radix-4 Triton butterfly (`H_4 = 0.5*(J_4 - 2*anti_I_4)`, `num_warps=1`): **`1.40×–2.28×`** faster than BF16 `matmul` (`0.017 ms` @ `8192×512`, `0.074 ms` @ `16384×2048`).
+  - **`fused_convrot256_quant_int8`** — single-pass `ConvRot-256 + per-row INT8 quantize` (`cos = 1.0000000`): **`3.35×`** @ `8192×512` (`0.062 → 0.018 ms`), **`2.28×`** @ `16384×512` (`0.046 → 0.020 ms`).
+  - **`fused_swiglu7_convrot256_quant_int8`** — fused `swiglu7 + ConvRot-256 + INT8 quantize` (`cos = 0.9999999–1.0000000`, zero BF16 intermediates): **`6.25×`** @ `8192` (`0.775 → 0.124 ms`), **`8.39×`** @ `16384` (`1.987 → 0.237 ms`).
+  - **`int8_gemm_large`** — Triton INT8×INT8 Tensor Core GEMM (`max_diff = 0.00000`, Ada/Blackwell tile configs up to `128×256×64` & `128×128×128`).
+
+### Real End-to-End Video Validation (`entropack_2.3b_sharded` on RTX 5090)
+
+First-ever real joint video + stereo audio generations (`640×352`, `4s @ 12.5 fps`, `6` steps with **DMD2 v3 `g0042` LoRA**, `144` modules, `vram_cache=6G`, `ram_cache=150G` via `alloc_exact_pinned`):
+
+| Prompt | Step 1 (cold + pin) | **Steps 2–6 (warm RAM)** | **6-step warm time** | Peak VRAM | RAM RSS | Decode | Finite | Visual Check |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| **`portrait`** *(barista)* | `284.9s` | **`19.3–19.5s/step`** | **`1.93 min`** | `14.88 GiB` | `141.47 GiB` | `5.03s` | V+A ✓ | Photorealistic, crisp skin/teeth/hair, consistent steam & bokeh |
+| **`anime`** *(samurai)* | `318.0s` | **`19.2–19.4s/step`** | **`1.93 min`** | `14.88 GiB` | `141.47 GiB` | `4.48s` | V+A ✓ | Crisp line art, glowing blade draw, consistent sunset & cape |
+| **`action`** *(rally car)* | `317.4s` | **`19.2–19.6s/step`** | **`1.93 min`** | `14.88 GiB` | `142.59 GiB` | `4.48s` | V+A ✓ | Clean 180° drift, god-rays, consistent livery across all angles |
+
+> **Critical memory fix discovered live (`91bac8f`):** `torch`'s default `blob.pin_memory()` rounded `38.8 MB` slabs up to `64 MB` buckets (`+65%` overhead = `229 GiB` for a `139 GiB` model!). Switching to `alloc_exact_pinned` (`cudaHostRegister`) cut RAM RSS by **`-95 GiB`** down to **`141.47 GiB` exact**.
+
+### Final Verified Full-Model Sizes on `Alissonerdx/MAGI-2-ComfyUI@entropack` (`205/205` shards, `5,392` tensors each)
+
+| Tier | Shards | Exact Size | GiB |
+|---|---:|---:|---:|
+| **`entropack_1.7b_sharded`** | `41/41` | **`113.92 GB`** | `106.09 GiB` |
+| **`entropack_2b_sharded`** | `41/41` | **`131.29 GB`** | `122.28 GiB` |
+| **`entropack_2.3b_sharded`** | `41/41` | **`149.18 GB`** | `138.93 GiB` |
+| **`entropack_3b_sharded`** | `41/41` | **`189.78 GB`** | `176.75 GiB` |
+| **`entropack_3.4b_sharded`** | `41/41` | **`212.97 GB`** | `198.35 GiB` |
+
+---
+
+## Audit Notes from `entropack 0.1.10`
+1. `convrot.py` builds a dense `256×256` matrix and runs `torch.matmul` (`O(N·G²)`).
+2. `quantize_rows` runs 2 passes with fixed `BLOCK_K=1024` (wastes 50% on `W_gate_up` `K=512`).
+3. `_int8_gemm_kernel` caps tiles at `128×128×64`.
+4. `decode_codes` (`compile_ops.py`) is tagged `cudagraph_unsafe`.
+5. No native MoE `Grouped GEMM` yet (planned next alongside `backend/head_stream.py` ping-pong + `active_mask` tile-skipping + optional `REAP` pruning for 64–96 GB RAM PCs).
+
+---
+
+## Planned Feature: Mixed-BPP Auto Model Builder (`MAGI2EntroPackBuilder`)
+
+Because every MoE layer (`L2..L37`) lives in its own independent `.safetensors` shard and all 5 tiers (`1.7b`, `2b`, `2.3b`, `3b`, `3.4b`) share **identical tensor keys, `chunk_experts=64`, and non-MoE `6.0b` weights**, custom **Mixed-BPP** checkpoints can be assembled **with zero re-quantization**:
+
+1. User picks a goal/budget (e.g., *"Fit my RAM"*, *"Best quality up to 160 GB"*, or a quality-vs-size slider).
+2. Reads available RAM/VRAM/disk and picks a per-layer shard recipe informed by measured layer sensitivity (e.g., sensitive early/late layers at `3.4b`, middle layers at `2.3b`, tolerant layers at `2b`/`1.7b` → near-`3.0–3.4b` quality in `~155–165 GB`).
+3. Downloads **only the 41 selected shards** from `Alissonerdx/MAGI-2-ComfyUI@entropack` and writes a single `model.safetensors.index.json` compatible with existing `Load Model` + `MAGI2Sampler` nodes.
+4. `backend/entropack_ops.py` will read per-chunk `target_bpp` from `__metadata__.entropack_meta` (~5-line change).
+5. **Implementation waits** until all 41/41 shards complete and per-layer sensitivity is measured on real videos (no guessing!).
+
+---
+
+## References
+- **Study & raw benchmark tables:** [docs/QUANTIZATION_STUDY.md](QUANTIZATION_STUDY.md)
+- **EntroPack:** https://github.com/modelscope/entropack (`Apache-2.0`, [arXiv:2609.34185](https://arxiv.org/abs/2609.34185))
+- **Model weights (base):** `sand-ai/MAGI-2` (MAGI Model Community License Agreement v1.0)

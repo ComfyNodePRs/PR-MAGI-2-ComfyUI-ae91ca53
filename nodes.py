@@ -1191,6 +1191,10 @@ class MAGI2Sampler:
                     "default": True,
                     "tooltip": "Show the live TARA-style MAGI-2 stream & schedule monitor inside this node.",
                 }),
+                "show_simulations": ("BOOLEAN", {
+                    "default": False,
+                    "tooltip": "Draw live EntroPack bottleneck & what-if speedup curves inside this sampler monitor (zero cost when off).",
+                }),
                 "top_k": ("INT", {"default": 8, "min": 1, "max": 8, "advanced": True}),
                 "video_shift": ("FLOAT", {"default": 7.0, "min": 0.5, "max": 15.0, "step": 0.5, "advanced": True}),
                 "audio_shift": ("FLOAT", {"default": 3.0, "min": 0.5, "max": 15.0, "step": 0.5, "advanced": True}),
@@ -1227,6 +1231,7 @@ class MAGI2Sampler:
         scheduler: str = "magi2_shifted",
         speed_mode: str = "Exact",
         live_metrics: bool = True,
+        show_simulations: bool = False,
         top_k: int = 8,
         video_shift: float = 7.0,
         audio_shift: float = 3.0,
@@ -1338,6 +1343,8 @@ class MAGI2Sampler:
                 preview_step=int(preview_step),
                 spark_keep_percent=float(spark_keep_percent),
                 spark_warmup=spark_warmup,
+                show_simulations=bool(show_simulations),
+                sim_cb=(lambda d: notify(unique_id, entropack_sim=d)) if (emit and show_simulations) else None,
             )
         except torch.cuda.OutOfMemoryError as exc:
             from .backend.pipeline import longest_seconds

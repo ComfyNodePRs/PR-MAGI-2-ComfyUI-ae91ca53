@@ -25,6 +25,11 @@ MODEL_CHOICES = [
     "QTIP-1.5-Mix (~105 GB)",
     "W4A8 int (~256 GB)",
     "Ternary, low-end PC (~115 GB)",
+    "EntroPack 3.4b (~212 GB, exp)",
+    "EntroPack 3b (~188 GB, exp)",
+    "EntroPack 2.3b (~148 GB, exp)",
+    "EntroPack 2b (~131 GB, exp)",
+    "EntroPack 1.7b (~113 GB, exp)",
 ]
 
 _QUANT_INFO = {
@@ -51,6 +56,36 @@ _QUANT_INFO = {
         "folder": "magi2_lf_non_moe_w6a8",
         "size_gb": 115.0,
         "download_cmd": "python download_models.py --quant lf-ternary",
+    },
+    "EntroPack 3.4b (~212 GB, exp)": {
+        "key": "entropack_3.4b",
+        "folder": "entropack_3.4b_sharded",
+        "size_gb": 212.0,
+        "download_cmd": "hf download Alissonerdx/MAGI-2-ComfyUI --revision entropack --include \"entropack_3.4b_sharded/*\"",
+    },
+    "EntroPack 3b (~188 GB, exp)": {
+        "key": "entropack_3b",
+        "folder": "entropack_3b_sharded",
+        "size_gb": 188.0,
+        "download_cmd": "hf download Alissonerdx/MAGI-2-ComfyUI --revision entropack --include \"entropack_3b_sharded/*\"",
+    },
+    "EntroPack 2.3b (~148 GB, exp)": {
+        "key": "entropack_2.3b",
+        "folder": "entropack_2.3b_sharded",
+        "size_gb": 148.0,
+        "download_cmd": "hf download Alissonerdx/MAGI-2-ComfyUI --revision entropack --include \"entropack_2.3b_sharded/*\"",
+    },
+    "EntroPack 2b (~131 GB, exp)": {
+        "key": "entropack_2b",
+        "folder": "entropack_2b_sharded",
+        "size_gb": 131.0,
+        "download_cmd": "hf download Alissonerdx/MAGI-2-ComfyUI --revision entropack --include \"entropack_2b_sharded/*\"",
+    },
+    "EntroPack 1.7b (~113 GB, exp)": {
+        "key": "entropack_1.7b",
+        "folder": "entropack_1.7b_sharded",
+        "size_gb": 113.0,
+        "download_cmd": "hf download Alissonerdx/MAGI-2-ComfyUI --revision entropack --include \"entropack_1.7b_sharded/*\"",
     },
 }
 

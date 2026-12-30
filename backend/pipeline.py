@@ -1095,6 +1095,8 @@ def sample_latents(
     spark_keep_percent: float = 30.0,
     guide_audio: dict | None = None,
     film_cb: Callable | None = None,
+    show_simulations: bool = False,
+    sim_cb: Callable | None = None,
     plan_cb: Callable | None = None,
     spark_warmup: str = "Flash H8",
 ) -> dict:
@@ -1195,33 +1197,120 @@ def sample_latents(
 
     total_layers = len(model.block.layers)
     ticks = [0]
+    _sim_tel = None
+    _sim_prev_t = [0.0]
+    _sim_step_t0 = [0.0]
+
+    from .entropack_ops import EntroPackMagi2Wrapper, is_entropack_dir
+
+    _is_ep = is_entropack_dir(model_path)
+    if show_simulations and sim_cb is not None and not _is_ep:
+        import os
+        import time as _time
+        from .entropack_telemetry import EntroPackTelemetry
+
+        _ram_avail = 0
+        try:
+            with open("/proc/meminfo", "r", encoding="utf-8") as _mf:
+                for _ln in _mf:
+                    if _ln.startswith("MemAvailable:"):
+                        _ram_avail = int(_ln.split()[1]) * 1024
+                        break
+        except OSError:
+            pass
+        _v_free = 0
+        _cc_i8 = False
+        _dev_name = "GPU"
+        if device.type == "cuda" and torch.cuda.is_available():
+            _v_free = int(torch.cuda.mem_get_info(device)[0])
+            _p = torch.cuda.get_device_properties(device)
+            _dev_name = _p.name
+            _cc_i8 = (int(_p.major), int(_p.minor)) >= (8, 0)
+        _est_b = 0
+        try:
+            mp = Path(model_path)
+            if mp.is_file():
+                _est_b = mp.stat().st_size
+            elif mp.is_dir():
+                _est_b = sum(f.stat().st_size for f in mp.glob("*.safetensors"))
+        except OSError:
+            pass
+        _lbl = "QTIP 2-BIT" if "qtip" in str(model_path).lower() else ("W4A8" if "w4a8" in str(model_path).lower() else "MAGI-2")
+        _sim_tel = EntroPackTelemetry(
+            enabled=True,
+            target_bpp=2.0 if "qtip" in str(model_path).lower() else 4.0,
+            total_steps=eff_steps,
+            total_layers=total_layers,
+            moe_total_bytes=_est_b,
+            ram_available_bytes=_ram_avail,
+            vram_free_bytes=_v_free,
+            supports_int8_tc=_cc_i8,
+            ping_pong_enabled=True,
+            device_name=_dev_name,
+            backend_label=_lbl,
+            has_breakdown=False,
+            sim_cb=sim_cb,
+        )
+        _sim_prev_t[0] = _time.perf_counter()
 
     def _on_layer(_idx: int, _tot: int) -> None:
         ticks[0] += 1
+        if _sim_tel is not None:
+            import time as _time
+
+            _now = _time.perf_counter()
+            _dt_ms = max(0.1, (_now - _sim_prev_t[0]) * 1000.0)
+            _sim_prev_t[0] = _now
+            _cur_step = (ticks[0] - 1) // total_layers + 1
+            _cur_layer = (ticks[0] - 1) % total_layers
+            if _cur_layer == 0:
+                _sim_step_t0[0] = _now
+                _sim_tel.begin_step(_cur_step)
+            _sim_tel.record_layer(step_idx=_cur_step, layer_idx=_cur_layer, total_ms=_dt_ms)
+            if _cur_layer == total_layers - 1:
+                _sim_tel.end_step(max(_dt_ms, (_now - _sim_step_t0[0]) * 1000.0))
         if progress_cb is not None:
             progress_cb(ticks[0], eff_steps * total_layers)
 
-    wrapper = StreamingMagi2Wrapper(
-        model,
-        model_path,
-        device=device,
-        ram_cache_gb=swap.ram_cache_gb,
-        vram_cache_gb=vram_cache_gb,
-        top_k_override=int(top_k),
-        experts_per_batch=epb,
-        token_chunk=tchunk,
-        prefetch=swap.prefetch,
-        fast_grouped_mm=swap.fast_grouped_mm,
-        interrupt_cb=check_interrupted,
-        layer_progress_cb=_on_layer,
-        direct_io=swap.direct_io,
-        cache_mode=cache_mode,
-        total_steps=eff_steps,
-        batch_size=batch_n,
-        loras=loras,
-        progressive_experts_dir=model_bundle.get("progressive_experts_dir"),
-        progressive_bpw=model_bundle.get("progressive_bpw", "Off"),
-    )
+    if _is_ep:
+        wrapper = EntroPackMagi2Wrapper(
+            model,
+            model_path,
+            device=device,
+            ram_cache_gb=swap.ram_cache_gb,
+            vram_cache_gb=vram_cache_gb,
+            top_k_override=int(top_k),
+            experts_per_batch=epb,
+            token_chunk=tchunk,
+            interrupt_cb=check_interrupted,
+            layer_progress_cb=_on_layer,
+            total_steps=eff_steps,
+            loras=loras,
+            show_simulations=bool(show_simulations),
+            sim_cb=sim_cb,
+        )
+    else:
+        wrapper = StreamingMagi2Wrapper(
+            model,
+            model_path,
+            device=device,
+            ram_cache_gb=swap.ram_cache_gb,
+            vram_cache_gb=vram_cache_gb,
+            top_k_override=int(top_k),
+            experts_per_batch=epb,
+            token_chunk=tchunk,
+            prefetch=swap.prefetch,
+            fast_grouped_mm=swap.fast_grouped_mm,
+            interrupt_cb=check_interrupted,
+            layer_progress_cb=_on_layer,
+            direct_io=swap.direct_io,
+            cache_mode=cache_mode,
+            total_steps=eff_steps,
+            batch_size=batch_n,
+            loras=loras,
+            progressive_experts_dir=model_bundle.get("progressive_experts_dir"),
+            progressive_bpw=model_bundle.get("progressive_bpw", "Off"),
+        )
 
     step_counter = [0]
     step_t0 = [time.time()]
