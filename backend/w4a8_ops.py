@@ -1238,7 +1238,7 @@ class StreamingMagi2Wrapper:
         self._capture_moe_this_step = False
         self._moe_out_cache: dict[int, Tensor] = {}
         self._moe_out_cache_batch: dict[int, list[Tensor]] = {}
-        self._lora_map: dict[str, list[tuple[Tensor, Tensor, float]]] = {}
+        self._lora_map: dict[str, list[tuple[Tensor, Tensor, float, int, int]]] = {}
         if loras:
             from .lora import load_lora_entries
 
@@ -1905,14 +1905,17 @@ class StreamingMagi2Wrapper:
         def _attach_lora(prefix_: str, local_prefix_: str) -> None:
             if not self._lora_map or prefix_ not in self._lora_map or prefix_ in lora_attached:
                 return
-            from .lora import apply_lora_delta
+            from .lora import active, apply_lora_delta
 
+            now_ = active(self._lora_map[prefix_], self._step_idx)
+            if not now_:
+                return
             mod_ = layer.get_submodule(local_prefix_)
             key_fwd_ = (layer_idx, local_prefix_)
             if key_fwd_ not in self._orig_linear_forwards:
                 self._orig_linear_forwards[key_fwd_] = mod_.forward
             base_fn_ = mod_.forward
-            adapters_dev_ = [(a.to(dev), b.to(dev), sc_l) for a, b, sc_l in self._lora_map[prefix_]]
+            adapters_dev_ = [(a.to(dev), b.to(dev), sc_l) for a, b, sc_l in now_]
 
             def _make_lora_linear(m, fn, adps):
                 def _lora_fwd(x: Tensor, sizes: list[int] | None = None) -> Tensor:

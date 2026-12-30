@@ -17,6 +17,18 @@ def small_grid(grid: tuple[int, int, int], scale: float) -> tuple[int, int, int]
     return grid[0], max(1, round(grid[1] * scale)), max(1, round(grid[2] * scale))
 
 
+GROW = ["Off", "2 sizes", "3 sizes"]
+
+
+def grow(choice: str, steps: int) -> list[tuple[int, float]]:
+    """The stages of the sampler's ``grow`` option. 3 sizes with 8 steps: 1 at half size, up to step 6 at 75 %, 2 full."""
+    if choice == "2 sizes":
+        return [(max(1, round(steps / 3)), 0.5)]
+    if choice == "3 sizes":
+        return [(max(1, round(steps / 8)), 0.5), (steps - max(2, round(steps / 4)), 0.75)]
+    return []
+
+
 def grids(grid: tuple[int, int, int], stages: list[tuple[int, float]], steps: int) -> list[tuple[int, int, int]]:
     """The latent size of every step. A stage (3, 0.5) means: up to step 3 at half the size. Where several stages hold,
     the smallest counts. The last step always has the full size."""

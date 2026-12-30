@@ -147,7 +147,9 @@
         "magi2_dmd2_v3_4-6step_WIP_g0042.safetensors",
         1.0,
         "",
-        "auto"
+        "auto",
+        1,
+        0
       ]
     },
     {
@@ -337,7 +339,8 @@
         "Default",
         20.0,
         0,
-        false
+        false,
+        "Off"
       ]
     },
     {

@@ -62,12 +62,18 @@ def _layer_of(prefix: str) -> int | None:
     return int(tail.split(".", 1)[0]) if found and tail.split(".", 1)[0].isdigit() else None
 
 
-def load_lora_entries(lora_specs: Sequence[dict]) -> dict[str, list[tuple[Tensor, Tensor, float]]]:
-    """Load one or more ``{"path": Path|str, "strength": float}`` LoRAs onto CPU BF16."""
+def active(entries: Sequence[tuple], step: int) -> list[tuple[Tensor, Tensor, float]]:
+    """What ``apply_lora_delta`` needs in this step (counted from 0): only LoRAs whose first and last step hold it."""
+    return [(a, b, scale) for a, b, scale, first, last in entries if first <= step + 1 <= last]
+
+
+def load_lora_entries(lora_specs: Sequence[dict]) -> dict[str, list[tuple[Tensor, Tensor, float, int, int]]]:
+    """Load one or more ``{"path": Path|str, "strength": float}`` LoRAs onto CPU BF16. ``first_step`` and ``last_step``,
+    counted from 1, limit a LoRA to some steps; a ``last_step`` of 0 is the end."""
     from safetensors import safe_open
     from safetensors.torch import load_file
 
-    mapping: dict[str, list[tuple[Tensor, Tensor, float]]] = {}
+    mapping: dict[str, list[tuple[Tensor, Tensor, float, int, int]]] = {}
     for spec in lora_specs:
         strength = float(spec.get("strength", 1.0))
         if strength == 0.0:
@@ -90,6 +96,7 @@ def load_lora_entries(lora_specs: Sequence[dict]) -> dict[str, list[tuple[Tensor
         prefixes = sorted({k.removesuffix(".lora_A") for k in tensors if k.endswith(".lora_A")})
         skip = spec.get("skip_layers") or ()
         skip = parse_layers(skip) if isinstance(skip, str) and skip not in ("auto", "none") else set(skip if not isinstance(skip, str) else ())
+        first, last = max(1, int(spec.get("first_step") or 1)), int(spec.get("last_step") or 0) or 10**6
         loaded = skipped = 0
         for pfx in prefixes:
             if skip and _layer_of(pfx) in skip:
@@ -118,7 +125,7 @@ def load_lora_entries(lora_specs: Sequence[dict]) -> dict[str, list[tuple[Tensor
                 alpha = float(rank)
 
             scale = strength * (alpha / float(rank))
-            mapping.setdefault(pfx, []).append((a, b, scale))
+            mapping.setdefault(pfx, []).append((a, b, scale, first, last))
             loaded += 1
 
         if loaded == 0 and skipped:
@@ -127,7 +134,8 @@ def load_lora_entries(lora_specs: Sequence[dict]) -> dict[str, list[tuple[Tensor
         if loaded == 0:
             raise ValueError(f"No valid *.lora_A/*.lora_B pairs found in LoRA file: {path}")
         print(f"[MAGI2-W4A8] Loaded LoRA {path.name}: {loaded} modules (strength={strength:g})"
-              + (f", left out layers {', '.join(map(str, sorted(skip)))}" if skipped else ""), flush=True)
+              + (f", left out layers {', '.join(map(str, sorted(skip)))}" if skipped else "")
+              + (f", from step {first}" if first > 1 else "") + (f", up to step {last}" if last < 10**6 else ""), flush=True)
 
     return mapping
 

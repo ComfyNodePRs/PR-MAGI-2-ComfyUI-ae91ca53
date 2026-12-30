@@ -896,10 +896,19 @@ class MAGI2W4A8LoadLoRA:
                     "tooltip": "Layers that the LoRA leaves alone. auto = what works best for this file "
                                "(0,1,38,39 for DMD2 v3 and v4, else none). Or none, or numbers such as 0,1,38-39.",
                 }),
+                "first_step": ("INT", {
+                    "default": 1, "min": 1, "max": 64, "advanced": True,
+                    "tooltip": "The LoRA starts at this step. Before it the model works alone, which decides the scene and its motion.",
+                }),
+                "last_step": ("INT", {
+                    "default": 0, "min": 0, "max": 64, "advanced": True,
+                    "tooltip": "The last step with the LoRA. 0 = up to the end.",
+                }),
             },
         }
 
-    def load_lora(self, model: dict, lora: str, strength: float = 1.0, lora_path_override: str = "", skip_layers: str = "auto"):
+    def load_lora(self, model: dict, lora: str, strength: float = 1.0, lora_path_override: str = "", skip_layers: str = "auto",
+                  first_step: int = 1, last_step: int = 0):
         from .backend.lora import parse_layers
 
         if str(skip_layers).strip().lower() not in ("", "auto", "none"):
@@ -908,6 +917,7 @@ class MAGI2W4A8LoadLoRA:
         out = dict(model)
         out["loras"] = [*model.get("loras", []), {
             "path": lora_path, "strength": float(strength), "skip_layers": str(skip_layers),
+            "first_step": int(first_step), "last_step": int(last_step),
         }]
         return (out,)
 
@@ -1166,7 +1176,7 @@ class MAGI2Sampler:
 
     @staticmethod
     def _vae_path():
-        """The Wan 2.2 VAE for Small Start, or None."""
+        """The Wan 2.2 VAE that enlarges a growing video, or None."""
         names = [n for n in choices_for("vae") if n.endswith(".pth") and "2.2" in n]
         try:
             return resolve_asset("vae", names[0]) if names else None
@@ -1208,6 +1218,12 @@ class MAGI2Sampler:
                 "sampler": ("SAMPLER", {"advanced": True}),
                 "sigmas": ("SIGMAS", {"advanced": True}),
                 "ref_latents": ("MAGI2_REF_LATENTS", {"advanced": True}),
+                "grow": (["Off", "2 sizes", "3 sizes"], {
+                    "default": "Off",
+                    "tooltip": "Experimental, for large or long videos. The video starts small, where the scene is decided, and grows to its full size: "
+                               "much faster. 2 sizes = the first third of the steps at half size. 3 sizes = half, then 75 %, then full (best with 8 steps). "
+                               "Needs euler, magi2_shifted and Wan2.2_VAE.pth. For your own sizes use the Grow node.",
+                }),
             },
             "hidden": {
                 "unique_id": "UNIQUE_ID",
@@ -1235,6 +1251,7 @@ class MAGI2Sampler:
         sampler=None,
         sigmas=None,
         ref_latents=None,
+        grow: str = "Off",
         unique_id=None,
     ):
         import time
@@ -1248,6 +1265,9 @@ class MAGI2Sampler:
         seconds = float(latent_image.get("seconds", 5.0))
         fps = float(latent_image.get("fps", 12.5))
         batch_size = int(latent_image.get("batch_size", 1))
+        from .backend import small_start
+
+        small_steps = latent_image.get("small_steps") or small_start.grow(str(grow), int(steps))
         first_frame = latent_image.get("first_frame")
         if seconds == 0.0:
             seconds, fps = 0.04, 12.5
@@ -1335,8 +1355,8 @@ class MAGI2Sampler:
                 preview_step=int(preview_step),
                 spark_keep_percent=float(spark_keep_percent),
                 local_seconds=latent_image.get("local_seconds"),
-                small_steps=latent_image.get("small_steps"),
-                vae_path=self._vae_path() if latent_image.get("small_steps") else None,
+                small_steps=small_steps,
+                vae_path=self._vae_path() if small_steps else None,
             )
         except torch.cuda.OutOfMemoryError as exc:
             from .backend.pipeline import longest_seconds
@@ -1354,7 +1374,7 @@ class MAGI2Sampler:
             ) from exc
         elapsed = time.time() - t0
         clips = int(out.get("batch_size", batch_size))
-        if sampler is None and sigmas is None and ref_latents is None and not save_resume_checkpoint and not latent_image.get("local_seconds") and not latent_image.get("small_steps"):
+        if sampler is None and sigmas is None and ref_latents is None and not save_resume_checkpoint and not latent_image.get("local_seconds") and not small_steps:
             times.record(
                 os.path.basename(str(model["model_path"])), str(speed_mode),
                 times.tokens(width, height, seconds, fps), clips, int(steps), elapsed, str(attention_backend),
@@ -1622,7 +1642,7 @@ _REGISTRY = [
     (MAGI2W4A8DecodeBatch, "MAGI-2 · Decode Batch (All Clips)"),
     (MAGI2LoadSavedClip, "MAGI-2 · Load Saved Clip"),
     (MAGI2LongVideo, "MAGI-2 · Long Video (Experimental)"),
-    (MAGI2SmallStart, "MAGI-2 · Small Start (Experimental)"),
+    (MAGI2SmallStart, "MAGI-2 · Grow: Own Sizes (Experimental)"),
     # Legacy V1 nodes kept for 100% backward compatibility with saved workflows
     (MAGI2W4A8BlockSwap, "MAGI-2 · Memory & Swap (Legacy)"),
     (MAGI2W4A8ModelLoader, "MAGI-2 · Load Model (Legacy)"),

@@ -827,6 +827,8 @@ def _make_checkpoint_path(
     for item in loras or []:
         if isinstance(item, dict) and item.get("skip_layers"):
             h.update(f"|skip={item['skip_layers']}".encode())
+        if isinstance(item, dict) and (item.get("first_step", 1) != 1 or item.get("last_step")):
+            h.update(f"|lsteps={item.get('first_step', 1)}-{item.get('last_step', 0)}".encode())
     if ref_latents:
         for rk in ("ref_audios", "ref_images", "ref_videos"):
             items = ref_latents.get(rk) or []
@@ -1318,7 +1320,7 @@ def sample_latents(
         small_count = sum(g != grid for g in step_grids)
     if small_count:
         if not use_official_euler or batch_n > 1:
-            raise ValueError("Small Start works with sampler_name euler, scheduler magi2_shifted, the default shifts, one prompt and batch_size 1.")
+            raise ValueError("Grow works with sampler_name euler, scheduler magi2_shifted, the default shifts, one prompt and batch_size 1.")
         save_resume_checkpoint = False
         for g in dict.fromkeys(step_grids):
             step_seqs[g] = clip_seqs[0] if g == grid else Sequence(

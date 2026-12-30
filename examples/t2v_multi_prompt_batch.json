@@ -298,7 +298,8 @@
         "Default",
         20.0,
         0,
-        false
+        false,
+        "Off"
       ]
     },
     {
