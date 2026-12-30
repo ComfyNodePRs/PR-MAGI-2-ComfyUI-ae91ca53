@@ -782,53 +782,90 @@ class EntroPackSlabReader:
             _kick_h2d(0)
 
         for ji, (gu_key, dn_key, pos, slab_toks, slab_wts, slab_counts) in enumerate(active_jobs):
-            # Overlap cold SSD pread of upcoming active slabs with current GPU decode+GEMM!
-            ahead_keys: list[str] = []
-            for j2 in range(ji + 1, min(len(active_jobs), ji + 1 + max(1, self.prefetch_ahead // 2))):
-                ahead_keys.append(active_jobs[j2][0])
-                ahead_keys.append(active_jobs[j2][1])
-            if ahead_keys:
-                self.prefetch_slabs(ahead_keys)
+            try:
+                # Overlap cold SSD pread of upcoming active slabs with current GPU decode+GEMM!
+                ahead_keys: list[str] = []
+                for j2 in range(ji + 1, min(len(active_jobs), ji + 1 + max(1, self.prefetch_ahead // 2))):
+                    ahead_keys.append(active_jobs[j2][0])
+                    ahead_keys.append(active_jobs[j2][1])
+                if ahead_keys:
+                    self.prefetch_slabs(ahead_keys)
 
-            xh = x_heads[pos]
-            h = active_heads[pos]
-            if use_pp:
-                slot = ji & 1
-                assert compute_stream is not None
-                compute_stream.wait_event(self._copy_done[slot])
-                (g_v, g_blob), (d_v, d_blob) = staged.pop(ji)
-                if ji + 1 < len(active_jobs):
-                    _kick_h2d(ji + 1)
-                if not g_v and self.vram_cache_bytes > 0:
-                    g_blob = self._maybe_cache_vram_slab(gu_key, g_blob)
-                if not d_v and self.vram_cache_bytes > 0:
-                    d_blob = self._maybe_cache_vram_slab(dn_key, d_blob)
-                w_gu = self._decompress_gpu_blob(gu_key, g_blob).reshape(cs, 2 * d_expert, D)
-                w_dn = self._decompress_gpu_blob(dn_key, d_blob).reshape(cs, D, d_expert)
-                self._compute_done[slot].record(compute_stream)
-            else:
-                w_gu = self.decode_slab_gpu(gu_key, role="gu").reshape(cs, 2 * d_expert, D)
-                w_dn = self.decode_slab_gpu(dn_key, role="dn").reshape(cs, D, d_expert)
+                xh = x_heads[pos]
+                h = active_heads[pos]
+                if use_pp:
+                    slot = ji & 1
+                    assert compute_stream is not None
+                    compute_stream.wait_event(self._copy_done[slot])
+                    (g_v, g_blob), (d_v, d_blob) = staged.pop(ji)
+                    if ji + 1 < len(active_jobs):
+                        _kick_h2d(ji + 1)
+                    if not g_v and self.vram_cache_bytes > 0:
+                        g_blob = self._maybe_cache_vram_slab(gu_key, g_blob)
+                    if not d_v and self.vram_cache_bytes > 0:
+                        d_blob = self._maybe_cache_vram_slab(dn_key, d_blob)
+                    w_gu = self._decompress_gpu_blob(gu_key, g_blob).reshape(cs, 2 * d_expert, D)
+                    w_dn = self._decompress_gpu_blob(dn_key, d_blob).reshape(cs, D, d_expert)
+                    self._compute_done[slot].record(compute_stream)
+                else:
+                    w_gu = self.decode_slab_gpu(gu_key, role="gu").reshape(cs, 2 * d_expert, D)
+                    w_dn = self.decode_slab_gpu(dn_key, role="dn").reshape(cs, D, d_expert)
 
-            slab_tok_total = int(slab_toks.numel())
-            slab_in = xh.index_select(0, slab_toks)
-            if self._grouped_mm is not None and self._build_tile_table is not None:
-                tab, bm = self._build_tile_table(slab_counts, self.device)
-                gu = self._grouped_mm(slab_in, w_gu, tab, bm)
-                hid = swiglu_fn(gu).to(xh.dtype)
-                slab_out = self._grouped_mm(hid, w_dn, tab, bm)
-            else:
-                slab_out = torch.empty(slab_tok_total, D, dtype=xh.dtype, device=self.device)
-                off = 0
-                for le, n in enumerate(slab_counts):
-                    if n:
-                        rows = slab_in[off : off + n]
-                        gu = rows @ w_gu[le].t()
+                slab_tok_total = int(slab_toks.numel())
+                # Bound per-slab activation peak on long videos (115k-343k tokens) so gu/hid never blow up VRAM.
+                _max_slab_toks = 32768
+                if self._grouped_mm is not None and self._build_tile_table is not None:
+                    if slab_tok_total <= _max_slab_toks:
+                        slab_in = xh.index_select(0, slab_toks)
+                        tab, bm = self._build_tile_table(slab_counts, self.device)
+                        gu = self._grouped_mm(slab_in, w_gu, tab, bm)
                         hid = swiglu_fn(gu).to(xh.dtype)
-                        slab_out[off : off + n] = hid @ w_dn[le].t()
-                        off += n
-            out[:, h].index_add_(0, slab_toks, slab_out.float() * slab_wts[:, None])
-            del w_gu, w_dn, slab_in, slab_out
+                        slab_out = self._grouped_mm(hid, w_dn, tab, bm)
+                        out[:, h].index_add_(0, slab_toks, slab_out.float() * slab_wts[:, None])
+                        del slab_in, gu, hid, slab_out
+                    else:
+                        # Slice by expert range so tile tables stay aligned with zero extra sorting.
+                        e_off = 0
+                        tok_off = 0
+                        while e_off < cs:
+                            e_end = e_off
+                            c_tot = 0
+                            while e_end < cs and (e_end == e_off or c_tot + slab_counts[e_end] <= _max_slab_toks):
+                                c_tot += slab_counts[e_end]
+                                e_end += 1
+                            if c_tot > 0:
+                                c_toks = slab_toks[tok_off : tok_off + c_tot]
+                                c_wts = slab_wts[tok_off : tok_off + c_tot]
+                                c_in = xh.index_select(0, c_toks)
+                                tab, bm = self._build_tile_table(slab_counts[e_off:e_end], self.device)
+                                gu = self._grouped_mm(c_in, w_gu[e_off:e_end], tab, bm)
+                                hid = swiglu_fn(gu).to(xh.dtype)
+                                c_out = self._grouped_mm(hid, w_dn[e_off:e_end], tab, bm)
+                                out[:, h].index_add_(0, c_toks, c_out.float() * c_wts[:, None])
+                                del c_in, gu, hid, c_out
+                                tok_off += c_tot
+                            e_off = e_end
+                else:
+                    slab_in = xh.index_select(0, slab_toks)
+                    slab_out = torch.empty(slab_tok_total, D, dtype=xh.dtype, device=self.device)
+                    off = 0
+                    for le, n in enumerate(slab_counts):
+                        if n:
+                            rows = slab_in[off : off + n]
+                            gu = rows @ w_gu[le].t()
+                            hid = swiglu_fn(gu).to(xh.dtype)
+                            slab_out[off : off + n] = hid @ w_dn[le].t()
+                            off += n
+                    out[:, h].index_add_(0, slab_toks, slab_out.float() * slab_wts[:, None])
+                    del slab_in, slab_out
+                del w_gu, w_dn
+            except BaseException:
+                if use_pp and self._copy_stream is not None:
+                    try:
+                        self._copy_stream.synchronize()
+                    except Exception:
+                        pass
+                raise
 
         return out
 

@@ -71,6 +71,17 @@ def attention_forward(self, x: Tensor, rope: Tensor, ctx) -> Tensor:
     return x
 
 
+def dense_mlp_forward(self, x: Tensor, ctx) -> Tensor:
+    """``MLP.forward`` in parts (avoids 28+ GiB FP32 ``swiglu7`` OOM on long 720p clips; < 0.5 GiB peak)."""
+    from .native.transformer import swiglu7
+
+    x = self.pre_norm(x, ctx.sizes)
+    out = torch.empty_like(x)
+    for lo, hi, part in segments(ctx.sizes):
+        out[lo:hi] = self.down_proj(swiglu7(self.gate_up_proj(x[lo:hi], part)).to(x.dtype), part)
+    return out
+
+
 def norm_forward(self, x: Tensor, sizes) -> Tensor:
     """``RMSNorm.forward`` in parts and over ``x``: the FP32 copies of a whole long video do not fit."""
     from .native.transformer import rms_norm
@@ -137,6 +148,8 @@ def enable(model, card: torch.device | None = None):
         layer.mlp.pre_norm.forward = types.MethodType(norm_forward, layer.mlp.pre_norm)
         if hasattr(layer.mlp, "moe_mlp"):
             layer.mlp.moe_mlp._route = types.MethodType(route, layer.mlp.moe_mlp)
+        else:
+            layer.mlp.forward = types.MethodType(dense_mlp_forward, layer.mlp)
     def forward(*args, **kwargs):
         return model_forward(model, buffer, *args, **kwargs)
 
