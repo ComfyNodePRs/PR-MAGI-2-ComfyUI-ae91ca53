@@ -172,9 +172,12 @@ Measured end-to-end with **DMD2 v3 `g0042` LoRA (`6–8` steps, `12.5 fps`)**, r
 | GPU | Model | Res / Length (tokens) | Attention | Cold Step 1 | Warm Step | `keep_in_ram` Step 1 | Denoise (vid 2+) | Peak VRAM | RAM RSS |
 |---|---|---|---|---:|---:|---:|---:|---:|---:|
 | **RTX 3090 (24G)** | `1.7b_unified` | `640×352 4s` (`12.6k`) | `Default` (`ram=116G`, `vram=4G`) | `274.7s` | **`23.3–23.5s`** | **`22.8s`** (`0 SSD`) | **`2.4 min`** | `12.85–13.35 GiB` | `115.1 GiB` |
+| **RTX 3090 (24G)** | `qtip_15_mix` | `896×512 → 1088p` (`8 st + Ref.`) | `Grow Off`, `Spark 20–30%` (`ram=108G`, `vram=4G`) | `217.1s` | `40.7–41.9s` | `71.3s` | `6.0 min` (`+91s` ref.) | **`11.33 GiB`** (`10.09` ref.) | `101.7–111.3 GiB` |
 | **RTX 4090 (24G)** | `2b_unified` | `640×352 4s` (`12.6k`) | `Default` (`ram=116G`, `vram=4G`) *(pre-fix LRU)* | `225.5s` | `219.0–231.9s` *(thrash)* | — | — | `12.87 GiB` | `120.2 GiB` |
 | **RTX 4090 (24G)** | `2b_unified` | `640×352 4s` (`12.6k`) | `Default` (`ram=116G`, `vram=4G`) *(static-pin `e818b27`)* | `212.1s` | **`17.17–18.08s`** (**`13.5×`**) | **`17.5s`** (`0 SSD`) | **`1.7–1.8 min`** | **`10.25–10.74 GiB`** | `119.9 GiB` |
+| **RTX 4090 (24G)** | `2b_unified` | `896×512 → 1088p` (`8 st + Ref.`) | `Grow 3` + `Wan2.2_VAE`, `Spark` (`96G PC`, `ram=76G/vram=8G`) | `40.9s` | **`16.3–25.4s`** | **`15.5s`** | **`2.6–3.1 min`** (`+43s` ref.) | **`16.72–17.23 GiB`** (`10.60` ref.) | **`89.8–92.7 GiB`** |
 | **RTX 5090 (32G)** | `2.3b_sharded` | `640×352 4s` (`12.5k`) | `Default` (`ram=150G`, `vram=16G`) | `342.8s` | **`12.0s`** | — | `~1.2 min` | `24.87 GiB` | `142.9 GiB` |
+| **RTX 5090 (32G)** | `2.3b_unified` | `896×512 → 1088p` (`8 st + Ref.`) | `Grow Off`, `Spark 20–30%` (`ram=155G`, `vram=8G`) | `125.9s` | **`18.6–18.8s`** | **`19.5s`** (`0 SSD`) | **`2.53 min`** (`+33s` ref.) | **`16.73–16.74 GiB`** (`10.09` ref.) | `155.9 GiB` |
 | **RTX 5090 (32G)** | `2.3b_unified` | `1280×720 10s` (`115.7k`) | `Spark 30%` (`Kitchen` w.) *(pre-`4b4230c`)* | `488.2s` | `128.4s` (`142.2s` w.) | — | — | `25.51 GiB` | `147.7 GiB` |
 | **RTX 5090 (32G)** | `2.3b_unified` | `1280×720 10s` (`115.7k`) | `Spark 30%` (`Kitchen` w.) *(`e818b27`)* | `414.3s` | **`67.0s`** (**`1.91×`**) (`81.0s` w.) | *~7 min est.* | — | **`23.48 GiB`** | `142.5 GiB` |
 
