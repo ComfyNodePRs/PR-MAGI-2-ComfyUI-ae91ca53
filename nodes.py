@@ -1470,11 +1470,12 @@ class MAGI2LongVideo:
                 "seconds": ("FLOAT", {"default": 20.0, "min": 5.0, "max": 120.0, "step": 0.5, "tooltip": "Length of the whole video. Replaces the seconds of Empty Latent. The model was made for up to 30."}),
                 "window_seconds": ("FLOAT", {"default": 10.0, "min": 1.0, "max": 30.0, "step": 0.5, "tooltip": "How many seconds every part looks at. Less is faster, more keeps people and places more alike."}),
                 "start_seconds": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 5.0, "step": 0.1, "tooltip": "Every part also looks at this much from the start of the video, so that people and places stay the same. 0 = off."}),
+                "whole_steps": ("INT", {"default": 1, "min": 0, "max": 50, "tooltip": "The first steps look at the whole video, because they decide what is in the picture. More steps are safer and slower."}),
             },
         }
 
-    def apply(self, latent, seconds, window_seconds, start_seconds):
-        return ({**latent, "seconds": float(seconds), "local_seconds": (float(window_seconds), float(start_seconds))},)
+    def apply(self, latent, seconds, window_seconds, start_seconds, whole_steps):
+        return ({**latent, "seconds": float(seconds), "local_seconds": (float(window_seconds), float(start_seconds), int(whole_steps))},)
 
 
 class MAGI2HardwareAdvisor:

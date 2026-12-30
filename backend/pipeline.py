@@ -1096,14 +1096,14 @@ def sample_latents(
     guide_audio: dict | None = None,
     film_cb: Callable | None = None,
     plan_cb: Callable | None = None,
-    local_seconds: tuple[float, float] | None = None,
+    local_seconds: tuple[float, float, int] | None = None,
 ) -> dict:
     """Run joint video + stereo audio denoising with layer-streamed W4A8 MAGI-2.
 
     ``guide_audio``: result of ``encode_guide_audio``; its latents stay clean, so the video follows that sound.
     ``film_cb(step, video_x0)``: called after every step with the clip as it looks so far, [C, T, H, W].
     ``plan_cb(dict)``: called once before the first step with the memory settings of this run.
-    ``local_seconds``: (window, start of the video) for a long video in one piece, see ``local_attention``."""
+    ``local_seconds``: (window, start of the video, steps with full attention first), see ``local_attention``."""
     code_dir: Path = model_bundle["code_dir"]
     ensure_magi2_imports(code_dir)
     from .native.config import load_config
@@ -1225,6 +1225,9 @@ def sample_latents(
         progressive_bpw=model_bundle.get("progressive_bpw", "Off"),
     )
 
+    from .attention import local_parts
+
+    local = None
     step_counter = [0]
     step_t0 = [time.time()]
     run_model = [model.forward]
@@ -1254,6 +1257,8 @@ def sample_latents(
     def _timed_forward(*args, **kwargs):
         check_interrupted()
         t_s = time.time()
+        if local is not None:  # the first steps decide what is in the picture: there the whole video has to agree
+            local_parts.set(None if step_counter[0] < local_seconds[2] else local)
         out = None
         while out is None:
             try:
@@ -1307,16 +1312,15 @@ def sample_latents(
     tok_desc = str(seq_lens[0]) if len(set(seq_lens)) == 1 else f"{min(seq_lens)}-{max(seq_lens)} (var)"
     print(f"[MAGI2-W4A8] Denoising {tok_desc} tokens (batch={batch_n}, prompts={len(seqs_unique)}) ...", flush=True)
     auto = swap.vram_preset != "Manual"
-    local = None
     if local_seconds is not None:
         if batch_n > 1 or cache_mode != "Off (Exact)" or device.type != "cuda":
             raise ValueError("Long Video needs an NVIDIA card, speed_mode Exact, one prompt and batch_size 1.")
         from . import local_attention
 
-        near, start = (max(1, round(s * float(fps) / ec.vae_stride[0])) if s > 0 else 0 for s in local_seconds)
+        near, start = (max(1, round(s * float(fps) / ec.vae_stride[0])) if s > 0 else 0 for s in local_seconds[:2])
         seq = clip_seqs[0]
         local = local_attention.plan(T, seq.V // T, seq.A, seq.valid, near, start)
-        print("[MAGI2-W4A8] Long video: " + (f"every part looks at {local_seconds[0]:g} s around it and the first {local_seconds[1]:g} s"
+        print("[MAGI2-W4A8] Long video: " + (f"every part looks at {local_seconds[0]:g} s around it and the first {local_seconds[1]:g} s, after {local_seconds[2]} step(s) with the whole video"
               if local else f"{seconds:g} s fit in one attention window"), flush=True)
     if device.type == "cuda":
         free_gb = card_memory.free_gb(device)
@@ -1369,7 +1373,7 @@ def sample_latents(
     if plan_cb is not None:
         plan_cb({"auto": auto, "vram_cache_gb": round(float(vram_cache_gb), 1), "ram_cache_gb": round(wrapper.ram_cache_bytes / 2**30, 1),
                  "experts_per_batch": int(epb), "token_chunk": int(tchunk)})
-    from .attention import backend, layout, local_parts, spark_keep
+    from .attention import backend, layout, spark_keep
     local_token = local_parts.set(local)
     attention_token = backend.set(attention_backend)
     spark_token = spark_keep.set(float(spark_keep_percent) / 100)
