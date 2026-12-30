@@ -671,6 +671,8 @@ class EntroPackMagi2Wrapper:
         layer_progress_cb=None,
         total_steps: int = 16,
         loras: list[dict] | None = None,
+        show_simulations: bool = False,
+        simulation_svg_path: str | Path | None = None,
         **_ignored,
     ) -> None:
         self.model = model
@@ -685,6 +687,8 @@ class EntroPackMagi2Wrapper:
         self.total_steps = max(1, int(total_steps))
         self._step_idx = 0
         self._ram_reserve_bytes = int(8.0 * (1024**3))
+        self.show_simulations = bool(show_simulations)
+        self.simulation_svg_path = simulation_svg_path
 
         self.hw = detect_hardware_profile(self.device)
         # Keep safe headroom for OS/ComfyUI when caller requests 0 (auto) or overshoots available RAM
@@ -708,6 +712,20 @@ class EntroPackMagi2Wrapper:
             f"INT8_TC={self.hw.supports_int8_tc} FP8_TC={self.hw.supports_fp8_tc}",
             flush=True,
         )
+        from .entropack_telemetry import EntroPackTelemetry
+
+        est_moe_bytes = int(self.reader.meta.get("total_comp_bytes", 0))
+        self.telemetry = EntroPackTelemetry(
+            enabled=self.show_simulations,
+            target_bpp=self.reader.target_bpp,
+            total_steps=self.total_steps,
+            moe_total_bytes=est_moe_bytes,
+            ram_available_bytes=self.hw.ram_available_bytes,
+            vram_free_bytes=self.hw.vram_free_bytes,
+            supports_int8_tc=self.hw.supports_int8_tc,
+            ping_pong_enabled=self.reader.enable_ping_pong,
+        )
+        self._step_t0: float = 0.0
 
         # Group logical keys per layer (strip `.ep_slab_XXX` suffixes)
         self._layer_logical: dict[int, list[str]] = {}
@@ -842,6 +860,8 @@ class EntroPackMagi2Wrapper:
                 del self._orig_linear_forwards[(idx, lprefix)]
 
     def _install_wrappers(self) -> None:
+        import time
+
         total = len(self.model.block.layers)
         for i, layer in enumerate(self.model.block.layers):
             orig_fwd = layer.forward
@@ -850,11 +870,25 @@ class EntroPackMagi2Wrapper:
                 def _wrapped(*args, **kwargs):
                     if self.interrupt_cb is not None:
                         self.interrupt_cb()
+                    if self.telemetry.enabled and idx == 0:
+                        self._step_t0 = time.perf_counter()
+                        self.telemetry.begin_step(self._step_idx + 1)
                     self._load_layer(idx)
                     try:
                         res = fn(*args, **kwargs)
                     finally:
                         self._unload_layer(idx)
+                    if self.telemetry.enabled and idx == total - 1 and self._step_t0 > 0.0:
+                        st = self.reader.stats()
+                        self.telemetry.add(
+                            vram_hits=st["vram_hits"],
+                            ram_hits=st["ram_hits"],
+                            ssd_reads=st["ssd_reads"],
+                        )
+                        self.telemetry.end_step((time.perf_counter() - self._step_t0) * 1000.0)
+                        self._step_idx += 1
+                        if self._step_idx in (1, 2) or self._step_idx == self.total_steps:
+                            print(self.telemetry.format_report(self.simulation_svg_path), flush=True)
                     if self.layer_progress_cb is not None:
                         self.layer_progress_cb(idx + 1, total)
                     return res

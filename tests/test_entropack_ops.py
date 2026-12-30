@@ -107,3 +107,27 @@ def test_hardware_profile_and_compressed_vram_cache(tmp_path: Path) -> None:
         r.close()
     finally:
         eo._import_entropack = orig_imp
+
+
+def test_telemetry_simulations_and_svg(tmp_path: Path) -> None:
+    from backend.entropack_telemetry import EntroPackTelemetry
+
+    tel = EntroPackTelemetry(
+        enabled=True,
+        target_bpp=3.4,
+        total_steps=8,
+        moe_total_bytes=200 * 1024**3,
+        ram_available_bytes=70 * 1024**3,
+        vram_free_bytes=30 * 1024**3,
+        supports_int8_tc=True,
+        ping_pong_enabled=False,
+    )
+    tel.begin_step(1)
+    tel.add(ssd_ms=40000, h2d_ms=3800, decode_ms=3100, gemm_ms=2500, ssd_bytes=150 * 10**9)
+    tel.end_step(52000)
+    svg = tmp_path / "sim.svg"
+    rep = tel.format_report(save_svg_path=svg)
+    assert "Current (measured)" in rep
+    assert "INT8+ConvRot v2" in rep
+    assert "REAP 50% prune" in rep
+    assert svg.is_file() and "<polyline" in svg.read_text(encoding="utf-8")
