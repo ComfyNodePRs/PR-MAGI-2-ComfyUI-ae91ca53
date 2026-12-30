@@ -36,3 +36,29 @@ New workflows use *Load Model*, *Text Encode*, *Empty Latent*, *Sampler* and *De
 | *Empty Latent*, `guide_audio` | Connect *Load Audio*: the video follows your sound. In our test, three drum hits landed within one frame of the sound |
 
 `skip_layers`, the guide sound, the moving preview and the time estimate were inspired by [ComfyUI-MAGI2-Mamad](https://github.com/mamad8c/ComfyUI-MAGI2-Mamad). The code here is our own.
+
+## Optional: faster, longer or larger videos
+
+All of these are off until you turn them on. They are new, so compare them with a normal video first.
+
+| Option | What it does |
+| --- | --- |
+| *Refiner* node | Goes between *Sampler* and *Decode*. Makes a finished 12.5 fps clip about twice as large and 25 fps, in one step. The sound stays the same. See below |
+| *Sampler*, `grow` | The video starts small, where the scene is decided, and grows to its full size. For large or long videos. *Grow: Own Sizes* sets the sizes and steps by hand |
+| *Sampler*, `attention_backend`: `Similar` | The first half of the steps reads everything. After that, every part reads the most similar parts exactly and the rest in short form |
+| *Long Video* node | Goes between *Empty Latent* and *Sampler*. Every part looks at the seconds around it, not at the whole video. Things that leave the picture can come back different |
+| *Load LoRA*, `first_step` and `last_step` | Uses the LoRA only in these steps |
+| *Load Model*, `keep_in_ram` | For several videos in a row with a QTIP version. The model stays in RAM after a video, and that RAM is not free for other programs |
+
+### Refiner
+
+Open [`t2v_refiner.json`](../examples/t2v_refiner.json). It needs two downloads:
+
+| File | Folder |
+| --- | --- |
+| [`refiner/`](https://huggingface.co/sand-ai/MAGI-2-preview/tree/main/refiner) of MAGI-2 Preview, 13.5 GB | `models/diffusion_models/magi2_refiner/` |
+| [`refiner_w1t7_1step_r128/adapters.pt`](https://huggingface.co/gc558/MAGI-2-preview-F1-Distill-RL-LoRAs) by gc558 | `models/loras/refiner_w1t7_1step_r128/adapters.pt` |
+
+A 5 s clip of 896x512 becomes 1920x1088. On an RTX 5090 that took 33 s, plus 32 s to load the weights, with 10.6 GiB of VRAM.
+
+Start from 896x512 if you can: faces change more when the clip is smaller. The clip must be made at 12.5 fps.

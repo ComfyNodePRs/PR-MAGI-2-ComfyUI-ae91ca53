@@ -54,6 +54,7 @@ Not sure about the settings? In *MAGI-2 · Hardware Advisor*, on the left of eve
 | start from my picture | [`i2v_low_vram.json`](examples/i2v_low_vram.json) |
 | use people or things from my pictures | [`r2v_low_vram.json`](examples/r2v_low_vram.json) |
 | make a video for my own voice or music | [`t2v_your_sound.json`](examples/t2v_your_sound.json) |
+| make a clip larger and smoother after sampling | [`t2v_refiner.json`](examples/t2v_refiner.json) and [the refiner files](docs/NODES.md#refiner) |
 | make videos from several prompts at once | [`t2v_multi_prompt_batch.json`](examples/t2v_multi_prompt_batch.json) |
 | use EntroPack + Mixed-BPP Builder (6 steps) | [`t2v_entropack_builder_6step.json`](examples/t2v_entropack_builder_6step.json) *(run `python install_entropack.py` first)* |
 | fast 720p (`1280×720`, 10s, Spark 30% + EntroPack) | [`t2v_entropack_720p_spark.json`](examples/t2v_entropack_720p_spark.json) |
