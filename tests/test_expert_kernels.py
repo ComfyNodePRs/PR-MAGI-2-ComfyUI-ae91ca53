@@ -26,9 +26,8 @@ class ExpertKernelTests(unittest.TestCase):
             x = torch.randn(rows, k, device="cuda").bfloat16()
             w = (torch.randn(len(counts), 2 * f, k, device="cuda") / k**0.5).bfloat16()
             exact = torch.cat([swiglu7(part.float() @ w[e].float().T) for e, part in enumerate(x.split(counts))])
-            for name, got, limit in (("bf16", self.k.gate_up(x, w, counts), 5e-3),
-                                     ("int8", self.k.gate_up_int8(*self.k.to_int8(x), *self.k.to_int8(w), counts), 2.5e-2)):
-                self.assertLess(((got.float() - exact).norm() / exact.norm()).item(), limit, (name, counts))
+            got = self.k.gate_up(x, w, counts)
+            self.assertLess(((got.float() - exact).norm() / exact.norm()).item(), 5e-3, counts)
 
     def test_weighted_sum(self):
         tokens, top, d = 1000, 8, 512

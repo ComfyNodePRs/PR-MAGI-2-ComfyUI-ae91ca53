@@ -1324,7 +1324,7 @@ class MAGI2Sampler:
                 attention_backend=attention_backend,
                 save_resume_checkpoint=bool(save_resume_checkpoint),
                 preview_step=int(preview_step),
-                spark_keep_percent=float(spark_keep_percent), window=latent_image.get("window"),
+                spark_keep_percent=float(spark_keep_percent),
                 local_seconds=latent_image.get("local_seconds"),
             )
         except torch.cuda.OutOfMemoryError as exc:
@@ -1343,7 +1343,7 @@ class MAGI2Sampler:
             ) from exc
         elapsed = time.time() - t0
         clips = int(out.get("batch_size", batch_size))
-        if sampler is None and sigmas is None and ref_latents is None and not save_resume_checkpoint and not latent_image.get("window") and not latent_image.get("local_seconds"):
+        if sampler is None and sigmas is None and ref_latents is None and not save_resume_checkpoint and not latent_image.get("local_seconds"):
             times.record(
                 os.path.basename(str(model["model_path"])), str(speed_mode),
                 times.tokens(width, height, seconds, fps), clips, int(steps), elapsed, str(attention_backend),
@@ -1471,18 +1471,10 @@ class MAGI2LongVideo:
                 "window_seconds": ("FLOAT", {"default": 10.0, "min": 1.0, "max": 30.0, "step": 0.5, "tooltip": "How many seconds every part looks at. Less is faster, more keeps people and places more alike."}),
                 "start_seconds": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 5.0, "step": 0.1, "tooltip": "Every part also looks at this much from the start of the video, so that people and places stay the same. 0 = off."}),
             },
-            "optional": {
-                "overlap_seconds": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 10.0, "step": 0.1, "tooltip": "Test only: above 0 the video is made of overlapping clips."}),
-            },
         }
 
-    def apply(self, latent, seconds, window_seconds, start_seconds, overlap_seconds=0.0):
-        out = {**latent, "seconds": float(seconds)}
-        if overlap_seconds > 0:
-            out["window"] = (float(window_seconds), float(overlap_seconds), float(start_seconds))
-        else:
-            out["local_seconds"] = (float(window_seconds), float(start_seconds))
-        return (out,)
+    def apply(self, latent, seconds, window_seconds, start_seconds):
+        return ({**latent, "seconds": float(seconds), "local_seconds": (float(window_seconds), float(start_seconds))},)
 
 
 class MAGI2HardwareAdvisor:
